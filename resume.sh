@@ -56,7 +56,11 @@ check_clock
 "$bin" exec dev -- cmp before /proc/sys/kernel/random/boot_id
 for n in 2 3 4 5; do
   "$bin" exec dev -- sh -c "echo $n > sequence"
-  if [ "$n" = 4 ]; then
+  if [ "$n" = 5 ]; then
+    if "$bin" suspend dev implicit; then exit 1; fi
+    test ! -e "$ORTAM_STORE/ram/implicit"
+  fi
+  if [ "$n" -ge 4 ]; then
     "$bin" suspend dev "point$n" --portable
   else
     "$bin" suspend dev "point$n"
@@ -71,7 +75,7 @@ for n in 2 3 4 5; do
   if [ "$n" -ge 4 ]; then
     export ORTAM_HOME="$d/host$n"
   fi
-  "$bin" resume dev "point$n" >"$d/ready"
+  "$bin" resume dev "point$n" >"$d/ready" 2>&1 || { cat "$d/ready"; exit 1; }
   cat "$d/ready"
   if [ "$n" -ge 4 ] && [ "$(uname)" = Linux ]; then
     bytes=$(sed -n 's/.*[,] \([0-9]*\) compressed RAM bytes fetched/\1/p' "$d/ready")

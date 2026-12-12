@@ -3,6 +3,7 @@ use crate::disk::{self, Backend, Disk, Manifest};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 
+const LIMIT: u64 = 128 << 20;
 const FILES: [&str; 4] = ["client", "known", "seed.iso", "devices"];
 
 #[derive(Serialize, Deserialize)]
@@ -14,7 +15,7 @@ pub struct Image {
     files: [String; 4],
 }
 
-fn machine() -> Result<String> {
+pub fn machine() -> Result<String> {
     let out = clean(Command::new(format!("qemu-system-{}", env::consts::ARCH)).arg("--version"))
         .output()?;
     ensure!(out.status.success(), "cannot identify QEMU");
@@ -47,10 +48,11 @@ impl Image {
             let data = backend.store.get(&key)?;
             let mut out = fs::File::create(dir.join(file))?;
             out.set_permissions(fs::Permissions::from_mode(0o600))?;
-            std::io::copy(
-                &mut zstd::stream::read::Decoder::new(data.as_slice())?.take(128 << 20),
+            let len = std::io::copy(
+                &mut zstd::stream::read::Decoder::new(data.as_slice())?.take(LIMIT + 1),
                 &mut out,
             )?;
+            ensure!(len <= LIMIT, "oversized {file}");
         }
         let ram = Disk::mapped(backend.clone(), self.memory, dir, true)?;
         ensure!(
@@ -65,20 +67,22 @@ impl Image {
         live: &Live,
         internet: bool,
         mapped: Option<&Memory>,
+        machine: &str,
     ) -> Result<Self> {
-        let machine = machine()?;
         let memory = match mapped {
             Some(m) => m.snapshot(dir, backend)?,
             None => backend.image(&fs::File::open(dir.join("memory"))?)?,
         };
         let files = FILES.map(|_| format!("blocks/{}", disk::id()));
         for (file, key) in FILES.into_iter().zip(&files) {
-            let data = zstd::stream::encode_all(fs::File::open(dir.join(file))?, 1)?;
+            let input = fs::File::open(dir.join(file))?;
+            ensure!(input.metadata()?.len() <= LIMIT, "oversized {file}");
+            let data = zstd::stream::encode_all(input, 1)?;
             backend.store.put(key, &data)?;
         }
         Ok(Self {
             config: (live.memory, live.cpus, internet),
-            machine,
+            machine: machine.into(),
             disk: String::new(),
             memory,
             files,

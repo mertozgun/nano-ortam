@@ -175,6 +175,10 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         (512..=65536).contains(&live.memory) && (1..=64).contains(&live.cpus),
         "expected 512–65536 MiB and 1–64 CPUs"
     );
+    ensure!(
+        !live.resumable || live.memory.is_multiple_of(2),
+        "resumable guests require an even MiB count"
+    );
     let interval = env::var("ORTAM_AUTOSAVE_SECS")
         .unwrap_or_else(|_| "300".into())
         .parse::<u64>()?;
@@ -235,6 +239,11 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         source
             .as_ref()
             .map(|(p, _)| resume::Source::Local(p.as_path()))
+    };
+    let machine = if live.resumable {
+        portable::machine()?
+    } else {
+        String::new()
     };
     let mut vm = launch(dir, &mut live, internet, true, boot, snapshot).with_context(|| {
         format!("starting guest from {base}, use up --from {base} for disk recovery")
@@ -331,17 +340,22 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             }
             if suspend {
                 ensure!(live.resumable && !stopped, "start with --resumable");
+                ensure!(
+                    memory.is_none() || action == "portable",
+                    "this guest uses shared memory blocks, specify --portable or use stop for disk only"
+                );
                 let path = home.join(format!("{save}.sleep"));
                 ensure!(!path.try_exists()?, "local snapshot exists");
                 checked(ssh(dir, &live.port).arg("sync").stdin(Stdio::null()))?;
                 return resume::freeze(dir, &live.port, || {
-                    if action == "portable" || memory.is_some() {
+                    if action == "portable" {
                         prepared = Some(portable::Image::prepare(
                             &ram,
                             dir,
                             &live,
                             internet,
                             memory.as_ref(),
+                            &machine,
                         )?);
                         return disk.save(&save, home);
                     }

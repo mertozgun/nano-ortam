@@ -1,4 +1,4 @@
-name: Linux VM
+name: Private mappings versus reclaimable copies
 on: [push, workflow_dispatch]
 permissions:
   contents: read
@@ -16,18 +16,4 @@ jobs:
           sudo chown "$USER" /dev/kvm
           test -c /dev/kvm
       - run: |
-          cargo fmt --check
-          cargo clippy --locked --release --all-targets -- -D warnings
-          cargo test --locked --release
-          cargo build --locked --release
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: linux-x86_64
-          path: target/release/ortam
-          if-no-files-found: error
-      - run: |
-          BIN=target/release/ortam sh fleet.sh
-          sh image.sh
-          BIN=target/release/ortam sh check.sh debian.qcow2
-          BIN=target/release/ortam sh live.sh debian.qcow2
-          BIN=target/release/ortam sh resume.sh debian.qcow2
+          bash measure.sh

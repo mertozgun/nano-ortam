@@ -90,7 +90,7 @@ impl Image {
             )?;
             ensure!(len <= LIMIT, "oversized {file}");
         }
-        let ram = Disk::mapped(backend.clone(), self.memory, dir, false)?;
+        let ram = Disk::mapped(backend.clone(), self.memory, dir, disk::Load::Memory)?;
         ensure!(
             ram.size() == u64::from(self.config.0) << 20,
             "wrong RAM size"
@@ -102,7 +102,7 @@ impl Image {
         dir: &Path,
         live: &Live,
         internet: bool,
-        mapped: Option<&Memory>,
+        mapped: Option<&mut Memory>,
         machine: &str,
     ) -> Result<Self> {
         let memory = match mapped {
@@ -157,7 +157,7 @@ impl Memory {
         ram.materialize(&fs::File::create(dir.join("memory"))?)?;
         Ok(Self)
     }
-    fn snapshot(&self, dir: &Path, backend: &Backend) -> Result<Manifest> {
+    fn snapshot(&mut self, dir: &Path, backend: &Backend) -> Result<Manifest> {
         backend.image(&fs::File::open(dir.join("memory"))?)
     }
     pub fn ready(&self) {}
@@ -210,7 +210,7 @@ impl Memory {
         std::os::unix::fs::symlink("pages/memory", dir.join("memory"))?;
         Ok(memory)
     }
-    fn snapshot(&self, dir: &Path, _backend: &Backend) -> Result<Manifest> {
+    fn snapshot(&mut self, dir: &Path, _backend: &Backend) -> Result<Manifest> {
         fs::File::options()
             .read(true)
             .write(true)

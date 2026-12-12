@@ -33,11 +33,20 @@ job=$!
 "$bin" ssh dev -- sh -c 'echo changed > note'
 wait "$job"
 test "$(cat "$d/live")" = changed
+revisions() {
+  find "$ORTAM_STORE" -type f -path '*/env-dev/[0-9]*' | wc -l
+}
+target=$(($(revisions) + 2))
 for i in $(seq 1 30); do
-  if "$bin" saves | grep -E '^dev-[0-9]+-[0-9a-f]+$'; then break; fi
+  if [ "$(revisions)" -ge "$target" ]; then break; fi
   test "$i" -lt 30
   sleep 1
 done
+test "$("$bin" saves)" = base
+status=0
+marker=$(ORTAM_HOME="$d/read" "$bin" run dev -- sh -ec 'cat /opt/proof; exit 42') || status=$?
+test "$status" = 42
+test "$marker" = original
 "$bin" save dev point
 "$bin" saves | grep -Fx point
 if "$bin" save dev point; then exit 1; fi
@@ -91,7 +100,22 @@ test "$("$bin" exec dev -- cat note)" = later
 "$bin" stop dev
 "$bin" up earlier
 test "$("$bin" exec earlier -- cat note)" = divergent
-"$bin" stop earlier
+"$bin" exec earlier -- sh -ec 'echo proof > pending; sync'
+for path in env-earlier saves; do
+  mv "$ORTAM_STORE/$path" "$d/$path"
+  touch "$ORTAM_STORE/$path"
+done
+if "$bin" stop earlier 2>"$d/problem"; then exit 1; fi
+grep -q 'retry ortam stop earlier' "$d/problem"
+"$bin" ps | grep '^earlier[[:space:]].*unsaved'
+test -z "$(find "$ORTAM_HOME" -name memory)"
+for path in env-earlier saves; do
+  unlink "$ORTAM_STORE/$path"
+  mv "$d/$path" "$ORTAM_STORE/$path"
+done
+"$bin" stop earlier 2>"$d/receipt"
+grep -q '^Committed earlier ' "$d/receipt"
+"$bin" run earlier -- sh -ec 'test "$(cat pending)" = proof'
 "$bin" run build --from point -- sh -ec 'test "$(cat note)" = changed; echo one > note'
 if "$bin" run build --from point -- true; then exit 1; fi
 code=0

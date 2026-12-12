@@ -67,6 +67,26 @@ ortam --host b exec review -- pwd
 
 Use the printed runner for subsequent commands. Names belong to a runner. A pool chooses the reachable runner with the least guest RAM assigned among those where the name is free. It doesn't check physical capacity or coordinate concurrent placements. If SSH drops, check `ps` and `saves` before retrying. After losing A, run `ortam --host b up replacement --from project`.
 
+## Suspend and resume a process
+
+Start with `--resumable` to keep a process across a shutdown of QEMU. Use the same host, QEMU version, store, key and private `ORTAM_HOME` throughout.
+
+```sh
+ortam up work --resumable
+ortam exec work -- sudo systemd-run --quiet --unit=timer sleep 3600
+ortam exec work -- systemctl show timer.service -p MainPID
+ortam suspend work lunch
+ortam resume work lunch
+ortam exec work -- systemctl show timer.service -p MainPID
+ortam stop work
+```
+
+`suspend` pauses execution, saves the disk and releases the VM. The encrypted disk save works on any compatible runner. The private memory and device files stay on the original runner in `$ORTAM_HOME/lunch.sleep`. **RAM can contain secrets.** Use encrypted local storage. Allow space for two copies of guest RAM and the working disk. QEMU maps RAM from a file. Resume stages a private copy, which can take longer on filesystems without fast cloning.
+
+`resume` consumes the memory snapshot once, just before guest execution. The guest keeps its processes and original network policy. Reconnect external clients and expect timers to need attention. Ortam sets the guest wall clock over SSH. Use regular boot for resumable guests. The direct kernel option below is for disk-only starts.
+
+If the host is lost or resume fails after consumption, use `ortam up work --from lunch` for disk recovery. This starts a new boot. To prevent replay, never copy or restore old memory directories. If you need only a disk fork, use `save` instead.
+
 ## Speed
 
 Keep a session running for repeated commands. Defaults are 2 CPUs, 1 GiB RAM and the image's 3 GiB disk. Networking is restricted by default. Adding `--internet` also permits access to networks and services reachable from the host, potentially including metadata services. Use it only with trusted code.
@@ -87,7 +107,7 @@ This pins the kernel and assumes the Debian root partition is `/dev/vda1`. After
 ## What survives
 
 - `save` syncs the guest, freezes a copy of changed blocks and uploads while the guest continues. Treat the result like a disk after power loss. Stop applications first for a consistent application backup. `stop` waits for shutdown before saving.
-- `saves` lists immutable names. Each encrypted disk map references compressed 2 MiB blocks. The runner fetches missing blocks on demand and preloads blocks used during the previous boot. Only completed saves survive runner loss. RAM, processes and open connections end.
+- `saves` lists immutable names. Each encrypted disk map references compressed 2 MiB blocks. The runner fetches missing blocks on demand and preloads blocks used during the previous boot. Only completed saves survive runner loss. Use `suspend` on a surviving runner to retain processes.
 - `ps` shows name, MiB, CPUs, last checkpoint and state. Automatic saves run every 300 seconds by default. Set `ORTAM_AUTOSAVE_SECS=0` before starting to disable them. Check `$ORTAM_HOME/NAME.log` for failures. If the state is `unsaved`, fix storage and retry `ortam stop NAME NEW_NAME`.
 - A terminal disk error or VM crash loses unsaved work. Restart from the last confirmed name. The local working disk and cache are plaintext under `ORTAM_HOME` (default `~/.nano-ortam`, mode 700). Protect runner storage. Cache and store usage grow over time. You can clear the local cache when all sessions are stopped. Never expire individual store blocks. Multiple saves can share them.
 
@@ -98,5 +118,6 @@ The [v0.1 command](https://github.com/mertozgun/nano-ortam/tree/v0.1.0) still wo
 ```sh
 cargo test --locked --release
 BIN=ortam sh live.sh debian.qcow2
+BIN=ortam sh resume.sh debian.qcow2
 BIN=ortam sh check.sh debian.qcow2
 ```

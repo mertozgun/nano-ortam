@@ -1,0 +1,11 @@
+hw.memsize: 17179869184
+hw.physicalcpu: 8
+machdep.cpu.brand_string: Apple M1
+Ready seed in 14.52s, 0 compressed block bytes fetched
+before {'status': 'running', 'running': True}
+trigger shutdown
+capture 1 Captured seed, parent unconfirmed
+Error: parent unconfirmed, check ortam ps
+
+after {'status': 'running', 'running': True}
+published False

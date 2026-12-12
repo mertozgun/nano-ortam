@@ -1,0 +1,12 @@
+Cloud: AWS
+idle seed cores 0.016 qemus pss private avail 1 380 363 14576
+Model name:                              Intel(R) Xeon(R) 6975P-C
+MODE --ephemeral
+idle 16 cores 0.144 qemus pss private avail 17 1319 825 13818
+idle 32 cores 0.17 qemus pss private avail 33 2268 1517 13059
+idle 48 cores 0.274 qemus pss private avail 49 3198 2116 12328
+Connection timed out during banner exchange
+failed wait15 0 (317.10843539, 224.69, 49, 3342, 2306, 12195)
+failed wait47 3 (351.105884441, 231.94, 49, 3373, 2340, 12167)
+      2 KVM: entry failed, hardware error 0x7
+     48 incoming {"running":false,"singlestep":false,"status":"paused"}

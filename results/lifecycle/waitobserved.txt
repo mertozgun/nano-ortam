@@ -1,0 +1,30 @@
+Cloud: AWS
+idle seed cores 0.022 qemus pss private avail 1 379 362 14608
+Model name:                              Intel(R) Xeon(R) 6975P-C
+idle 64 cores 0.44 qemus pss private avail 64 2822 2661 11377
+Connection timed out during banner exchange
+failed wait61 0 (258.12191866, 228.01, 64, 2901, 2738, 11388)
+health wait61 {'status': 'internal-error', 'singlestep': False, 'running': False} 5763
+health wait61 {'status': 'internal-error', 'singlestep': False, 'running': False} 5763
+Connection timed out during banner exchange
+failed wait14 1 (269.125148959, 229.99, 64, 2901, 2739, 11393)
+health wait14 {'status': 'internal-error', 'singlestep': False, 'running': False} 4977
+Connection timed out during banner exchange
+failed wait12 1 (271.124740742, 230.47, 64, 2901, 2739, 11392)
+health wait12 {'status': 'internal-error', 'singlestep': False, 'running': False} 4916
+health wait14 {'status': 'internal-error', 'singlestep': False, 'running': False} 4977
+health wait12 {'status': 'internal-error', 'singlestep': False, 'running': False} 4916
+Connection timed out during banner exchange
+failed wait59 2 (275.123149675, 231.27, 64, 2901, 2739, 11399)
+health wait59 {'status': 'internal-error', 'singlestep': False, 'running': False} 5786
+Connection timed out during banner exchange
+failed wait22 3 (276.12473469, 231.56, 64, 2901, 2739, 11404)
+health wait22 {'status': 'internal-error', 'singlestep': False, 'running': False} 5043
+Connection timed out during banner exchange
+failed wait28 3 (277.121876909, 231.83, 64, 2901, 2739, 11404)
+health wait28 {'status': 'internal-error', 'singlestep': False, 'running': False} 5177
+health wait59 {'status': 'internal-error', 'singlestep': False, 'running': False} 5786
+health wait22 {'status': 'internal-error', 'singlestep': False, 'running': False} 5043
+health wait28 {'status': 'internal-error', 'singlestep': False, 'running': False} 5177
+     11 KVM: entry failed, hardware error 0x7
+     64 incoming {"running":false,"singlestep":false,"status":"paused"}

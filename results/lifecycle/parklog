@@ -1,0 +1,70 @@
+hw.memsize: 17179869184
+hw.physicalcpu: 8
+machdep.cpu.brand_string: Apple M1
+Ready seed in 14.68s, 0 compressed block bytes fetched
+Suspended z0 (32 changed blocks)
+Ready seed in 1.08s, 0 compressed block bytes fetched
+cycle 0 1.1098 1.0999 1.1827 458579968 4460544
+Suspended z1 (12 changed blocks)
+Ready seed in 0.85s, 0 compressed block bytes fetched
+cycle 1 0.3868 0.882 0.9456 458932224 5599232
+Suspended z2 (10 changed blocks)
+Ready seed in 1.14s, 0 compressed block bytes fetched
+cycle 2 0.3995 1.1659 1.2364 458936320 6483968
+Suspended z3 (10 changed blocks)
+Ready seed in 0.91s, 0 compressed block bytes fetched
+cycle 3 0.3234 0.9325 0.9985 458932224 7368704
+Suspended z4 (10 changed blocks)
+Ready seed in 1.04s, 0 compressed block bytes fetched
+cycle 4 0.3519 1.0671 1.1381 458932224 8253440
+Suspended z5 (10 changed blocks)
+Ready seed in 1.10s, 0 compressed block bytes fetched
+cycle 5 0.3331 1.1492 1.2403 458932224 9138176
+Suspended z6 (10 changed blocks)
+Ready seed in 1.20s, 0 compressed block bytes fetched
+cycle 6 0.5263 1.2238 1.3016 458932224 10027008
+Suspended z7 (10 changed blocks)
+Ready seed in 1.05s, 0 compressed block bytes fetched
+cycle 7 0.3063 1.0698 1.2444 458932224 10915840
+Suspended z8 (10 changed blocks)
+Ready seed in 1.20s, 0 compressed block bytes fetched
+cycle 8 0.3495 1.2253 1.4239 458932224 11804672
+Suspended z9 (10 changed blocks)
+Ready seed in 2.23s, 0 compressed block bytes fetched
+cycle 9 0.6247 2.2529 2.4541 458932224 12689408
+Suspended z10 (10 changed blocks)
+Ready seed in 1.46s, 0 compressed block bytes fetched
+cycle 10 0.585 1.4804 1.6339 458932224 13574144
+Suspended z11 (10 changed blocks)
+Ready seed in 1.25s, 0 compressed block bytes fetched
+cycle 11 0.59 1.2672 1.4046 458932224 14467072
+Suspended z12 (10 changed blocks)
+Ready seed in 1.14s, 0 compressed block bytes fetched
+cycle 12 0.9708 1.1618 1.2499 458932224 15360000
+Suspended z13 (10 changed blocks)
+Ready seed in 1.20s, 0 compressed block bytes fetched
+cycle 13 0.3699 1.2284 1.3142 458932224 16252928
+Suspended z14 (10 changed blocks)
+Ready seed in 1.01s, 0 compressed block bytes fetched
+cycle 14 0.3625 1.0326 1.0997 458932224 17145856
+Suspended z15 (10 changed blocks)
+Ready seed in 1.18s, 0 compressed block bytes fetched
+cycle 15 0.3422 1.2218 1.2996 458932224 18046976
+Suspended z16 (10 changed blocks)
+Ready seed in 1.17s, 0 compressed block bytes fetched
+cycle 16 0.3408 1.2084 1.3146 458932224 18948096
+Suspended z17 (9 changed blocks)
+Ready seed in 1.05s, 0 compressed block bytes fetched
+cycle 17 0.4988 1.0838 1.1599 458932224 19845120
+Suspended z18 (10 changed blocks)
+Ready seed in 0.99s, 0 compressed block bytes fetched
+cycle 18 0.3642 1.0158 1.0927 458932224 20746240
+Suspended z19 (10 changed blocks)
+Ready seed in 0.98s, 0 compressed block bytes fetched
+cycle 19 0.4261 1.0085 1.1056 458932224 21651456
+Saved final (15 changed blocks)
+disk 4.7772412919439375 23379968
+Ready seed in 12.97s, 0 compressed block bytes fetched
+cold 13.018265999853611
+Saved end (25 changed blocks)
+PASS

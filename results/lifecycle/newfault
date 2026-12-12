@@ -1,0 +1,12 @@
+hw.memsize: 17179869184
+hw.physicalcpu: 8
+machdep.cpu.brand_string: Apple M1
+Ready seed in 14.61s, 0 compressed block bytes fetched
+before {'status': 'running', 'running': True}
+trigger shutdown
+capture 1 Error: fork unconfirmed: Error: guest login and clock sync unconfirmed: cannot resume VM in state {"running":false,"status":"shutdown"}
+
+
+after {'status': 'shutdown', 'running': False}
+published False
+PASS

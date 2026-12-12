@@ -61,12 +61,13 @@ fn lock(home: &Path, name: &str) -> Result<fs::File> {
     valid(name)?;
     Ok(fs::File::options()
         .create(true)
+        .read(true)
         .append(true)
         .open(home.join(format!("{name}.lock")))?)
 }
 fn current(home: &Path, name: &str) -> Result<Live> {
     let f = lock(home, name)?;
-    match f.try_lock() {
+    match f.try_lock_shared() {
         Err(fs::TryLockError::WouldBlock) => {}
         Ok(()) => bail!("{name} is not running"),
         Err(e) => return Err(e.into()),
@@ -105,7 +106,9 @@ fn start(home: &Path, name: &str, args: &[String]) -> Result<()> {
         bail!(
             "start failed ({}): {}",
             log.display(),
-            log_text.lines().last().unwrap_or_default()
+            log_text
+                .rsplit_once("Error: ")
+                .map_or(log_text.trim(), |(_, cause)| cause.trim())
         )
     }
     eprint!("{msg}");
@@ -148,9 +151,9 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         .unwrap_or_else(|_| "300".into())
         .parse::<u64>()?;
     let tmp = tempfile::Builder::new()
-        .prefix("ortam-")
+        .prefix(".vm-")
         .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in("/tmp")?;
+        .tempdir_in(home)?;
     let dir = tmp.path();
     live.dir = dir.into();
     live.last = base.into();
@@ -169,7 +172,8 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
     );
     let backend = Backend::new(home)?;
     let disk = Disk::open(backend.clone(), base, home)?;
-    let socket = UnixListener::bind(dir.join("disk.sock"))?;
+    let socket = UnixListener::bind(dir.join("disk.sock"))
+        .context("binding disk socket, use a short ORTAM_HOME path")?;
     let device = disk.clone();
     let io = std::thread::spawn(move || nbd::serve(socket, device.size(), device));
     seed(dir)?;

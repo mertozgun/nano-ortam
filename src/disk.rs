@@ -456,7 +456,10 @@ mod tests {
         disk.capture(dir.path())?;
         for changes in ["[[],[2]]", "[[2],[]]"] {
             fs::write(dir.path().join("changes"), changes)?;
-            assert!(disk.inherit(dir.path()).is_err());
+            assert_eq!(
+                disk.inherit(dir.path()).unwrap_err().to_string(),
+                "invalid overlay"
+            );
         }
         Ok(())
     }

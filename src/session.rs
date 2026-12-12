@@ -208,6 +208,7 @@ fn request(vm: &Live, action: &str, target: &str, expected: &str) -> Result<()> 
 
 fn fork(home: &Path, name: &str, children: &[String]) -> Result<()> {
     use rayon::prelude::*;
+    ensure!(!children.is_empty(), "{HELP}");
     for (i, child) in children.iter().enumerate() {
         valid(child)?;
         ensure!(
@@ -246,6 +247,10 @@ fn fork(home: &Path, name: &str, children: &[String]) -> Result<()> {
     ensure!(
         failures == 0,
         "{failures} starts unconfirmed, check ortam ps"
+    );
+    ensure!(
+        current(home, name)?.state == "running",
+        "children ready but parent unconfirmed, check ortam ps"
     );
     Ok(())
 }
@@ -432,9 +437,11 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             let _ = record(&live);
         }
         if live.state == "unconfirmed" && login.elapsed() >= Duration::from_secs(5) {
-            if resume::recover(dir).is_ok() && matches!(ready(dir, &live.port, true), Ok(true)) {
+            if matches!(ready(dir, &live.port, true), Ok(true)) {
                 live.state = "running".into();
                 let _ = record(&live);
+            } else if let Err(err) = resume::recover(dir) {
+                eprintln!("checking guest after failed login: {err:#}");
             }
             login = Instant::now();
         }
@@ -682,7 +689,7 @@ pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {
         }
         [cmd, name, opts @ ..] if cmd == "__run" => serve(&home()?, name, opts)?,
         [cmd, name, children @ ..]
-            if cmd == "fork" && children.first().is_some_and(|s| s != "--") =>
+            if cmd == "fork" && children.first().is_none_or(|s| s != "--") =>
         {
             fork(&home()?, name, children)?
         }

@@ -98,7 +98,7 @@ fn owner(hosts: &[&str], args: &[String]) -> Result<String> {
     ensure!(
         matches!(
             cmd,
-            "up" | "resume" | "exec" | "ssh" | "fork" | "save" | "stop" | "suspend"
+            "up" | "resume" | "exec" | "ssh" | "fork" | "template" | "save" | "stop" | "suspend"
         ),
         "{}",
         session::HELP

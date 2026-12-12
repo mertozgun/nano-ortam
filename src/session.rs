@@ -17,7 +17,7 @@ use std::{
 pub const HELP: &str = "ortam import SAVE IMAGE.qcow2 | saves
 ortam run --from SAVE [--boot DIR] -- COMMAND ...
 ortam up NAME [--ephemeral] [--from SAVE] [--memory MiB] [--cpus N] [--internet] [--boot DIR | --resumable]
-ortam fork NAME CHILD [CHILD ...] (put --ephemeral before CHILD to discard on stop)
+ortam template NAME | fork NAME CHILD [CHILD ...] (put --ephemeral or --from-template before CHILD)
 ortam suspend NAME SAVE [--portable] | resume NAME SAVE
 ortam exec NAME -- COMMAND ... | ssh NAME | ps
 ortam save NAME SAVE | stop NAME [SAVE]
@@ -218,6 +218,7 @@ pub(crate) fn branches<'a>(
 ) -> Result<(&'static str, &'a [String])> {
     let (mode, children) = match children {
         [flag, rest @ ..] if flag == "--ephemeral" => ("--private-branch", rest),
+        [flag, rest @ ..] if flag == "--from-template" => ("--template-branch", rest),
         _ => ("--branch", children),
     };
     ensure!(!children.is_empty(), "{HELP}");
@@ -231,14 +232,7 @@ pub(crate) fn branches<'a>(
     Ok((mode, children))
 }
 
-fn fork(home: &Path, name: &str, children: &[String]) -> Result<()> {
-    use rayon::prelude::*;
-    let (mode, children) = branches(name, children)?;
-    for child in children {
-        lock(home, child)?
-            .try_lock_shared()
-            .with_context(|| format!("{child} already in use"))?;
-    }
+fn capture(home: &Path, name: &str) -> Result<(tempfile::TempDir, bool)> {
     let parent = current(home, name)?;
     ensure!(
         parent.resumable && parent.state == "running",
@@ -250,6 +244,43 @@ fn fork(home: &Path, name: &str, children: &[String]) -> Result<()> {
         .tempdir_in(home)?;
     let token = temp.path().file_name().unwrap().to_str().unwrap();
     let capture = request(&parent, "fork", token, "Captured ")?;
+    Ok((temp, capture.trim_end().ends_with(", parent running")))
+}
+
+fn template(home: &Path, name: &str) -> Result<()> {
+    valid(name)?;
+    let path = home.join(format!("{name}.template"));
+    ensure!(!path.try_exists()?, "template already exists");
+    let (temp, running) = capture(home, name)?;
+    ensure!(running, "parent unconfirmed, check ortam ps");
+    for entry in fs::read_dir(temp.path())? {
+        fs::File::open(entry?.path())?.sync_all()?;
+    }
+    fs::File::open(temp.path())?.sync_all()?;
+    fs::rename(temp.path(), path)?;
+    fs::File::open(home)
+        .and_then(|f| f.sync_all())
+        .context("template published but local durability unconfirmed")?;
+    Ok(())
+}
+
+fn fork(home: &Path, name: &str, children: &[String]) -> Result<()> {
+    use rayon::prelude::*;
+    let (mode, children) = branches(name, children)?;
+    for child in children {
+        lock(home, child)?
+            .try_lock_shared()
+            .with_context(|| format!("{child} already in use"))?;
+    }
+    let captured = if mode == "--template-branch" {
+        None
+    } else {
+        Some(capture(home, name)?)
+    };
+    let token = match &captured {
+        Some((temp, _)) => temp.path().file_name().unwrap().to_str().unwrap(),
+        None => name,
+    };
     let failures = children
         .par_iter()
         .map(
@@ -267,7 +298,7 @@ fn fork(home: &Path, name: &str, children: &[String]) -> Result<()> {
         "{failures} starts unconfirmed, check ortam ps"
     );
     ensure!(
-        capture.trim_end().ends_with(", parent running"),
+        captured.is_none_or(|(_, running)| running),
         "children ready but parent unconfirmed, check ortam ps"
     );
     Ok(())
@@ -302,17 +333,23 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             "--boot" => boot = Some(Path::new(opts.next().context("expected kernel directory")?)),
             "--resumable" => live.resumable = true,
             "--ephemeral" => live.ephemeral = true,
-            "--branch" | "--private-branch" if args.len() == 2 => {
-                let token = opts
-                    .next()
-                    .and_then(|s| s.strip_prefix(".fork-"))
-                    .context("missing fork token")?;
-                valid(token)?;
-                let saved = home.join(format!(".fork-{token}"));
+            "--branch" | "--private-branch" | "--template-branch" if args.len() == 2 => {
+                let saved = if opt == "--template-branch" {
+                    let name = opts.next().context("missing template name")?;
+                    valid(name)?;
+                    home.join(format!("{name}.template"))
+                } else {
+                    let token = opts
+                        .next()
+                        .and_then(|s| s.strip_prefix(".fork-"))
+                        .context("missing fork token")?;
+                    valid(token)?;
+                    home.join(format!(".fork-{token}"))
+                };
                 (live.memory, live.cpus, branch_base) =
                     serde_json::from_slice(&fs::read(saved.join("config"))?)?;
                 base = &branch_base;
-                live.ephemeral = opt == "--private-branch";
+                live.ephemeral = opt != "--branch";
                 live.resumable = !live.ephemeral;
                 source = Some(Restore::Branch(saved));
                 break;
@@ -734,6 +771,7 @@ pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {
             }
         }
         [cmd, name, opts @ ..] if cmd == "__run" => serve(&home()?, name, opts)?,
+        [cmd, name] if cmd == "template" => template(&home()?, name)?,
         [cmd, name, children @ ..]
             if cmd == "fork" && children.first().is_none_or(|s| s != "--") =>
         {
@@ -744,8 +782,10 @@ pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {
         }
         [cmd, name, opts @ ..] if cmd == "up" => {
             ensure!(
-                opts.first()
-                    .is_none_or(|s| !matches!(s.as_str(), "--branch" | "--private-branch")),
+                opts.first().is_none_or(|s| !matches!(
+                    s.as_str(),
+                    "--branch" | "--private-branch" | "--template-branch"
+                )),
                 "{HELP}"
             );
             start(&home()?, name, opts)?

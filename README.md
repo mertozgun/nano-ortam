@@ -108,6 +108,49 @@ If SSH drops, the command may still be running. Ortam never retries on another r
 
 If the controller fails, stop new starts until you restore its directory and reconcile any missing names. An incomplete `ps` listing cannot prove a guest stopped.
 
+## Choose what survives a wait
+
+If an agent needs its live process after a wait, use `suspend` and `resume`. Suspension stops the VM and keeps a single-use checkpoint. Background work stops too. For short waits, leave the guest running.
+
+For independent attempts, prepare a trusted project once. **Only use templates for trusted tasks from one user.** Each worker inherits processes, keys and application state. Capture a quiet guest without secrets or pending side effects.
+
+Run this in Bash from a Git checkout. Only committed files travel to the guest. The standard image includes Python and tar. To add tools, install them in a trusted setup guest with `--internet`, save its disk with `ortam stop setup devtools`, then add `--from devtools` to the restricted boot below.
+
+```bash
+set -eo pipefail
+ortam up tools --resumable
+git archive HEAD | ortam exec tools -- sh -ec 'mkdir repo && cd repo && tar -xf -'
+ortam template tools
+ortam stop tools
+ortam fork tools --from-template first second
+```
+
+Give each agent one shell tool. Bind the worker name in your application and pass the agent's script on stdin. Each call starts in the project directory. Files persist across calls. Shell variables and directory changes do not.
+
+```python
+import subprocess
+
+def shell(script):
+    return subprocess.run(
+        ["ortam", "exec", "first", "--", "sh", "-ec", "cd repo && exec sh -es"],
+        input=script, text=True, capture_output=True,
+    )
+```
+
+Return stdout, stderr and the exit code to the agent. Use this example for small outputs. A lost connection leaves completion uncertain. Check the result before repeating any side effect.
+
+Save the first worker’s disk, discard the second and continue from the saved disk.
+
+```sh
+ortam stop first result
+ortam stop second
+ortam up next --from result
+```
+
+The template runs no process. All batches share one frozen RAM file. A template does not pause your server bill.
+
+Keep the runner home on private encrypted storage. The local `$ORTAM_HOME/tools.template` directory contains plaintext RAM, disk changes and SSH keys. It survives shutdown and reuse of the name. Creation refuses to overwrite it. To retire it, stop all workers, prevent new forks and remove that exact template directory on the owning runner. Retire templates before changing CPU, QEMU or Ortam versions.
+
 ## Try three changes from the same running process
 
 Use this for trusted, offline tests. Start a service, warm its caches, then give each attempt its own copy.

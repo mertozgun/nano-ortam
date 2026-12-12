@@ -136,6 +136,33 @@ done
 "$bin" up c --ephemeral --from winner
 test "$("$bin" exec c -- cat branch)" = c
 "$bin" stop c
+if "$bin" up a --ephemeral --template-branch 2>"$d/error"; then exit 1; fi
+grep -q 'missing template name' "$d/error"
+if "$bin" fork dev --from-template a; then exit 1; fi
+"$bin" template dev
+if "$bin" template dev; then exit 1; fi
+"$bin" exec dev -- sh -c 'echo changed > branch'
+"$bin" suspend dev parked
+test -z "$("$bin" ps)"
+find "$ORTAM_STORE" -type f | sort >"$d/files"
+"$bin" fork dev --from-template a
+"$bin" exec a -- sh -c 'echo private > branch'
+"$bin" fork dev --from-template b
+test "$("$bin" exec a -- cat branch)" = private
+test "$("$bin" exec b -- cat branch)" = dev
+test "$("$bin" exec a -- cat /run/ortam-id)" != "$("$bin" exec b -- cat /run/ortam-id)"
+test "$(ask a)" = "$(ask b)"
+python3 - "$ORTAM_HOME" <<'PYTHON'
+import pathlib, sys
+home = pathlib.Path(sys.argv[1])
+memory = home / "dev.template/memory"
+assert sum(p.samefile(memory) for p in home.glob("*/memory")) == 3
+PYTHON
+"$bin" stop a
+"$bin" stop b
+find "$ORTAM_STORE" -type f | sort | cmp "$d/files" -
+"$bin" resume dev parked
+test "$("$bin" exec dev -- cat branch)" = changed
 if "$bin" stop dev --portable; then exit 1; fi
 if "$bin" suspend dev --portable; then exit 1; fi
 if "$bin" suspend dev --portable --portable; then exit 1; fi

@@ -235,13 +235,21 @@ impl Disk {
             fault: OnceLock::new(),
             backend,
         });
+        const PREFETCH_LIMIT: usize = (384 << 20) / BLOCK;
+        let mut hot = m.hot.clone();
+        if cfg!(target_os = "linux")
+            && work.backend.cache.is_none()
+            && hot.is_empty()
+            && m.blocks.iter().flatten().count() <= PREFETCH_LIMIT
+        {
+            hot.extend((0..n).filter(|&i| m.blocks[i].is_some()));
+        }
         let mut state = State::default();
         if resuming {
             state.hot.extend(m.hot.iter().copied());
             state.ready = true;
-        } else if !m.hot.is_empty() {
+        } else if !hot.is_empty() {
             let warm = work.clone();
-            let hot = m.hot.clone();
             rayon::spawn(move || {
                 hot.into_par_iter().for_each(|i| {
                     let _ = warm.load(i);

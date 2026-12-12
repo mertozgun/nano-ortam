@@ -7,4 +7,4 @@ sh image.sh
 cargo build --release --locked
 cp target/release/ortam .
 ./ortam import base debian.qcow2
-python3 -u pressure.py
+bash gentle.sh

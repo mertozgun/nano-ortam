@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     env, fs,
-    io::IsTerminal,
+    io::{IsTerminal, Write},
     net::TcpListener,
     os::unix::fs::PermissionsExt,
     path::Path,
@@ -100,15 +100,23 @@ fn run(dir: &Path, args: &[String]) -> Result<ExitCode> {
         .local_addr()?
         .port()
         .to_string();
-    let mut qemu = Command::new(format!("qemu-system-{}", env::consts::ARCH));
-    #[cfg(target_os = "macos")]
-    let (accel, cpu) = ("hvf", "host");
-    #[cfg(target_os = "linux")]
-    let (accel, cpu) = if Path::new("/dev/kvm").exists() {
-        ("kvm", "host")
+    let system = format!("qemu-system-{}", env::consts::ARCH);
+    let (mut qemu, accel, cpu) = if cfg!(target_os = "macos") {
+        let mut vm = Command::new(system);
+        vm.args(["-run-with", "exit-with-parent=on"]);
+        (vm, "hvf", "host")
     } else {
-        eprintln!("No /dev/kvm. Using slower software emulation.");
-        ("tcg", "max")
+        let mut vm = Command::new("setpriv");
+        vm.args(["--pdeathsig", "TERM", &system]);
+        if Path::new("/dev/kvm").exists() {
+            (vm, "kvm", "host")
+        } else {
+            let _ = writeln!(
+                std::io::stderr(),
+                "No /dev/kvm. Using slower software emulation."
+            );
+            (vm, "tcg", "max")
+        }
     };
     #[cfg(target_arch = "aarch64")]
     qemu.args(["-machine", "virt", "-bios", "edk2-aarch64-code.fd"]);
@@ -174,7 +182,7 @@ fn run(dir: &Path, args: &[String]) -> Result<ExitCode> {
         }
         sleep(Duration::from_millis(300));
     }
-    eprintln!("Ready");
+    let _ = writeln!(std::io::stderr(), "Ready");
     let mut cmd = ssh();
     if !args.is_empty() {
         cmd.arg(
@@ -186,12 +194,15 @@ fn run(dir: &Path, args: &[String]) -> Result<ExitCode> {
     }
     let code = cmd.status()?.code().context("interrupted")?;
     ensure!(code != 255, "SSH failed or command exited 255");
-    checked(
-        ssh()
-            .arg("sudo -n systemd-run --quiet --on-active=1s --timer-property=AccuracySec=100ms systemctl poweroff")
-            .stdin(Stdio::null()),
-    )?;
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let shutdown = ssh()
+        .arg("sudo -n systemctl poweroff")
+        .stdin(Stdio::null())
+        .status()?;
+    ensure!(
+        shutdown.success() || shutdown.code() == Some(255),
+        "shutdown refused"
+    );
+    let deadline = Instant::now() + Duration::from_secs(if accel == "tcg" { 300 } else { 120 });
     loop {
         if let Some(status) = vm.0.try_wait()? {
             ensure!(status.success(), "VM failed");
@@ -253,9 +264,9 @@ fn main() -> Result<ExitCode> {
             .arg("disk"),
     )?;
     seed(dir)?;
-    eprintln!("Booting");
+    let _ = writeln!(std::io::stderr(), "Booting");
     let result = run(dir, args).and_then(|code| {
-        eprintln!("Saving {new}");
+        let _ = writeln!(std::io::stderr(), "Saving {new}");
         let mut staged = tempfile::NamedTempFile::new_in(&store)?;
         std::io::copy(&mut fs::File::open(dir.join("disk"))?, staged.as_file_mut())?;
         checked(
@@ -284,7 +295,7 @@ fn main() -> Result<ExitCode> {
     });
     match result {
         Ok(code) => {
-            eprintln!("Saved {}", output.display());
+            let _ = writeln!(std::io::stderr(), "Saved {}", output.display());
             Ok(code)
         }
         Err(e) => Err(e.context(format!("VM files retained in {}", tmp.keep().display()))),

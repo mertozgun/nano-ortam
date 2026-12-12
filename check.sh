@@ -3,7 +3,13 @@ set -eu
 bin=${BIN:-target/debug/ortam}
 base=${1:?pass a Debian genericcloud qcow2}
 d=$(mktemp -d)
-trap 'rm -rf "$d"' EXIT
+cleanup() {
+  if [ "$?" -ne 0 ]; then
+    find "$d" -name boot.log -exec tail -20 {} \;
+  fi
+  rm -rf "$d"
+}
+trap cleanup EXIT
 mkdir "$d/compute"
 export TMPDIR="$d/compute"
 export ORTAM_STORE="$d/store A"
@@ -44,14 +50,17 @@ mv "$a" "$d/hidden"
 result=$("$bin" full next -- cat work)
 test "$result" = fork
 mv "$d/hidden" "$a"
-if "$bin" original original -- true; then exit 1; fi
+if "$bin" original original -- true 2>"$d/error"; then exit 1; fi
+grep -F 'output exists' "$d/error"
 echo garbage > "$ORTAM_STORE/bad"
-if "$bin" bad no -- true; then exit 1; fi
+if "$bin" bad no -- true 2>"$d/error"; then exit 1; fi
+grep -F 'qemu-img' "$d/error"
 test ! -e "$ORTAM_STORE/no"
 test "$before" = "$(cksum < "$a")"
 result=$("$bin" fork reopened -- cat work)
 test "$result" = fork
-if "$bin" original ../escape -- true; then exit 1; fi
+if "$bin" original ../escape -- true 2>"$d/error"; then exit 1; fi
+grep -F 'expected a disk name' "$d/error"
 test ! -e "$d/escape"
 "$bin" original race -- sh -es >"$d/left" <<'GUEST' &
 echo left > winner
@@ -79,4 +88,9 @@ test -z "$(find "$TMPDIR" -name 'ortam-*' ! -perm 700 -print)"
 result=$("$bin" race confirmed -- cat winner)
 test "$result" = "$winner"
 test "$before" = "$(cksum < "$a")"
+"$bin" original closed -- true 2>&1 | sed -n '/^Ready$/q'
+test -f "$ORTAM_STORE/closed"
+if "$bin" original unknown -- sh -c 'exit 255' 2>"$d/error"; then exit 1; fi
+grep -F 'SSH failed or command exited 255' "$d/error"
+test ! -e "$ORTAM_STORE/unknown"
 echo PASS

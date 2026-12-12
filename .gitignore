@@ -2,3 +2,5 @@
 /.local/
 *.qcow2
 .ortam-*/
+/store/
+/.debian.*

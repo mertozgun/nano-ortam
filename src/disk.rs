@@ -45,11 +45,14 @@ pub struct Backend {
 }
 impl Backend {
     pub fn new(home: &Path) -> Result<Self> {
-        let cache = home.join("cache");
-        fs::create_dir_all(&cache)?;
+        let store = Store::open()?;
+        let cache = store.remote().then(|| home.join("cache"));
+        if let Some(dir) = &cache {
+            fs::create_dir_all(dir)?;
+        }
         Ok(Self {
-            store: Store::open()?,
-            cache: Some(cache),
+            store,
+            cache,
             fetched: Arc::default(),
         })
     }
@@ -242,6 +245,12 @@ impl Head {
         self.publish(&disk.work.backend, &disk.saved.lock().unwrap())
     }
 }
+pub enum Load {
+    Boot,
+    Resume,
+    Memory,
+}
+
 impl Disk {
     pub fn open(backend: Backend, name: &str, dir: &Path, resuming: bool) -> Result<Self> {
         let key = if let Some((directory, revision)) = name.split_once('/') {
@@ -258,7 +267,12 @@ impl Disk {
             format!("saves/{name}")
         };
         let m: Manifest = serde_json::from_slice(&backend.store.get(&key)?)?;
-        Self::mapped(backend, m, dir, resuming)
+        Self::mapped(
+            backend,
+            m,
+            dir,
+            if resuming { Load::Resume } else { Load::Boot },
+        )
     }
     pub fn environment(
         backend: Backend,
@@ -276,7 +290,7 @@ impl Disk {
             .with_context(|| format!("commit of {key} unconfirmed, the command ran and may have committed; do not replay blindly"))?;
         Ok(())
     }
-    pub fn mapped(backend: Backend, m: Manifest, dir: &Path, resuming: bool) -> Result<Self> {
+    pub fn mapped(backend: Backend, m: Manifest, dir: &Path, load: Load) -> Result<Self> {
         ensure!(
             m.version == 2 && m.arch == std::env::consts::ARCH,
             "incompatible checkpoint"
@@ -312,15 +326,14 @@ impl Disk {
         const PREFETCH_LIMIT: usize = (384 << 20) / BLOCK;
         let mut hot = m.hot.clone();
         if cfg!(target_os = "linux")
-            && !resuming
-            && work.backend.cache.is_none()
+            && matches!(load, Load::Memory)
             && hot.is_empty()
             && m.blocks.iter().flatten().count() <= PREFETCH_LIMIT
         {
             hot.extend((0..n).filter(|&i| m.blocks[i].is_some()));
         }
         let mut state = State::default();
-        if resuming {
+        if matches!(load, Load::Resume) {
             state.hot.extend(hot);
             state.ready = true;
         } else if !hot.is_empty() {
@@ -657,7 +670,7 @@ mod tests {
             image.blocks.insert(0, None);
             image.hot = hot;
             pool.install(|| {
-                let disk = Disk::mapped(ram.clone(), image, dir.path(), false)?;
+                let disk = Disk::mapped(ram.clone(), image, dir.path(), Load::Memory)?;
                 while rayon::yield_now() == Some(rayon::Yield::Executed) {}
                 Ok((0..=count)
                     .filter(|&i| disk.work.slots[i].lock().unwrap().loaded)

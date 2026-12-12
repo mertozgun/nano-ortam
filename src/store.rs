@@ -66,6 +66,10 @@ impl Store {
         }
     }
 
+    pub fn remote(&self) -> bool {
+        matches!(*self.backend, Backend::Remote(_))
+    }
+
     pub fn block_id(&self, bytes: &[u8]) -> String {
         let mut mac = self.address.clone();
         mac.update(bytes);

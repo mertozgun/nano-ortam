@@ -90,7 +90,7 @@ impl Image {
             )?;
             ensure!(len <= LIMIT, "oversized {file}");
         }
-        let ram = Disk::mapped(backend.clone(), self.memory, dir, false)?;
+        let ram = Disk::mapped(backend.clone(), self.memory, dir, disk::Load::Memory)?;
         ensure!(
             ram.size() == u64::from(self.config.0) << 20,
             "wrong RAM size"

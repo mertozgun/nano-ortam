@@ -162,8 +162,13 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
     };
     live.state = "starting".into();
     record(&live)?;
+    ensure!(
+        env::var_os("AWS_SESSION_TOKEN").is_none()
+            || !env::var("ORTAM_STORE")?.starts_with("s3://"),
+        "live sessions require long-lived S3 credentials"
+    );
     let backend = Backend::new(home)?;
-    let disk = Disk::open(backend.clone(), base, dir)?;
+    let disk = Disk::open(backend.clone(), base, home)?;
     let socket = UnixListener::bind(dir.join("disk.sock"))?;
     let device = disk.clone();
     let io = std::thread::spawn(move || nbd::serve(socket, device.size(), device));
@@ -207,18 +212,23 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             live.state = "unsaved".into();
             let _ = record(&live);
         }
-        let mut client = match listener.accept() {
-            Ok((s, _)) => Some(s),
-            Err(e) => {
-                if e.kind() != std::io::ErrorKind::WouldBlock {
-                    eprintln!("control: {e}");
+        let mut client = if exited {
+            None
+        } else {
+            match listener.accept() {
+                Ok((s, _)) => Some(s),
+                Err(e) => {
+                    if e.kind() != std::io::ErrorKind::WouldBlock {
+                        eprintln!("control: {e}");
+                    }
+                    None
                 }
-                None
             }
         };
         let (stop, save) = if let Some(s) = client.as_mut() {
             let mut line = String::new();
-            if s.set_read_timeout(Some(Duration::from_secs(3))).is_err()
+            if s.set_nonblocking(false).is_err()
+                || s.set_read_timeout(Some(Duration::from_secs(3))).is_err()
                 || s.take(256).read_to_string(&mut line).is_err()
             {
                 continue;
@@ -258,7 +268,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                 ensure!(!stopped, "use stop to retry checkpoint");
                 checked(ssh(dir, &live.port).arg("sync").stdin(Stdio::null()))?;
             }
-            let count = disk.save(&save, dir).with_context(|| {
+            let count = disk.save(&save, home).with_context(|| {
                 if stopped {
                     format!("guest stopped, retry with ortam stop {name} NEW_NAME")
                 } else {

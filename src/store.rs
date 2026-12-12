@@ -213,24 +213,36 @@ impl S3 {
     }
 
     fn request(&self, key: &str, put: Option<&[u8]>) -> Result<Vec<u8>> {
-        for attempt in 0.. {
+        let block = key.starts_with("blocks/");
+        let mut attempt = 0;
+        loop {
             let result = self.transfer(key, put);
             let retry = match &result {
-                Ok((200, _)) => false,
+                Ok((412, _)) if block && attempt > 0 && put.is_some() => {
+                    let (status, body) = self.transfer(key, None)?;
+                    ensure!(
+                        status == 200 && Some(body.as_slice()) == put,
+                        "unconfirmed upload {key}"
+                    );
+                    return Ok(Vec::new());
+                }
                 Ok((429 | 500..=599, _)) => true,
                 Ok(_) => false,
                 Err(e) => e
                     .downcast_ref::<curl::Error>()
-                    .is_some_and(|e| matches!(e.code(), 6 | 7 | 18 | 28 | 52 | 55 | 56)),
+                    .is_some_and(|e| matches!(e.code(), 6 | 7 | 18 | 28 | 35 | 52 | 55 | 56 | 92)),
             };
-            if !retry || attempt == 2 || put.is_some() {
+            if !retry
+                || attempt >= if block && put.is_none() { 16 } else { 3 }
+                || (!block && put.is_some())
+            {
                 let (status, body) = result?;
                 ensure!(status == 200, "S3 {key}: HTTP {status}");
                 return Ok(body);
             }
-            std::thread::sleep(Duration::from_millis(100 << attempt));
+            std::thread::sleep(Duration::from_millis(100 << attempt.min(6)));
+            attempt += 1;
         }
-        unreachable!()
     }
 
     fn transfer(&self, key: &str, put: Option<&[u8]>) -> Result<(u32, Vec<u8>)> {
@@ -346,5 +358,51 @@ mod tests {
         store.cipher = Arc::new(Aes256Gcm::new(&[2; 32].into()));
         assert!(store.get(name).is_err());
         Ok(())
+    }
+    #[test]
+    fn s3_retries_reads_and_checks_ambiguous_block_writes() -> Result<()> {
+        use std::{io::BufRead, net::TcpListener};
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let s3 = S3 {
+            bucket_url: format!("http://{}/bucket/", listener.local_addr()?),
+            prefix: "trial/".into(),
+            region: "test".into(),
+            access: "sample".into(),
+            secret: "sample".into(),
+        };
+        let server = std::thread::spawn(move || -> Result<()> {
+            for (method, status, body) in [
+                ("GET", 503, ""),
+                ("GET", 200, "data"),
+                ("PUT", 503, ""),
+                ("PUT", 412, ""),
+                ("GET", 200, "data"),
+                ("PUT", 503, ""),
+            ] {
+                let (mut socket, _) = listener.accept()?;
+                let mut reader = std::io::BufReader::new(&socket);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    ensure!(reader.read_line(&mut headers)? > 0);
+                }
+                ensure!(headers.starts_with(&format!("{method} /bucket/trial/")));
+                if method == "PUT" {
+                    ensure!(headers.to_ascii_lowercase().contains("if-none-match: *"));
+                    let mut data = [0; 4];
+                    reader.read_exact(&mut data)?;
+                    ensure!(&data == b"data");
+                }
+                write!(
+                    socket,
+                    "HTTP/1.1 {status} test\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )?;
+            }
+            Ok(())
+        });
+        assert_eq!(s3.request("blocks/test", None)?, b"data");
+        s3.request("blocks/test", Some(b"data"))?;
+        assert!(s3.request("saves/name", Some(b"data")).is_err());
+        server.join().unwrap()
     }
 }

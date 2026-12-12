@@ -16,6 +16,7 @@ use std::{
 };
 pub const HELP: &str = "ortam import SAVE IMAGE.qcow2 | saves
 ortam run --from SAVE [--boot DIR] -- COMMAND ...
+ortam run --env NAME [--from SAVE] -- COMMAND ...
 ortam up NAME [--ephemeral] [--from SAVE] [--memory MiB] [--cpus N] [--internet] [--boot DIR | --resumable]
 ortam template NAME | fork NAME CHILD [CHILD ...] (put --ephemeral or --from-template before CHILD)
 ortam suspend NAME SAVE [--portable] | resume NAME SAVE
@@ -153,16 +154,37 @@ fn guest_command(dir: &Path, port: &str, args: &[String]) -> Command {
     }
     c
 }
-fn disposable(base: &str, boot: Option<&Path>, args: &[String]) -> Result<ExitCode> {
-    valid(base)?;
+enum Run<'a> {
+    Disposable(&'a str),
+    Environment(&'a str, Option<&'a str>),
+}
+fn run_once(source: Run<'_>, boot: Option<&Path>, args: &[String]) -> Result<ExitCode> {
     let home = home()?;
     let tmp = workspace(&home)?;
     let dir = tmp.path();
-    let disk = Disk::open(Backend::new(&home)?, base, dir, false)?;
-    let _io = serve_disk(dir, &disk)?;
+    let backend = Backend::new(&home)?;
+    let (disk, commit) = match source {
+        Run::Disposable(base) => {
+            valid(base)?;
+            (Disk::open(backend, base, dir, false)?, None)
+        }
+        Run::Environment(name, from) => {
+            valid(name)?;
+            ensure!(
+                !name.bytes().any(|b| b.is_ascii_uppercase()),
+                "use lowercase environment names"
+            );
+            if let Some(base) = from {
+                valid(base)?;
+            }
+            let (disk, key) = Disk::environment(backend, name, from, dir)?;
+            (disk, Some(key))
+        }
+    };
+    let io = serve_disk(dir, &disk)?;
     seed(dir)?;
     let mut live = Live::new();
-    let _vm = launch(dir, &mut live, false, true, boot, None)?;
+    let mut vm = launch(dir, &mut live, false, true, boot, None)?;
     disk.check()?;
     disk.ready();
     let mut child = ChildGuard(guest_command(dir, &live.port, args).spawn()?);
@@ -170,6 +192,15 @@ fn disposable(base: &str, boot: Option<&Path>, args: &[String]) -> Result<ExitCo
         disk.check()?;
         if let Some(status) = child.0.try_wait()? {
             disk.check()?;
+            if status.success()
+                && let Some(key) = commit
+            {
+                shutdown(dir, &live, &mut vm)?;
+                io.join()
+                    .map_err(|_| anyhow::anyhow!("disk worker failed"))??;
+                disk.commit(&key, &home)?;
+                let _ = writeln!(std::io::stderr(), "Committed {key}");
+            }
             return Ok(ExitCode::from(status.code().unwrap_or(255) as u8));
         }
         sleep(Duration::from_millis(10));
@@ -718,15 +749,25 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
 }
 pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {
     match args {
-        [cmd, from, base, opts @ ..] if cmd == "run" && from == "--from" => {
-            let (boot, args) = match opts {
-                [sep, _, ..] if sep == "--" => (None, &opts[1..]),
-                [flag, path, sep, _, ..] if flag == "--boot" && sep == "--" => {
-                    (Some(Path::new(path)), &opts[3..])
+        [cmd, mode, name, opts @ ..]
+            if cmd == "run" && matches!(mode.as_str(), "--from" | "--env") =>
+        {
+            let (source, boot, args) = match (mode.as_str(), opts) {
+                ("--from", [sep, _, ..]) if sep == "--" => {
+                    (Run::Disposable(name), None, &opts[1..])
+                }
+                ("--from", [flag, path, sep, _, ..]) if flag == "--boot" && sep == "--" => {
+                    (Run::Disposable(name), Some(Path::new(path)), &opts[3..])
+                }
+                ("--env", [sep, _, ..]) if sep == "--" => {
+                    (Run::Environment(name, None), None, &opts[1..])
+                }
+                ("--env", [flag, base, sep, _, ..]) if flag == "--from" && sep == "--" => {
+                    (Run::Environment(name, Some(base)), None, &opts[3..])
                 }
                 _ => bail!("{HELP}"),
             };
-            return Ok(Some(disposable(base, boot, args).unwrap_or_else(|e| {
+            return Ok(Some(run_once(source, boot, args).unwrap_or_else(|e| {
                 let _ = writeln!(std::io::stderr(), "ortam run: {e:#}");
                 ExitCode::from(125)
             })));

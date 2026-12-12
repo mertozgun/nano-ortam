@@ -160,26 +160,34 @@ impl Store {
     }
 
     pub fn list_saves(&self) -> Result<Vec<String>> {
-        let mut names = match &*self.backend {
-            Backend::Remote(s3) => s3.list()?,
+        let mut names = self.list("saves", false)?;
+        names.retain(|name| valid(name) && !name.starts_with('.') && !name.contains('/'));
+        names.sort_unstable();
+        Ok(names)
+    }
+    pub fn first(&self, dir: &str) -> Result<Option<String>> {
+        Ok(self.list(dir, true)?.into_iter().min())
+    }
+    fn list(&self, directory: &str, first: bool) -> Result<Vec<String>> {
+        Ok(match &*self.backend {
+            Backend::Remote(s3) => s3.list(directory, first)?,
             Backend::Local(dir) => {
-                let path = dir.join("saves");
+                let path = dir.join(directory);
                 if !path.try_exists()? {
                     return Ok(Vec::new());
                 }
                 let mut keys = Vec::new();
                 for f in fs::read_dir(path)? {
                     let f = f?;
-                    if f.file_type()?.is_file() {
+                    if !f.file_name().as_encoded_bytes().starts_with(b".")
+                        && f.file_type()?.is_file()
+                    {
                         keys.push(f.file_name().to_string_lossy().into_owned());
                     }
                 }
                 keys
             }
-        };
-        names.retain(|name| valid(name) && !name.starts_with('.') && !name.contains('/'));
-        names.sort_unstable();
-        Ok(names)
+        })
     }
 }
 
@@ -222,7 +230,10 @@ impl S3 {
 
     fn request(&self, key: &str, put: Option<&[u8]>) -> Result<Vec<u8>> {
         let block = key.starts_with("blocks/") || key.starts_with("pages/");
-        let confirm = block || key.starts_with("ram/") || key.starts_with("claims/");
+        let confirm = key.starts_with("env-")
+            || block
+            || key.starts_with("ram/")
+            || key.starts_with("claims/");
         let started = std::time::Instant::now();
         let mut attempt = 0;
         loop {
@@ -238,6 +249,7 @@ impl S3 {
                 }
                 Ok((429 | 500..=599, _)) => true,
                 Ok(_) => false,
+                Err(_) if confirm && put.is_some() => true,
                 Err(e) => e
                     .downcast_ref::<curl::Error>()
                     .is_some_and(|e| matches!(e.code(), 6 | 7 | 18 | 28 | 35 | 52 | 55 | 56 | 92)),
@@ -309,11 +321,12 @@ impl S3 {
         })
     }
 
-    fn list(&self) -> Result<Vec<String>> {
+    fn list(&self, directory: &str, first: bool) -> Result<Vec<String>> {
         #[derive(Deserialize)]
         #[serde(rename_all = "PascalCase")]
         struct Page {
             is_truncated: bool,
+            encoding_type: Option<String>,
             next_continuation_token: Option<String>,
             #[serde(default)]
             contents: Vec<Item>,
@@ -323,19 +336,30 @@ impl S3 {
             #[serde(rename = "Key")]
             key: String,
         }
-        let prefix = format!("{}saves/", self.prefix);
+        let prefix = format!("{}{directory}/", self.prefix);
         let mut enc = Easy::new();
-        let tail = format!("list-type=2&prefix={}", enc.url_encode(prefix.as_bytes()));
+        let limit = if first { "max-keys=1&" } else { "" };
+        let tail = format!(
+            "list-type=2&{limit}prefix={}",
+            enc.url_encode(prefix.as_bytes())
+        );
         let mut query = format!("?{tail}");
         let mut keys = Vec::new();
         loop {
             let page: Page = quick_xml::de::from_reader(self.request(&query, None)?.as_slice())?;
             for item in page.contents {
-                if let Some(name) = item.key.strip_prefix(&prefix) {
-                    keys.push(name.to_owned());
-                }
+                let key = match page.encoding_type.as_deref() {
+                    None => item.key,
+                    Some("url") => String::from_utf8(enc.url_decode(&item.key))?,
+                    Some(other) => anyhow::bail!("unsupported S3 key encoding {other}"),
+                };
+                keys.push(
+                    key.strip_prefix(&prefix)
+                        .context("unexpected S3 prefix")?
+                        .to_owned(),
+                );
             }
-            if !page.is_truncated {
+            if first || !page.is_truncated {
                 return Ok(keys);
             }
             let next = page
@@ -387,6 +411,7 @@ mod tests {
         };
         let server = std::thread::spawn(move || -> Result<()> {
             let (stalled, _) = listener.accept()?;
+            let mut reuse = None;
             for (method, status, body) in [
                 ("GET", 503, ""),
                 ("GET", 200, "data"),
@@ -400,25 +425,61 @@ mod tests {
                 ("PUT", 503, ""),
                 ("PUT", 412, ""),
                 ("GET", 200, "else"),
+                (
+                    "GET",
+                    200,
+                    "<ListBucketResult><IsTruncated>true</IsTruncated><Contents><Key>trial/env-job/01</Key></Contents></ListBucketResult>",
+                ),
+                ("PUT", 503, ""),
+                ("PUT", 412, ""),
+                ("GET", 200, "data"),
+                (
+                    "GET",
+                    200,
+                    "<ListBucketResult><EncodingType>url</EncodingType><IsTruncated>false</IsTruncated><Contents><Key>trial%2Fenv-job%2F00</Key></Contents></ListBucketResult>",
+                ),
+                ("PUT", 0, ""),
+                ("PUT", 412, ""),
+                ("GET", 200, "data"),
             ] {
-                let (mut socket, _) = listener.accept()?;
+                let mut socket = match reuse.take() {
+                    Some(socket) => socket,
+                    None => listener.accept()?.0,
+                };
+                if socket.peek(&mut [0])? == 0 {
+                    socket = listener.accept()?.0;
+                }
                 let mut reader = std::io::BufReader::new(&socket);
                 let mut headers = String::new();
                 while !headers.ends_with("\r\n\r\n") {
                     ensure!(reader.read_line(&mut headers)? > 0);
                 }
-                ensure!(headers.starts_with(&format!("{method} /bucket/trial/")));
+                if body.starts_with("<ListBucketResult>") {
+                    ensure!(headers.starts_with(
+                        "GET /bucket/?list-type=2&max-keys=1&prefix=trial%2Fenv-job%2F "
+                    ));
+                } else {
+                    ensure!(headers.starts_with(&format!("{method} /bucket/trial/")));
+                }
                 if method == "PUT" {
                     ensure!(headers.to_ascii_lowercase().contains("if-none-match: *"));
                     let mut data = [0; 4];
                     reader.read_exact(&mut data)?;
                     ensure!(&data == b"data");
                 }
+                if status == 0 {
+                    continue;
+                }
+                let persistent = body.contains("<EncodingType>");
+                let connection = if persistent { "keep-alive" } else { "close" };
                 write!(
                     socket,
-                    "HTTP/1.1 {status} test\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    "HTTP/1.1 {status} test\r\nConnection: {connection}\r\nContent-Length: {}\r\n\r\n{body}",
                     body.len()
                 )?;
+                if persistent {
+                    reuse = Some(socket);
+                }
             }
             drop(stalled);
             Ok(())
@@ -428,6 +489,10 @@ mod tests {
         assert!(s3.request("saves/name", Some(b"data")).is_err());
         s3.request("ram/a", Some(b"data"))?;
         assert!(s3.request("claims/a", Some(b"data")).is_err());
+        assert_eq!(s3.list("env-job", true)?, ["01"]);
+        s3.request("env-job/00", Some(b"data"))?;
+        assert_eq!(s3.list("env-job", true)?, ["00"]);
+        s3.request("env-job/next", Some(b"data"))?;
         server.join().unwrap()
     }
 }

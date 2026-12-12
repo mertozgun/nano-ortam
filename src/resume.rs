@@ -109,30 +109,38 @@ pub fn freeze(dir: &Path, restart: bool, save: impl FnOnce() -> Result<usize>) -
         });
     if result.is_err() {
         drop(m);
-        let mut m = Monitor::open(dir).context("could not reconnect to paused guest")?;
-        let _ = m.call("migrate_cancel", json!({}));
-        let started = Instant::now();
-        loop {
-            let status = m.call("query-migrate", json!({}))?;
-            if matches!(
-                status["status"].as_str(),
-                None | Some("none" | "failed" | "cancelled" | "completed")
-            ) {
-                break;
-            }
-            ensure!(
-                started.elapsed() < Duration::from_secs(180),
-                "could not cancel migration: {status}"
-            );
-            sleep(Duration::from_millis(50));
-        }
-        if m.call("query-status", json!({}))?["running"] != true {
-            m.call("cont", json!({}))?;
-        }
-        ensure!(
-            m.call("query-status", json!({}))?["running"] == true,
-            "guest remained paused"
-        );
+        recover(dir)?;
     }
     result
+}
+
+pub fn recover(dir: &Path) -> Result<()> {
+    let mut m = Monitor::open(dir).context("could not reconnect to paused guest")?;
+    if m.call("query-status", json!({}))?["running"] == true {
+        return Ok(());
+    }
+    let _ = m.call("migrate_cancel", json!({}));
+    let started = Instant::now();
+    loop {
+        let status = m.call("query-migrate", json!({}))?;
+        if matches!(
+            status["status"].as_str(),
+            None | Some("none" | "failed" | "cancelled" | "completed")
+        ) {
+            break;
+        }
+        ensure!(
+            started.elapsed() < Duration::from_secs(180),
+            "could not cancel migration: {status}"
+        );
+        sleep(Duration::from_millis(50));
+    }
+    if m.call("query-status", json!({}))?["running"] != true {
+        m.call("cont", json!({}))?;
+    }
+    ensure!(
+        m.call("query-status", json!({}))?["running"] == true,
+        "guest remained paused"
+    );
+    Ok(())
 }

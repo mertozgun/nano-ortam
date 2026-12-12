@@ -217,7 +217,7 @@ fn fork(home: &Path, name: &str, children: &[String]) -> Result<()> {
     }
     for child in children {
         lock(home, child)?
-            .try_lock()
+            .try_lock_shared()
             .with_context(|| format!("{child} already in use"))?;
     }
     let parent = current(home, name)?;
@@ -432,7 +432,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             let _ = record(&live);
         }
         if live.state == "unconfirmed" && login.elapsed() >= Duration::from_secs(5) {
-            if matches!(ready(dir, &live.port, true), Ok(true)) {
+            if resume::recover(dir).is_ok() && matches!(ready(dir, &live.port, true), Ok(true)) {
                 live.state = "running".into();
                 let _ = record(&live);
             }
@@ -589,6 +589,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         {
             let msg = "guest login and clock sync unconfirmed";
             result = result.context(msg);
+            login = Instant::now();
             live.state = "unconfirmed".into();
             let _ = record(&live);
         }

@@ -7,9 +7,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        trial: [waits, compare]
+        trial: [16, 32]
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -43,7 +43,7 @@ jobs:
           ortam up seed --resumable --memory 768 --cpus 1
           python3 -u pilot.py
           lscpu | head -23
-          python3 -u ${{ matrix.trial }}.py
+          python3 -u soak.py ${{ matrix.trial }}
       - if: failure()
         run: |
           free -m

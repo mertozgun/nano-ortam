@@ -15,8 +15,9 @@ trap cleanup EXIT
 openssl rand -hex 32 >"$ORTAM_KEY_FILE"
 "$bin" import base "$image"
 "$bin" up dev
-"$bin" exec dev -- sh -es <<'GUEST'
-test ! -d /sys/bus/virtio/drivers/virtio_balloon/virtio*
+"$bin" exec dev -- sh -ec 'test ! -d /sys/bus/virtio/drivers/virtio_balloon/virtio*'
+start_proof() {
+  "$bin" exec "$1" -- sh -es <<'GUEST'
 cat /proc/sys/kernel/random/boot_id > before
 sudo systemd-run --quiet --unit=proof python3 -c 'import os,socket,hashlib
 s=socket.socket()
@@ -31,15 +32,20 @@ while True:
  c.sendall(f"{os.getpid()} {n} {hashlib.sha256(data).hexdigest()} {i}".encode())
  c.close()'
 GUEST
+}
 ask() {
   "$bin" exec "${1:-dev}" -- python3 -c 'import socket; print(socket.create_connection(("127.0.0.1",4242)).makefile().read())'
 }
-for i in $(seq 1 10); do
-  if first=$(ask); then break; fi
-  test "$i" -lt 10
-  sleep 1
-done
-test "${first##* }" = 1
+proof() {
+  start_proof "$1"
+  for i in $(seq 1 10); do
+    if first=$(ask "$1"); then break; fi
+    test "$i" -lt 10
+    sleep 1
+  done
+  test "${first##* }" = 1
+}
+proof dev
 if "$bin" fork dev </dev/null 2>"$d/usage"; then exit 1; fi
 grep -q 'fork NAME' "$d/usage"
 if "$bin" fork dev one one; then exit 1; fi
@@ -269,13 +275,17 @@ test "$("$bin" exec earlier -- cat sequence)" = 2
 "$bin" stop earlier
 if [ -c /dev/kvm ]; then
   "$bin" up online --memory 768 --internet --cpus 1
-  "$bin" exec online -- sh -ec 'test -d /sys/bus/virtio/drivers/virtio_balloon/virtio*; cat /proc/sys/kernel/random/boot_id >boot'
+  "$bin" exec online -- sh -ec 'test -d /sys/bus/virtio/drivers/virtio_balloon/virtio*'
+  proof online
+  count=1
   for save in fresh reclaimed; do
     "$bin" suspend online "$save" --portable
     "$bin" resume online "$save"
-    "$bin" exec online -- cmp boot /proc/sys/kernel/random/boot_id
+    "$bin" exec online -- cmp before /proc/sys/kernel/random/boot_id
     "$bin" exec online -- python3 -c 'data=bytearray(192*1024**2); del data'
     sleep 12
+    count=$((count+1))
+    test "$(ask online)" = "${first% *} $count"
     test -f "$ORTAM_HOME/online.log"
     if grep -E 'ram_block_discard_range|Failed to fallocate' "$ORTAM_HOME/online.log"; then exit 1; fi
   done

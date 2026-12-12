@@ -526,7 +526,11 @@ impl Disk {
         let end = start + len;
         let low = start / BLOCK;
         let high = if len == 0 { low } else { end.div_ceil(BLOCK) };
+        let replaces = |i: usize| write && start <= i * BLOCK && end >= (i + 1) * BLOCK;
         for i in low..high {
+            if replaces(i) {
+                continue;
+            }
             self.work
                 .load(i)
                 .with_context(|| format!("loading block {i}"))
@@ -538,9 +542,10 @@ impl Disk {
         }
         if write {
             for i in low..high {
-                if let Some(source) = state.inherited.remove(&i)
-                    && (start > i * BLOCK || end < (i + 1) * BLOCK)
-                {
+                let source = state.inherited.remove(&i);
+                if replaces(i) {
+                    self.work.slots[i].lock().unwrap().loaded = true;
+                } else if let Some(source) = source {
                     copy_block(&source, &self.work.file, i, &mut Vec::new())
                         .inspect_err(|error| self.fault(error))?;
                 }
@@ -796,6 +801,23 @@ mod tests {
         assert_eq!(loaded(192, vec![])?, (1..=192).collect::<Vec<_>>());
         assert!(loaded(193, vec![])?.is_empty());
         assert_eq!(loaded(2, vec![2])?, [2]);
+        Ok(())
+    }
+
+    #[test]
+    fn full_replacement_never_fetches_old_bytes() -> Result<()> {
+        let (dir, backend, _) = fixture()?;
+        let root = dir.path();
+        let cold = backend.for_memory();
+        let mut disk = Disk::open(cold.clone(), "base", root, false)?;
+        disk.write(0, &vec![7; BLOCK])?;
+        disk.work.load(0)?;
+        assert_eq!(cold.bytes(), 0);
+        disk.save("replacement", root)?;
+        let mut reopened = Disk::open(backend, "replacement", root, false)?;
+        let mut data = vec![0; BLOCK];
+        reopened.read(0, &mut data)?;
+        assert_eq!(data, vec![7; BLOCK]);
         Ok(())
     }
 

@@ -14,7 +14,7 @@ The last command prints `hello`. Join the same computer with `ortam ssh dev`. Le
 
 ## First run
 
-Use trusted images, runners and workloads in one trust domain. The guest has sudo. Allow several GiB of free space. Start with a new store and runner directory for v0.10.
+Use trusted images, runners and workloads in one trust domain. The guest has sudo. Allow several GiB of free space. **v0.11 changes the storage format.** Start with a new store, key and runner directory.
 
 On Ubuntu 24.04 x86-64, enable access to `/dev/kvm`. Software emulation can take minutes.
 
@@ -25,7 +25,7 @@ sudo apt install qemu-system-x86 qemu-utils genisoimage openssh-client curl libd
 On Apple Silicon, install QEMU 11.1 or later with Homebrew. Build with stable Rust using `cargo install --locked --path .`. [Releases](https://github.com/mertozgun/nano-ortam/releases) also include binaries and scripts. The Mac binary has an ad hoc signature and lacks notarization.
 
 ```sh
-export ORTAM_HOME="$HOME/.ortam10"
+export ORTAM_HOME="$HOME/.ortam11"
 export ORTAM_STORE="$ORTAM_HOME/store"
 export ORTAM_KEY_FILE="$ORTAM_HOME/key"
 mkdir -m 700 "$ORTAM_HOME"
@@ -34,7 +34,7 @@ sh image.sh
 ortam import base debian.qcow2
 ```
 
-Keep the exports. Back up the key separately. Losing it makes the store unreadable. Import the verified Debian 13 image once per store. Use separate stores for different CPU architectures.
+Keep the exports. Back up the key separately. Matching compressed blocks share an encrypted object. Reusing the key reveals block equality across stores. Losing it makes the store unreadable. Import the verified Debian 13 image once per store. Use separate stores for different CPU architectures.
 
 ## Which work survives?
 
@@ -48,7 +48,7 @@ Keep the exports. Back up the key separately. Losing it makes the store unreadab
 | `run dev -- COMMAND` | Boot a fresh VM from committed files. Commit only on success. |
 | `run --from draft -- COMMAND` | Test a copy. Throw away all writes. |
 
-Use lowercase names with digits, dots, underscores or hyphens. Start with a letter, digit or underscore. Use `saves` to list immutable saves. Both `up` and named `run` accept `--from SAVE` only for a new name.
+Use lowercase names with digits, dots, underscores or hyphens. Start with a letter, digit or underscore. Use `saves` to list named snapshots. Plain `stop` and autosaves advance the computer without creating snapshot names. If another writer wins, look for the recovery name in the error. Both `up` and named `run` accept `--from SAVE` only for a new name.
 
 **For repeated calls, use exec.** Each call gets a new shell in the same machine. Use tmux to keep a terminal. Timers, background work and connections continue while the VM runs. Ortam never infers that a quiet guest is safe to pause.
 
@@ -64,8 +64,8 @@ Concurrent writers starting from the same disk compete for one next revision. On
 
 - `up` defaults to `--memory 1024 --cpus 2` and restricted networking. `--internet` also exposes host-reachable services, potentially including metadata. Enable it only for trusted work.
 - On KVM, isolated jobs and internet-enabled guests report unused pages to the host. Offline live computers retain fork support. Private memory copies must keep their pages intact.
-- Live saves sync the guest and capture changed blocks. Expect power-loss consistency. Stop applications for a consistent backup. Autosaves default to 300 seconds. Set `ORTAM_AUTOSAVE_SECS=0` to disable them. Check `$ORTAM_HOME/NAME.log` for failures. For `unsaved`, fix storage and retry `stop NAME NEW_SAVE`.
-- Only confirmed saves survive runner loss. Disk reads fetch compressed 2 MiB blocks on demand. Keep storage reachable. A read failure can end a session. Cache and store usage grow. Preserve all revisions, blocks and claims. Protect runner storage with encryption. Working files, keys and RAM can be plaintext.
+- Live saves sync the guest and capture changed blocks. Expect power-loss consistency. Stop applications for a consistent backup. Autosaves run every 300 seconds by default. This is a target interval. A guest sync alone cannot guarantee a remote commit. Set `ORTAM_AUTOSAVE_SECS=0` to disable them. Check `$ORTAM_HOME/NAME.log` for failures. For `unsaved`, fix storage and follow the printed retry command.
+- After runner loss, rely only on confirmed commits. Disk reads fetch compressed 2 MiB blocks on demand. Keep storage reachable. A read failure can end a session. S3 reads can cache disk blocks locally. The store grows with unique compressed blocks and every revision. There is no garbage collector. Preserve all revisions, blocks and claims. Protect runner storage with encryption. Working files, keys and RAM can be plaintext.
 - Local suspend needs room for two copies of RAM and the working disk. Keep the same runner, home, key, store and QEMU version. Suspension pauses background work. Reconnect external clients after resume. If the disk advanced, resume under a fresh name.
 
 ## Branch a running computer

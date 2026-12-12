@@ -106,8 +106,8 @@ runcmd:
     Ok(())
 }
 
-struct Vm(Child);
-impl Drop for Vm {
+struct ChildGuard(Child);
+impl Drop for ChildGuard {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
@@ -184,7 +184,7 @@ fn launch(
     network_disk: bool,
     boot: Option<&Path>,
     source: Option<resume::Source<'_>>,
-) -> Result<Vm> {
+) -> Result<ChildGuard> {
     let port = TcpListener::bind("127.0.0.1:0")?
         .local_addr()?
         .port()
@@ -243,38 +243,40 @@ fn launch(
     } else {
         "file=disk,format=qcow2,if=virtio"
     };
-    let mut vm = Vm(clean(&mut qemu)
-        .current_dir(dir)
-        .args([
-            "-accel",
-            accel,
-            "-cpu",
-            cpu,
-            "-m",
-            &live.memory.to_string(),
-            "-smp",
-            &live.cpus.to_string(),
-            "-display",
-            "none",
-            "-device",
-            "virtio-rng-pci",
-            "-boot",
-            "order=c,strict=on",
-            "-no-reboot",
-            "-serial",
-            "file:boot.log",
-            "-drive",
-            disk,
-            "-drive",
-            "file=seed.iso,format=raw,if=virtio,readonly=on",
-            "-nic",
-            &format!(
-                "user,model=virtio-net-pci,restrict={restrict},hostfwd=tcp:127.0.0.1:{port}-:22"
-            ),
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .spawn()?);
+    let mut vm = ChildGuard(
+        clean(&mut qemu)
+            .current_dir(dir)
+            .args([
+                "-accel",
+                accel,
+                "-cpu",
+                cpu,
+                "-m",
+                &live.memory.to_string(),
+                "-smp",
+                &live.cpus.to_string(),
+                "-display",
+                "none",
+                "-device",
+                "virtio-rng-pci",
+                "-boot",
+                "order=c,strict=on",
+                "-no-reboot",
+                "-serial",
+                "file:boot.log",
+                "-drive",
+                disk,
+                "-drive",
+                "file=seed.iso,format=raw,if=virtio,readonly=on",
+                "-nic",
+                &format!(
+                    "user,model=virtio-net-pci,restrict={restrict},hostfwd=tcp:127.0.0.1:{port}-:22"
+                ),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()?,
+    );
     let resuming = source.is_some();
     if let Some(source) = source {
         resume::restore(dir, source)?;
@@ -299,7 +301,7 @@ fn launch(
     }
     Ok(vm)
 }
-fn shutdown(dir: &Path, live: &Live, vm: &mut Vm) -> Result<()> {
+fn shutdown(dir: &Path, live: &Live, vm: &mut ChildGuard) -> Result<()> {
     checked(ssh(dir,&live.port).arg("sync && sudo -n systemd-run --quiet --on-active=250ms --timer-property=AccuracySec=100ms systemctl poweroff").stdin(Stdio::null())).context("guest did not confirm sync and shutdown request")?;
     let deadline = Instant::now() + Duration::from_secs(300);
     loop {

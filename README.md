@@ -59,9 +59,9 @@ git archive HEAD | ortam run --from base -- sh -ec '
 '
 ```
 
-Standard input, output, error and the exit code pass through. Send logs to stderr if the caller expects a patch or artifact on stdout. Check the exit status before using the output. Status 255 can also mean SSH failed. A lost connection leaves command completion uncertain.
+Standard input, output, error and the exit code pass through. Send logs to stderr if the caller expects a patch or artifact on stdout. Check the exit status before using the output. Reserve 125 for runner failures such as a missing save and 255 for SSH failures. Commands returning either value are ambiguous. A lost connection leaves command completion uncertain.
 
-Each call boots a fresh VM with restricted networking. Use `--boot DIR` before `--` to skip firmware with a matching kernel. For repeated tool calls, use `up` and `exec` instead. Disposable tasks have no session name, autosaves or entry in `ps`. Set a time limit in your caller. A disconnected remote command may keep running until it exits.
+Each call boots a fresh VM with restricted networking. Use `--boot DIR` before `--` to skip firmware with a matching kernel. For repeated tool calls, use `up` and `exec` instead. Disposable tasks have no session name, autosaves or entry in `ps`. Bound work inside the guest, for example with `ortam run --from base -- timeout 60 python3 tests.py`. A disconnected remote command may keep running until it exits. Killing the runner abruptly can leave temporary keys and logs under `ORTAM_HOME`.
 
 ## Storage and runners
 

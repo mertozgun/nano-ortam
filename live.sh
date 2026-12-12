@@ -72,6 +72,10 @@ test "$a" = 0 && test "$b" = 42 || exit 1
 cmp "$d/input" "$d/output"
 grep -Fq "agent's result" "$d/error"
 test -z "$("$bin" ps)"
+code=0
+"$bin" run --from missing -- true || code=$?
+test "$code" = 125
+test -z "$(find "$ORTAM_HOME" -maxdepth 1 -name '.vm-*' -print)"
 find "$ORTAM_STORE" -type f | sort | cmp "$d/before" -
 "$bin" up dev --from point
 "$bin" exec dev -- sh -es <<'GUEST'

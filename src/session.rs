@@ -143,12 +143,12 @@ fn serve_disk(dir: &Path, disk: &Disk) -> Result<std::thread::JoinHandle<Result<
         nbd::serve(socket, device.size(), device)
     }))
 }
-fn execute(dir: &Path, port: &str, args: &[String]) -> Result<ExitCode> {
+fn guest_command(dir: &Path, port: &str, args: &[String]) -> Command {
     let mut c = ssh(dir, port);
     if !args.is_empty() {
         c.arg(fleet::shell_words(args));
     }
-    Ok(ExitCode::from(c.status()?.code().unwrap_or(255) as u8))
+    c
 }
 fn disposable(base: &str, boot: Option<&Path>, args: &[String]) -> Result<ExitCode> {
     valid(base)?;
@@ -162,9 +162,15 @@ fn disposable(base: &str, boot: Option<&Path>, args: &[String]) -> Result<ExitCo
     let _vm = launch(dir, &mut live, false, true, boot, None)?;
     disk.check()?;
     disk.ready();
-    let code = execute(dir, &live.port, args)?;
-    disk.check()?;
-    Ok(code)
+    let mut child = ChildGuard(guest_command(dir, &live.port, args).spawn()?);
+    loop {
+        disk.check()?;
+        if let Some(status) = child.0.try_wait()? {
+            disk.check()?;
+            return Ok(ExitCode::from(status.code().unwrap_or(255) as u8));
+        }
+        sleep(Duration::from_millis(10));
+    }
 }
 
 fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
@@ -506,7 +512,10 @@ pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {
                 }
                 _ => bail!("{HELP}"),
             };
-            return Ok(Some(disposable(base, boot, args)?));
+            return Ok(Some(disposable(base, boot, args).unwrap_or_else(|e| {
+                let _ = writeln!(std::io::stderr(), "ortam run: {e:#}");
+                ExitCode::from(125)
+            })));
         }
         [cmd, name, image] if cmd == "import" => {
             valid(name)?;
@@ -560,7 +569,8 @@ pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {
                 [sep, _, ..] if sep == "--" => &opts[1..],
                 _ => bail!("{HELP}"),
             };
-            return Ok(Some(execute(&vm.dir, &vm.port, args)?));
+            let status = guest_command(&vm.dir, &vm.port, args).status()?;
+            return Ok(Some(ExitCode::from(status.code().unwrap_or(255) as u8)));
         }
         [cmd, name, opts @ ..] if cmd == "save" || cmd == "stop" || cmd == "suspend" => {
             valid(name)?;

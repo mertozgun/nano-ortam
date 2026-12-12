@@ -18,7 +18,11 @@ def agent(i):
         with lock:
             active += 1
             peak = max(active, peak)
-        ident, t = probe((name, 1000 * i + step))
+        try:
+            ident, t = probe((name, 1000 * i + step))
+        except Exception:
+            print("failed", name, step, stat(), flush=True)
+            raise
         with lock:
             active -= 1
         results.append((ident, t))

@@ -39,3 +39,9 @@ jobs:
           ortam up seed --resumable --memory 768 --cpus 1
           python3 -u pilot.py
           python3 -u waits.py
+      - if: failure()
+        run: |
+          free -m
+          uptime
+          ps -C qemu-system-x86 -o stat,pcpu,rss,etime | head -30
+          find "$RUNNER_TEMP/h" -name boot.log -exec grep -iEh 'panic|watchdog|stall|locked up|clocksource|oom-kill|bug:' {} + | sort | uniq -c | head -40

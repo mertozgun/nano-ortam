@@ -59,7 +59,7 @@ left=$!
 "$bin" run --from point -- sh -es -- "agent's result" 2>"$d/error" <<'GUEST' &
 test "$(cat note)" = changed
 echo right > note
-printf "%s" "$1" >&2
+printf "%s\n" "$1" >&2
 exit 42
 GUEST
 right=$!

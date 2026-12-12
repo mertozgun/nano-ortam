@@ -161,6 +161,7 @@ fn probe_login(dir: &Path, port: &str, command: &str) -> Result<bool> {
     let started = Instant::now();
     let mut probe = ssh(dir, port)
         .arg(command)
+        .stdout(Stdio::null())
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;

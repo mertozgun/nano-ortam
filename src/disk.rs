@@ -303,22 +303,18 @@ impl Head {
         disk.update(home, |backend, manifest| {
             let data = serde_json::to_vec(&(manifest, Phase::Suspended(Box::new(image))))?;
             let local = backend.store.pending(home).put(&key, &data);
-            if matches!(home.join(&key).try_exists(), Ok(false)) {
-                local.context("cannot stage suspension")?;
-            } else if let Err(e) = local {
-                unconfirmed = Some(e.context("local recovery durability uncertain"));
+            if let Err(e) = &local
+                && !e.is::<crate::store::Linked>()
+            {
+                return local.context("cannot stage suspension");
             }
-            match backend.store.put(&next, &data) {
-                Ok(()) => {
-                    let _ = fs::remove_file(home.join(key));
-                    unconfirmed = None;
-                }
-                Err(e) => {
-                    unconfirmed = Some(match unconfirmed.take() {
-                        Some(local) => e.context(format!("{local:#}")),
-                        None => e.context("retry up on this runner"),
-                    });
-                }
+            if let Err(e) = backend.store.put(&next, &data) {
+                unconfirmed = Some(match local {
+                    Ok(()) => e.context("retry up on this runner"),
+                    Err(error) => e.context(format!("local recovery uncertain: {error:#}")),
+                });
+            } else {
+                let _ = fs::remove_file(home.join(key));
             }
             Ok(())
         })?;

@@ -132,7 +132,7 @@ export AWS_REGION=nbg1
 
 Import on one runner. Configure one trusted controller with verified SSH aliases, `ORTAM_POOL=a,b` and a private persistent absolute `ORTAM_HOME`. Initialize once with `mkdir -m 700 -p "$ORTAM_HOME" "$ORTAM_HOME/owners"`. Back up that directory. Configure noninteractive SSH environments. Leave pool and controller variables unset on runners. Set `ORTAM_CONTROLLER=controller` on clients.
 
-Use a pool of compatible runners. The controller picks a runner on first start and after confirmed stop or suspend. Live forks follow the parent. Template forks stay on the runner that captured the template. Jobs can run anywhere. Use one controller and avoid direct starts on managed runners. A failed start can reserve a name. Each preview connection uses one SSH channel per hop. If concurrent browsers exceed the session limit on a shared SSH connection, use the OpenSSH default of separate connections for that alias.
+Use a pool of compatible runners. The controller picks a runner on first start and after confirmed stop or suspend. Live forks follow the parent. Template forks stay on the runner that captured the template. If its creation reply is lost, halt placement changes and verify the template on that runner. Restore the controller’s `owners/.template-NAME` file with the exact runner alias and no newline before using it. Jobs can run anywhere. Use one controller and avoid direct starts on managed runners. A failed start can reserve a name. Each preview connection uses one SSH channel per hop. If concurrent browsers exceed the session limit on a shared SSH connection, use the OpenSSH default of separate connections for that alias.
 
 ### What happens if a runner fails?
 

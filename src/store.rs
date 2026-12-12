@@ -21,6 +21,14 @@ const NONCE: usize = 12;
 const OVERHEAD: usize = NONCE + 16;
 const MAX_WIRE: usize = MAX_OBJECT + OVERHEAD;
 
+#[derive(Debug)]
+pub struct Linked;
+impl std::fmt::Display for Linked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("object linked but directory sync failed")
+    }
+}
+
 #[derive(Clone)]
 pub struct Store {
     cipher: Arc<Aes256Gcm>,
@@ -156,8 +164,11 @@ impl Store {
                 if existed {
                     ensure!(self.get(key)? == bytes, "conflicting block {key}");
                 }
-                fs::File::open(parent)?.sync_all()?;
-                fs::File::open(dir)?.sync_all()?;
+                for directory in [parent, dir] {
+                    fs::File::open(directory)
+                        .and_then(|f| f.sync_all())
+                        .context(Linked)?;
+                }
             }
             Backend::Remote(s3) => {
                 if let Err(e) = s3.request(key, Some(&seal()?))
@@ -266,10 +277,7 @@ impl S3 {
 
     fn request(&self, key: &str, put: Option<&[u8]>) -> Result<Vec<u8>> {
         let block = key.starts_with("blocks/") || key.starts_with("pages/");
-        let confirm = key.starts_with("env-")
-            || block
-            || key.starts_with("ram/")
-            || key.starts_with("claims/");
+        let confirm = key.starts_with("env-") || block;
         let started = std::time::Instant::now();
         let mut attempt = 0;
         loop {
@@ -523,8 +531,8 @@ mod tests {
         assert_eq!(s3.request("blocks/test", None)?, b"data");
         s3.request("blocks/test", Some(b"data"))?;
         assert!(s3.request("saves/name", Some(b"data")).is_err());
-        s3.request("ram/a", Some(b"data"))?;
-        assert!(s3.request("claims/a", Some(b"data")).is_err());
+        s3.request("env-wake/a", Some(b"data"))?;
+        assert!(s3.request("env-wake/b", Some(b"data")).is_err());
         assert_eq!(s3.list("env-job", true)?, ["01"]);
         s3.request("env-job/00", Some(b"data"))?;
         assert_eq!(s3.list("env-job", true)?, ["00"]);

@@ -7,6 +7,7 @@ export ORTAM_HOME="$d/h" ORTAM_STORE="$d/store" ORTAM_KEY_FILE="$d/key"
 cleanup() {
   result=$?
   ORTAM_STORE="$d/isolate" ORTAM_HOME="$d/recovery" "$bin" stop three >/dev/null 2>&1 || true
+  chmod 700 "$ORTAM_HOME/pending" 2>/dev/null || true
   chmod 700 "$ORTAM_STORE/blocks" 2>/dev/null || true
   for vm in afterwake online dev a b c one two three result history earlier; do "$bin" stop "$vm" >/dev/null 2>&1 || true; done
   if [ "$result" -ne 0 ]; then find "$d" -name '*.log' -exec tail -20 {} \; ; fi
@@ -265,6 +266,10 @@ chmod 700 "$ORTAM_HOME/pending"
 test "$("$bin" exec dev -- cat sequence)" = 5
 mv "$ORTAM_STORE/env-dev" "$d/held"
 touch "$ORTAM_STORE/env-dev"
+chmod 000 "$ORTAM_HOME/pending"
+if "$bin" suspend dev; then exit 1; fi
+chmod 700 "$ORTAM_HOME/pending"
+test "$("$bin" exec dev -- cat sequence)" = 5
 if "$bin" suspend dev; then exit 1; fi
 unlink "$ORTAM_STORE/env-dev"
 mv "$d/held" "$ORTAM_STORE/env-dev"

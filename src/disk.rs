@@ -243,7 +243,7 @@ impl Head {
     }
     pub fn checkpoint(
         &mut self,
-        disk: &Disk,
+        disk: &mut Disk,
         dir: &Path,
     ) -> Result<(usize, String, Option<anyhow::Error>)> {
         let mut target = self.next()?;
@@ -303,7 +303,7 @@ impl Disk {
         let base = head.base(from)?;
         Ok((Self::open(backend, &base, dir, false)?, head))
     }
-    pub fn commit(&self, mut head: Head, dir: &Path) -> Result<()> {
+    pub fn commit(&mut self, mut head: Head, dir: &Path) -> Result<()> {
         let key = head.next()?;
         self.update(dir, |backend, next| head.publish(backend,next))
             .with_context(|| format!("commit of {key} unconfirmed, the command ran and may have committed; do not replay blindly"))?;
@@ -439,24 +439,30 @@ impl Disk {
         Ok(())
     }
 
-    pub fn save(&self, name: &str, dir: &Path) -> Result<usize> {
+    pub fn save(&mut self, name: &str, dir: &Path) -> Result<usize> {
         self.update(dir, |backend, next| backend.publish(name, next))
     }
     #[cfg(target_os = "linux")]
-    pub fn snapshot(&self, dir: &Path) -> Result<Manifest> {
+    pub fn snapshot(&mut self, dir: &Path) -> Result<Manifest> {
         self.update(dir, |_, _| Ok(()))?;
         Ok(self.saved.lock().unwrap().clone())
     }
     fn update(
-        &self,
+        &mut self,
         dir: &Path,
         commit: impl FnOnce(&Backend, &Manifest) -> Result<()>,
     ) -> Result<usize> {
         let mut saved = self.saved.lock().unwrap();
         self.check()?;
         let mut next = saved.clone();
-        let copy = Arc::new(tempfile::tempfile_in(dir)?);
-        copy.set_len(self.size())?;
+        let exclusive = Arc::get_mut(&mut self.state).is_some();
+        let copy = Arc::new(if exclusive {
+            self.work.file.try_clone()?
+        } else {
+            let scratch = tempfile::tempfile_in(dir)?;
+            scratch.set_len(self.size())?;
+            scratch
+        });
         let mut frozen = Vec::new();
         {
             let mut state = self.state.lock().unwrap();
@@ -466,7 +472,9 @@ impl Disk {
                 if let Some(source) = state.inherited.get(&i) {
                     frozen.push((i, source.clone()));
                 } else {
-                    copy_block(&self.work.file, &copy, i, &mut data)?;
+                    if !exclusive {
+                        copy_block(&self.work.file, &copy, i, &mut data)?;
+                    }
                     frozen.push((i, copy.clone()));
                 }
             }
@@ -598,18 +606,35 @@ mod tests {
     }
 
     #[test]
+    fn exclusive_disk_publishes_without_a_scratch_copy() -> Result<()> {
+        let (dir, backend, mut disk) = fixture()?;
+        let root = dir.path();
+        disk.write(0, b"edited")?;
+        let unavailable = root.join("missing");
+        let writer = disk.clone();
+        assert!(disk.save("busy", &unavailable).is_err());
+        drop(writer);
+        disk.save("done", &unavailable)?;
+        let mut reader = Disk::open(backend, "done", root, false)?;
+        let mut buf = [0; 6];
+        reader.read(0, &mut buf)?;
+        assert_eq!(&buf, b"edited");
+        Ok(())
+    }
+
+    #[test]
     fn conflicting_checkpoint_preserves_both_disks() -> Result<()> {
         let (dir, backend, mut disk) = fixture()?;
         let root = dir.path();
         let mut winner = Head::read(&backend.store, "vm")?;
         let mut stale = Head::read(&backend.store, "vm")?;
         disk.write(0, b"winner")?;
-        let (_, key, error) = winner.checkpoint(&disk, root)?;
+        let (_, key, error) = winner.checkpoint(&mut disk, root)?;
         assert!(error.is_none());
         assert_eq!(winner.current().as_deref(), Some(key.as_str()));
         assert_eq!(backend.store.list_saves()?, ["base"]);
         disk.write(0, b"second")?;
-        let (_, recovery, error) = stale.checkpoint(&disk, root)?;
+        let (_, recovery, error) = stale.checkpoint(&mut disk, root)?;
         assert!(error.is_some());
         assert!(recovery.starts_with("recovery-"));
         assert_eq!(
@@ -769,7 +794,7 @@ mod tests {
     #[test]
     fn lost_device_connection_blocks_checkpoint() -> Result<()> {
         use std::os::unix::net::{UnixListener, UnixStream};
-        let (dir, _, disk) = fixture()?;
+        let (dir, _, mut disk) = fixture()?;
         let path = dir.path().join("socket");
         let listener = UnixListener::bind(&path)?;
         drop(UnixStream::connect(&path)?);

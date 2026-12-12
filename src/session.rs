@@ -147,7 +147,7 @@ fn run_once(source: Run<'_>, args: &[String]) -> Result<ExitCode> {
     let tmp = workspace(&home)?;
     let dir = tmp.path();
     let backend = Backend::new(&home)?;
-    let (disk, commit) = match source {
+    let (mut disk, commit) = match source {
         Run::Disposable(base) => {
             valid(base)?;
             (Disk::open(backend, base, dir, false)?, None)
@@ -437,7 +437,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         );
     }
     let ram = backend.for_memory();
-    let (memory, snapshot) = match source {
+    let (mut memory, snapshot) = match source {
         Some(Restore::Shared(img)) => (
             Some(img.stage(&ram, dir, &disk)?),
             Some(resume::Source::Shared(&backend.store, base)),
@@ -646,7 +646,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                             dir,
                             &live,
                             internet,
-                            memory.as_ref(),
+                            memory.as_mut(),
                             &machine,
                         )?);
                         return disk.save(&save, home);
@@ -689,7 +689,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             }
             if automatic {
                 let h = head.as_mut().context("missing computer")?;
-                let (count, target, failed) = h.checkpoint(&disk, home)?;
+                let (count, target, failed) = h.checkpoint(&mut disk, home)?;
                 checkpoint = target;
                 conflict = failed;
                 return Ok(count);

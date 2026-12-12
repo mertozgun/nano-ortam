@@ -203,9 +203,66 @@ pub struct Disk {
     state: Arc<Mutex<State>>,
     saved: Arc<Mutex<Manifest>>,
 }
+pub struct Head {
+    directory: String,
+    revision: u64,
+}
+impl Head {
+    pub fn read(store: &Store, name: &str) -> Result<Self> {
+        let directory = format!("env-{name}");
+        let revision = match store.first(&directory)? {
+            Some(key) => {
+                let n = key.parse::<u64>().context("invalid revision")?;
+                ensure!(
+                    key == format!("{n:020}") && n < u64::MAX,
+                    "invalid revision"
+                );
+                n
+            }
+            None => u64::MAX,
+        };
+        Ok(Self {
+            directory,
+            revision,
+        })
+    }
+    pub fn current(&self) -> Option<String> {
+        (self.revision != u64::MAX).then(|| format!("{}/{:020}", self.directory, self.revision))
+    }
+    fn next(&self) -> Result<String> {
+        let next = self
+            .revision
+            .checked_sub(1)
+            .context("revision limit reached")?;
+        Ok(format!("{}/{next:020}", self.directory))
+    }
+    fn publish(&mut self, backend: &Backend, manifest: &Manifest) -> Result<()> {
+        backend
+            .store
+            .put(&self.next()?, &serde_json::to_vec(manifest)?)?;
+        self.revision -= 1;
+        Ok(())
+    }
+    pub fn advance(&mut self, disk: &Disk) -> Result<()> {
+        self.publish(&disk.work.backend, &disk.saved.lock().unwrap())
+    }
+}
 impl Disk {
     pub fn open(backend: Backend, name: &str, dir: &Path, resuming: bool) -> Result<Self> {
-        let m: Manifest = serde_json::from_slice(&backend.store.get(&format!("saves/{name}"))?)?;
+        let key = if let Some((directory, revision)) = name.split_once('/') {
+            let env = directory
+                .strip_prefix("env-")
+                .context("invalid branch base")?;
+            crate::session::valid(env)?;
+            ensure!(
+                revision.len() == 20 && revision.bytes().all(|c| c.is_ascii_digit()),
+                "invalid branch revision"
+            );
+            name.to_owned()
+        } else {
+            format!("saves/{name}")
+        };
+        let m: Manifest = serde_json::from_slice(&backend.store.get(&key)?)?;
         Self::mapped(backend, m, dir, resuming)
     }
     pub fn environment(
@@ -213,34 +270,21 @@ impl Disk {
         name: &str,
         from: Option<&str>,
         dir: &Path,
-    ) -> Result<(Self, String)> {
-        let directory = format!("env-{name}");
-        let newest = backend.store.first(&directory)?;
-        let (disk, revision) = match (from, newest) {
+    ) -> Result<(Self, Head)> {
+        let head = Head::read(&backend.store, name)?;
+        let base = match (from, head.current()) {
             (Some(_), Some(_)) => anyhow::bail!("environment {name} already exists"),
             (None, None) => anyhow::bail!("unknown environment {name}, create with --from SAVE"),
-            (Some(base), None) => (Self::open(backend, base, dir, false)?, u64::MAX),
-            (None, Some(key)) => {
-                let n = key.parse::<u64>().context("invalid revision")?;
-                ensure!(key == format!("{n:020}"), "invalid revision");
-                let bytes = backend.store.get(&format!("{directory}/{key}"))?;
-                (
-                    Self::mapped(backend, serde_json::from_slice(&bytes)?, dir, false)?,
-                    n,
-                )
-            }
+            (Some(base), None) => base.to_owned(),
+            (None, Some(key)) => key,
         };
-        let next = revision.checked_sub(1).context("revision limit reached")?;
-        Ok((disk, format!("{directory}/{next:020}")))
+        Ok((Self::open(backend, &base, dir, false)?, head))
     }
-    pub fn commit(&self, key: &str, dir: &Path) -> Result<()> {
-        self.update(dir, |backend, next| {
-            backend.store.put(key, &serde_json::to_vec(next)?)
-        })
-        .with_context(|| {
-            format!("commit of {key} unconfirmed, the command ran and may have committed; do not replay blindly")
-        })?;
-        Ok(())
+    pub fn commit(&self, mut head: Head, dir: &Path) -> Result<String> {
+        let key = head.next()?;
+        self.update(dir, |backend, next| head.publish(backend,next))
+            .with_context(|| format!("commit of {key} unconfirmed, the command ran and may have committed; do not replay blindly"))?;
+        Ok(key)
     }
     pub fn mapped(backend: Backend, m: Manifest, dir: &Path, resuming: bool) -> Result<Self> {
         ensure!(
@@ -745,16 +789,19 @@ mod tests {
         stale.write(0, b"stale")?;
         for i in 1..=33u8 {
             let (mut disk, key) = open((i == 1).then_some("base"))?;
-            assert_eq!(key, format!("env-job/{:020}", u64::MAX - u64::from(i)));
+            assert_eq!(
+                key.next()?,
+                format!("env-job/{:020}", u64::MAX - u64::from(i))
+            );
             if i > 1 {
                 let mut byte = [0];
                 disk.read(0, &mut byte)?;
                 assert_eq!(byte, [i - 1]);
             }
             disk.write(0, &[i])?;
-            disk.commit(&key, root)?;
+            disk.commit(key, root)?;
         }
-        assert!(stale.commit(&first, root).is_err());
+        assert!(stale.commit(first, root).is_err());
         assert!(open(Some("base")).is_err());
         let mut byte = [0];
         open(None)?.0.read(0, &mut byte)?;

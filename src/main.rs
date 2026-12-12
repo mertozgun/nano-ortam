@@ -117,7 +117,13 @@ impl Drop for ChildGuard {
 }
 
 fn ssh(dir: &Path, port: &str) -> Command {
+    guest_ssh(dir, port, false)
+}
+fn guest_ssh(dir: &Path, port: &str, tty: bool) -> Command {
     let mut c = Command::new("ssh");
+    if tty {
+        c.arg("-t");
+    }
     c.current_dir(dir).args([
         "-F",
         "/dev/null",

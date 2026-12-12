@@ -7,6 +7,7 @@ export ORTAM_HOME="$d/a" ORTAM_STORE="$d/store" ORTAM_KEY_FILE="$d/key"
 cleanup() {
   result=$?
   for home in "$d/a" "$d/b"; do
+    ORTAM_HOME=$home "$bin" stop build >/dev/null 2>&1 || true
     ORTAM_HOME=$home "$bin" stop dev >/dev/null 2>&1 || true
   done
   if [ "$result" -ne 0 ]; then find "$d" -name '*.log' -exec tail -20 {} \; ; fi
@@ -77,13 +78,18 @@ code=0
 test "$code" = 125
 test -z "$(find "$ORTAM_HOME" -maxdepth 1 -name '.vm-*' -print)"
 find "$ORTAM_STORE" -type f | sort | cmp "$d/before" -
-"$bin" up dev --from point
+"$bin" up dev --from point 2>"$d/historical"
+grep -q detached "$d/historical"
 "$bin" exec dev -- sh -es <<'GUEST'
 test "$(cat note)" = changed
 test "$(cat /opt/proof)" = original
 test "$(cat boot)" != "$(cat /proc/sys/kernel/random/boot_id)"
 GUEST
-"$bin" stop dev fork
+"$bin" stop dev fork 2>"$d/historical"
+grep -q detached "$d/historical"
+"$bin" up dev
+test "$("$bin" exec dev -- cat note)" = later
+"$bin" stop dev
 "$bin" up dev --from final --boot "$d/boot"
 result=$("$bin" exec dev -- cat note)
 test "$result" = later
@@ -95,6 +101,24 @@ ORTAM_HOME="$d/a" "$bin" run --env build -- sh -ec 'test "$(cat note)" = one; ec
 test "$code" = 42
 ORTAM_HOME="$d/a" "$bin" run --env build -- sh -ec 'test "$(cat note)" = one; echo two > note'
 test "$(find "$ORTAM_STORE/env-build" -type f | wc -l)" -eq 2
+"$bin" up build
+test "$("$bin" exec build -- cat note)" = two
+python3 - "$bin" <<'PYTHON'
+import os, pty, subprocess, sys
+master, slave = pty.openpty()
+for command, expected in [('ssh', 0), ('exec', 1)]:
+    result = subprocess.run([sys.argv[1], command, 'build', '--', 'test', '-t', '0'], stdin=slave, timeout=30)
+    assert result.returncode == expected
+os.close(slave)
+os.close(master)
+PYTHON
+code=0
+"$bin" exec build -- sh -ec 'echo partial > note; exit 42' || code=$?
+test "$code" = 42
+test "$("$bin" exec build -- cat note)" = partial
+test "$(find "$ORTAM_STORE/env-build" -type f | wc -l)" -eq 2
+"$bin" stop build
+ORTAM_HOME="$d/a" "$bin" run --env build -- sh -ec 'test "$(cat note)" = partial'
 for home in "$d/a" "$d/b"; do
   test -z "$(ORTAM_HOME="$home" "$bin" ps)"
   test -z "$(find "$home" -name '.vm-*' -print)"

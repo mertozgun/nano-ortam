@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::io::Read;
 
 const LIMIT: u64 = 128 << 20;
-const FILES: [&str; 4] = ["client", "known", "seed.iso", "devices"];
+pub(crate) const FILES: [&str; 4] = ["client", "known", "seed.iso", "devices"];
 
 #[derive(Serialize, Deserialize)]
 pub struct Image {

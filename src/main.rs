@@ -251,6 +251,8 @@ fn launch(
         if source.is_some() {
             qemu.args(["-incoming", "defer", "-S"]);
         }
+    } else if accel == "kvm" {
+        qemu.args(["-device", "virtio-balloon-pci,free-page-reporting=on"]);
     }
     live.port = port.clone();
     let restrict = if internet { "off" } else { "on" };

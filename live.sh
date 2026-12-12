@@ -19,6 +19,9 @@ openssl rand -hex 32 >"$ORTAM_KEY_FILE"
 "$bin" import base "$image"
 ORTAM_AUTOSAVE_SECS=4 "$bin" up dev --from base
 "$bin" ps | grep -E '^dev[[:space:]]1024[[:space:]]2[[:space:]]base[[:space:]]running$'
+if [ -c /dev/kvm ] && [ "$(uname -s)" = Linux ]; then
+  "$bin" exec dev -- sh -ec 'test -d /sys/bus/virtio/drivers/virtio_balloon/virtio*'
+fi
 mkdir "$d/boot"
 kernel=$("$bin" exec dev -- uname -r)
 for f in vmlinuz initrd.img; do

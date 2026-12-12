@@ -15,6 +15,7 @@ openssl rand -hex 32 >"$ORTAM_KEY_FILE"
 "$bin" import base "$image"
 "$bin" up dev --resumable
 "$bin" exec dev -- sh -es <<'GUEST'
+test ! -d /sys/bus/virtio/drivers/virtio_balloon/virtio*
 cat /proc/sys/kernel/random/boot_id > before
 sudo systemd-run --quiet --unit=proof python3 -c 'import os,socket,hashlib
 s=socket.socket()

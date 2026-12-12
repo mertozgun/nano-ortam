@@ -207,15 +207,23 @@ fn run_once(source: Run<'_>, boot: Option<&Path>, args: &[String]) -> Result<Exi
     }
 }
 
-const FILES: [&str; 5] = ["memory", "devices", "client", "known", "seed.iso"];
-
 fn copy_machine(from: &Path, to: &Path, private: bool) -> Result<()> {
-    for file in FILES {
-        if private && file == "memory" {
-            fs::hard_link(from.join(file), to.join(file))?;
-        } else {
-            fs::copy(from.join(file), to.join(file))?;
-        }
+    for file in portable::FILES {
+        fs::copy(from.join(file), to.join(file))?;
+    }
+    let source = from.join("memory");
+    let target = to.join("memory");
+    if private {
+        fs::hard_link(source, target)?;
+    } else if cfg!(target_os = "linux") {
+        checked(
+            Command::new("cp")
+                .args(["--sparse=always", "--reflink=never", "--"])
+                .arg(source)
+                .arg(target),
+        )?;
+    } else {
+        fs::copy(source, target)?;
     }
     Ok(())
 }
@@ -692,9 +700,10 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                     let n = disk.save(&save, home)?;
                     live.last = save.clone();
                     fs::write(dir.join("disk"), disk.fingerprint()?)?;
-                    for file in [
-                        "config", "memory", "devices", "client", "known", "seed.iso", "disk",
-                    ] {
+                    for file in portable::FILES
+                        .into_iter()
+                        .chain(["config", "memory", "disk"])
+                    {
                         fs::File::open(dir.join(file))?.sync_all()?;
                     }
                     fs::File::open(dir)?.sync_all()?;
@@ -927,4 +936,37 @@ pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {
         _ => return Ok(None),
     }
     Ok(Some(ExitCode::SUCCESS))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{FileExt, MetadataExt};
+
+    #[test]
+    fn memory_copy_keeps_holes_and_private_branches_share_the_source() -> Result<()> {
+        let src = tempfile::tempdir()?;
+        let dst = tempfile::tempdir()?;
+        let private = tempfile::tempdir()?;
+        for file in portable::FILES {
+            fs::write(src.path().join(file), file)?;
+        }
+        let ram = fs::File::create_new(src.path().join("memory"))?;
+        ram.set_len(17 << 20)?;
+        ram.write_all_at(b"data", (16 << 20) - 2)?;
+        copy_machine(src.path(), dst.path(), false)?;
+        copy_machine(src.path(), private.path(), true)?;
+        let copy = fs::File::open(dst.path().join("memory"))?;
+        let mut bytes = [0; 6];
+        copy.read_exact_at(&mut bytes, (16 << 20) - 3)?;
+        assert_eq!(&bytes, b"\0data\0");
+        assert_eq!(copy.metadata()?.len(), 17 << 20);
+        assert!(copy.metadata()?.blocks() * 512 < 1 << 20);
+        assert_ne!(ram.metadata()?.ino(), copy.metadata()?.ino());
+        assert_eq!(
+            ram.metadata()?.ino(),
+            fs::metadata(private.path().join("memory"))?.ino()
+        );
+        Ok(())
+    }
 }

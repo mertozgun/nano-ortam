@@ -38,4 +38,4 @@ jobs:
           ortam import base debian.qcow2
           ortam up seed --resumable --memory 768 --cpus 1
           python3 -u pilot.py
-          python3 -u load.py
+          python3 -u waits.py

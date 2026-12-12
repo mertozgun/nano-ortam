@@ -362,6 +362,7 @@ dependencies = [
  "hmac",
  "quick-xml",
  "rayon",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

@@ -5,11 +5,9 @@ openssl rand -hex 32 >key
 mkdir h store
 sh image.sh
 cargo build --release --locked
-cp target/release/ortam .
-./ortam import base debian.qcow2
-cp ortam bin-shared
-sed -i 's/let mapping = if live.ephemeral/let mapping = if false/;s/if accel == "kvm" \&\& (internet || (live.ephemeral \&\& !branch))/if accel == "kvm"/' src/main.rs
-sed -i 's/if private {/if false {/;s/reflink=never/reflink=auto/' src/session.rs
+cp target/release/ortam bin-event
+cp before.rs src/session.rs
 cargo build --release --locked
-cp target/release/ortam bin-copy
+cp target/release/ortam bin-tick
+./bin-tick import base debian.qcow2
 python3 -u pause.py

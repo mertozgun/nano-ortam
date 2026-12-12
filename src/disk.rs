@@ -526,7 +526,11 @@ impl Disk {
         let end = start + len;
         let low = start / BLOCK;
         let high = if len == 0 { low } else { end.div_ceil(BLOCK) };
+        let replaces = |i: usize| write && start <= i * BLOCK && end >= (i + 1) * BLOCK;
         for i in low..high {
+            if replaces(i) {
+                continue;
+            }
             self.work
                 .load(i)
                 .with_context(|| format!("loading block {i}"))
@@ -538,9 +542,10 @@ impl Disk {
         }
         if write {
             for i in low..high {
-                if let Some(source) = state.inherited.remove(&i)
-                    && (start > i * BLOCK || end < (i + 1) * BLOCK)
-                {
+                let source = state.inherited.remove(&i);
+                if replaces(i) {
+                    self.work.slots[i].lock().unwrap().loaded = true;
+                } else if let Some(source) = source {
                     copy_block(&source, &self.work.file, i, &mut Vec::new())
                         .inspect_err(|error| self.fault(error))?;
                 }
@@ -580,6 +585,25 @@ impl Device for Disk {
             Ok(f.write_all_at(buf, offset)?)
         })
     }
+    #[cfg(target_os = "linux")]
+    fn trim(&mut self, offset: u64, len: usize) -> Result<()> {
+        use rustix::fs::{FallocateFlags, fallocate};
+        use rustix::io::Errno;
+        self.transfer(offset, len, true, |f, _| {
+            let flags = FallocateFlags::PUNCH_HOLE | FallocateFlags::KEEP_SIZE;
+            match fallocate(f, flags, offset, len as u64) {
+                Ok(()) => Ok(()),
+                Err(Errno::OPNOTSUPP | Errno::NOSYS | Errno::INVAL) => {
+                    const ZERO: &[u8] = &[0; 65536];
+                    for i in (0..len).step_by(ZERO.len()) {
+                        f.write_all_at(&ZERO[..ZERO.len().min(len - i)], offset + i as u64)?;
+                    }
+                    Ok(())
+                }
+                Err(error) => Err(error.into()),
+            }
+        })
+    }
     fn flush(&mut self) -> Result<()> {
         self.transfer(0, 0, false, |f, _| Ok(f.sync_data()?))
     }
@@ -603,6 +627,31 @@ mod tests {
         backend.import("base", &file)?;
         let disk = Disk::open(backend.clone(), "base", root, false)?;
         Ok((dir, backend, disk))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn discarded_ranges_stay_zero_after_reopening() -> Result<()> {
+        let (dir, backend, mut disk) = fixture()?;
+        let root = dir.path();
+        disk.write(BLOCK as u64, b"remove")?;
+        disk.capture(root)?;
+        let mut branch = Disk::open(backend.clone(), "base", root, true)?;
+        branch.inherit(root)?;
+        branch.trim(1, 6)?;
+        branch.trim(BLOCK as u64, BLOCK)?;
+        branch.save("trimmed", root)?;
+        let mut reopened = Disk::open(backend, "trimmed", root, false)?;
+        let mut bytes = [1; 8];
+        for copy in [&mut branch, &mut reopened] {
+            copy.read(0, &mut bytes)?;
+            assert_eq!(bytes, *b"o\0\0\0\0\0\0l");
+            copy.read(BLOCK as u64, &mut bytes)?;
+            assert_eq!(bytes, [0; 8]);
+        }
+        disk.read(BLOCK as u64, &mut bytes)?;
+        assert_eq!(&bytes[..6], b"remove");
+        Ok(())
     }
 
     #[test]
@@ -752,6 +801,23 @@ mod tests {
         assert_eq!(loaded(192, vec![])?, (1..=192).collect::<Vec<_>>());
         assert!(loaded(193, vec![])?.is_empty());
         assert_eq!(loaded(2, vec![2])?, [2]);
+        Ok(())
+    }
+
+    #[test]
+    fn full_replacement_never_fetches_old_bytes() -> Result<()> {
+        let (dir, backend, _) = fixture()?;
+        let root = dir.path();
+        let cold = backend.for_memory();
+        let mut disk = Disk::open(cold.clone(), "base", root, false)?;
+        disk.write(0, &vec![7; BLOCK])?;
+        disk.work.load(0)?;
+        assert_eq!(cold.bytes(), 0);
+        disk.save("replacement", root)?;
+        let mut reopened = Disk::open(backend, "replacement", root, false)?;
+        let mut data = vec![0; BLOCK];
+        reopened.read(0, &mut data)?;
+        assert_eq!(data, vec![7; BLOCK]);
         Ok(())
     }
 

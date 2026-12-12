@@ -3,6 +3,7 @@ use crate::{
     disk::{self, Backend, Disk},
     store::Store,
 };
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use serde::{Deserialize, Serialize};
 use std::{
     io::{BufRead, BufReader, Read},
@@ -590,7 +591,16 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                 name.to_owned(),
             )
         } else {
-            sleep(Duration::from_millis(25));
+            let mut control = [PollFd::new(&listener, PollFlags::IN)];
+            let timeout = Timespec {
+                tv_sec: 0,
+                tv_nsec: 250_000_000,
+            };
+            if let Err(e) = poll(&mut control, Some(&timeout))
+                && e != rustix::io::Errno::INTR
+            {
+                sleep(Duration::from_millis(25));
+            }
             continue;
         };
         let suspend = action == "suspend" || action == "portable";
@@ -678,6 +688,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                     let _ = record(&live);
                 }
                 ensure!(vm.0.wait()?.success(), "guest failed");
+                memory = None;
                 let _ = fs::remove_file(dir.join("memory"));
                 if let Some(thread) = io.take() {
                     thread
@@ -688,28 +699,24 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                 ensure!(!stopped, "use stop to retry checkpoint");
                 checked(ssh(dir, &live.port).arg("sync").stdin(Stdio::null()))?;
             }
-            if automatic {
-                let h = head.as_mut().context("missing computer")?;
-                let result = h.checkpoint(&mut disk, home);
-                let (count, target, failed) = if stopped {
-                    result.with_context(|| {
-                        format!("guest stopped, restore storage and retry ortam stop {name}")
-                    })?
-                } else {
-                    result?
-                };
-                checkpoint = target;
-                conflict = failed;
-                return Ok(count);
-            }
-            let count = disk.save(&save, home).with_context(|| {
+            let result = if automatic {
+                head.as_mut()
+                    .context("missing computer")?
+                    .checkpoint(&mut disk, home)
+            } else {
+                disk.save(&save, home)
+                    .map(|count| (count, save.clone(), None))
+            };
+            let (count, target, failed) = result.with_context(|| {
                 if stopped {
-                    format!("guest stopped, retry with ortam stop {name} NEW_NAME")
+                    let suffix = if automatic { "" } else { " NEW_NAME" };
+                    format!("guest stopped, restore storage and retry ortam stop {name}{suffix}")
                 } else {
                     "checkpoint failed".to_owned()
                 }
             })?;
-            checkpoint = save.clone();
+            checkpoint = target;
+            conflict = failed;
             Ok(count)
         })();
         if freezing

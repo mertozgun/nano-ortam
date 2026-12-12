@@ -27,7 +27,7 @@ def call(name):
 def burst():
     with ThreadPoolExecutor(8) as pool:
         print('burst ms',sorted(pool.map(call,names)))
-for version in ['shared','copy','copy','shared']:
+for version in ['tick','event','event','tick']:
     run('cp','bin-'+version,'candidate')
     os.replace('candidate','ortam')
     tag=version+str(time.time_ns()%1000000)
@@ -42,12 +42,12 @@ for version in ['shared','copy','copy','shared']:
     c=group(tag)
     burst()
     print('first all',now()-t)
-    watch('quiet',16)
+    watch('quiet',10)
     def work(name):
         o('exec',name,'--','python3','-c','import hashlib; b=bytearray(192*1024*1024); assert len(hashlib.sha256(b).digest())==32; open("mine","w").write("'+name+'")')
     with ThreadPoolExecutor(6) as pool:list(pool.map(work,names))
     time.sleep(10)
-    watch('after',18)
+    watch('after',12)
     for i in range(4):burst()
     for name in names:
         assert o('exec',name,'--','cat','mine')==name

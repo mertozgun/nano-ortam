@@ -343,7 +343,7 @@ dependencies = [
 
 [[package]]
 name = "ortam"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "aes-gcm",
  "anyhow",

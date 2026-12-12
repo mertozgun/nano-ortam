@@ -67,6 +67,7 @@ impl Monitor {
     }
 }
 pub enum Source<'a> {
+    Branch,
     Local(std::path::PathBuf, fs::File),
     Shared(&'a crate::store::Store, &'a str),
 }
@@ -75,6 +76,7 @@ pub fn restore(dir: &Path, source: Source<'_>) -> Result<()> {
     m.share_memory()?;
     m.migrate("migrate-incoming")?;
     match source {
+        Source::Branch => {}
         Source::Shared(store, name) => store
             .put(&format!("claims/{name}"), crate::disk::id().as_bytes())
             .context("cannot claim snapshot, already resumed or storage unavailable")?,
@@ -84,21 +86,28 @@ pub fn restore(dir: &Path, source: Source<'_>) -> Result<()> {
         }
     }
     m.call("cont", json!({}))
-        .context("snapshot consumed, execution unconfirmed")?;
+        .context("restored execution unconfirmed")?;
     let _ = fs::remove_dir_all(dir.join("consumed"));
     Ok(())
 }
-pub fn freeze(dir: &Path, port: &str, save: impl FnOnce() -> Result<usize>) -> Result<usize> {
+pub fn freeze(
+    dir: &Path,
+    port: &str,
+    restart: bool,
+    save: impl FnOnce() -> Result<usize>,
+) -> Result<usize> {
     let mut m = Monitor::open(dir)?;
     m.share_memory()?;
     let result = m
         .call("stop", json!({}))
         .and_then(|_| m.migrate("migrate"))
         .and_then(|_| save());
-    if result.is_err() {
+    if restart || result.is_err() {
         drop(m);
         let mut m = Monitor::open(dir).context("could not reconnect to paused guest")?;
-        let _ = m.call("migrate_cancel", json!({}));
+        if result.is_err() {
+            let _ = m.call("migrate_cancel", json!({}));
+        }
         let started = Instant::now();
         loop {
             let status = m.call("query-migrate", json!({}))?;
@@ -122,7 +131,8 @@ pub fn freeze(dir: &Path, port: &str, save: impl FnOnce() -> Result<usize>) -> R
             "guest remained paused"
         );
         if !matches!(ready(dir, port, true), Ok(true)) {
-            return result.context("guest resumed but clock sync unconfirmed");
+            result?;
+            bail!("guest resumed but clock sync unconfirmed");
         }
     }
     result

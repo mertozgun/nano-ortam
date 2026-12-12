@@ -91,6 +91,23 @@ ortam --host b exec review -- pwd
 
 Use the printed runner for subsequent commands. Names belong to a runner. A pool chooses the reachable runner with the least guest RAM assigned among those where the name is free. It doesn't check physical capacity or coordinate concurrent placements. If SSH drops, check `ps` and `saves` before retrying. After losing A, run `ortam --host b up replacement --from project`.
 
+## Try three changes from the same running process
+
+Use this for trusted, offline tests. Start a service, warm its caches, then give each attempt its own copy.
+
+```sh
+ortam up dev --resumable
+ortam exec dev -- sh -c 'echo original > result'
+ortam fork dev a b c
+ortam exec a -- sh -c 'echo first > result'
+ortam exec b -- cat result
+ortam exec dev -- cat result
+```
+
+Both reads print `original`. The parent pauses once. Each child starts on the same host with a private copy of memory and unsaved disk changes. Fork creates no save. Children are ordinary sessions with autosave. Use `ortam stop a winner` to keep its disk, then stop the other sessions. If any start fails, check `ortam ps` before retrying. Successful siblings keep running.
+
+Use the same Ortam version, store and key. Budget RAM and local disk for each copy plus a temporary snapshot. Fork excludes `--internet` guests and guests running on portable RAM blocks. Copies share guest identities, SSH keys, open connections and potentially random generator state. Use a single trust domain, keep secrets out and reconnect clients. Use a fresh boot for independent identities or work that depends on fresh randomness.
+
 ## Suspend and resume a process
 
 Start with `--resumable`. For the fastest resume, keep the same host, QEMU version, store, key and private `ORTAM_HOME`.

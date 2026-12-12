@@ -6,7 +6,7 @@ d=$(mktemp -d)
 export ORTAM_HOME="$d/h" ORTAM_STORE="$d/store" ORTAM_KEY_FILE="$d/key"
 cleanup() {
   result=$?
-  "$bin" stop dev >/dev/null 2>&1 || true
+  for vm in dev a b c; do "$bin" stop "$vm" >/dev/null 2>&1 || true; done
   if [ "$result" -ne 0 ]; then find "$d" -name '*.log' -exec tail -20 {} \; ; fi
   rm -rf "$d"
 }
@@ -30,7 +30,7 @@ while True:
  c.close()'
 GUEST
 ask() {
-  "$bin" exec dev -- python3 -c 'import socket; print(socket.create_connection(("127.0.0.1",4242)).makefile().read())'
+  "$bin" exec "${1:-dev}" -- python3 -c 'import socket; print(socket.create_connection(("127.0.0.1",4242)).makefile().read())'
 }
 for i in $(seq 1 10); do
   if first=$(ask); then break; fi
@@ -38,6 +38,36 @@ for i in $(seq 1 10); do
   sleep 1
 done
 test "${first##* }" = 1
+if "$bin" fork dev a a; then exit 1; fi
+if "$bin" fork dev dev; then exit 1; fi
+"$bin" exec dev -- sh -c 'echo start > branch; sync'
+python3 - "$bin" <<'PYTHON'
+import concurrent.futures, subprocess, sys, time
+start = time.monotonic()
+subprocess.run([sys.argv[1], "fork", "dev", "a", "b", "c"], check=True)
+def probe(name):
+    result = subprocess.check_output([sys.argv[1], "exec", name, "--", "sh", "-ec",
+        'test "$(cat branch)" = start; echo "$0" > branch; head -c 32 /dev/urandom', name])
+    print(f"{name} first command completed in {time.monotonic()-start:.3f}s")
+    assert len(result) == 32
+    return result
+with concurrent.futures.ThreadPoolExecutor(4) as pool:
+    assert len(set(pool.map(probe, ["a", "b", "c", "dev"]))) == 4
+PYTHON
+test "$("$bin" saves)" = base
+for vm in a b c; do
+  test "$(ask "$vm")" = "${first% *} 2"
+  test "$(ask "$vm")" = "${first% *} 3"
+  test "$("$bin" exec "$vm" -- cat branch)" = "$vm"
+  "$bin" exec "$vm" -- cmp before /proc/sys/kernel/random/boot_id
+done
+if "$bin" fork dev a; then exit 1; fi
+test "$("$bin" exec dev -- cat branch)" = dev
+for vm in a b c; do "$bin" stop "$vm" "branch-$vm"; done
+"$bin" up a --from branch-a
+test "$("$bin" exec a -- cat branch)" = a
+if "$bin" fork a b; then exit 1; fi
+"$bin" stop a
 if "$bin" stop dev --portable; then exit 1; fi
 if "$bin" suspend dev --portable; then exit 1; fi
 if "$bin" suspend dev --portable --portable; then exit 1; fi

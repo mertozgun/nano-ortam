@@ -191,8 +191,6 @@ fn launch(
     dir: &Path,
     live: &mut Live,
     internet: bool,
-    network_disk: bool,
-    boot: Option<&Path>,
     source: Option<resume::Source<'_>>,
 ) -> Result<ChildGuard> {
     let port = TcpListener::bind("127.0.0.1:0")?
@@ -219,19 +217,10 @@ fn launch(
     };
     #[cfg(target_arch = "aarch64")]
     qemu.args(["-machine", "virt"]);
-    if let Some(dir) = boot {
-        let dir = fs::canonicalize(dir)?;
-        qemu.arg("-kernel")
-            .arg(dir.join("vmlinuz"))
-            .arg("-initrd")
-            .arg(dir.join("initrd.img"))
-            .args(["-append", "root=/dev/vda1 ro"]);
-    } else {
-        #[cfg(target_arch = "aarch64")]
-        qemu.args(["-bios", "edk2-aarch64-code.fd"]);
-    }
+    #[cfg(target_arch = "aarch64")]
+    qemu.args(["-bios", "edk2-aarch64-code.fd"]);
     let branch = matches!(source, Some(resume::Source::Branch));
-    if live.resumable || branch {
+    if !live.ephemeral || branch {
         let mapping = if live.ephemeral {
             "share=off,readonly=on,rom=off"
         } else {
@@ -252,13 +241,11 @@ fn launch(
             qemu.args(["-incoming", "defer", "-S"]);
         }
     }
+    if accel == "kvm" && (internet || (live.ephemeral && !branch)) {
+        qemu.args(["-device", "virtio-balloon-pci,free-page-reporting=on"]);
+    }
     live.port = port.clone();
     let restrict = if internet { "off" } else { "on" };
-    let disk = if network_disk {
-        "file=nbd+unix:///?socket=disk.sock,format=raw,if=virtio,cache=writeback"
-    } else {
-        "file=disk,format=qcow2,if=virtio"
-    };
     let mut vm = ChildGuard(
         clean(&mut qemu)
             .current_dir(dir)
@@ -281,7 +268,7 @@ fn launch(
                 "-serial",
                 "file:boot.log",
                 "-drive",
-                disk,
+                "file=nbd+unix:///?socket=disk.sock,format=raw,if=virtio,cache=writeback",
                 "-drive",
                 "file=seed.iso,format=raw,if=virtio,readonly=on",
                 "-nic",
@@ -366,110 +353,14 @@ fn shutdown(dir: &Path, live: &Live, vm: &mut ChildGuard) -> Result<()> {
     }
 }
 
-fn run(dir: &Path, args: &[String]) -> Result<ExitCode> {
-    let mut live = Live::new();
-    let mut vm = launch(dir, &mut live, false, false, None, None)?;
-    let _ = writeln!(std::io::stderr(), "Ready");
-    let mut cmd = ssh(dir, &live.port);
-    if !args.is_empty() {
-        cmd.arg(fleet::shell_words(args));
-    }
-    let code = cmd.status()?.code().context("interrupted")?;
-    ensure!(code != 255, "SSH failed or command exited 255");
-    shutdown(dir, &live, &mut vm)?;
-    Ok(ExitCode::from(code as u8))
-}
 fn main() -> Result<ExitCode> {
-    let argv: Vec<_> = env::args().skip(1).collect();
-    if let Some(code) = fleet::route(&argv)? {
-        return Ok(code);
-    }
-    if let Some(code) = session::dispatch(&argv)? {
-        return Ok(code);
-    }
-    let usage = "usage: ortam BASE NEW [-- COMMAND ...]\nRun a command or shell on a copy of BASE. Save as NEW in ORTAM_STORE (default .).";
-    if matches!(argv.as_slice(), [flag] if flag=="--help" || flag=="-h") {
-        println!("{usage}\n{}", session::HELP);
+    let args: Vec<_> = env::args().skip(1).collect();
+    if args.is_empty() || matches!(args.as_slice(), [flag] if flag=="--help" || flag=="-h") {
+        println!("{}", session::HELP);
         return Ok(ExitCode::SUCCESS);
     }
-    let [base, new, args @ ..] = argv.as_slice() else {
-        bail!(usage)
-    };
-    let args = match args {
-        [] => args,
-        [sep, _, ..] if sep == "--" => &args[1..],
-        _ => bail!(usage),
-    };
-    ensure!(
-        !args.is_empty() || std::io::stdin().is_terminal(),
-        "supply -- COMMAND or use an interactive terminal"
-    );
-    let store = fs::canonicalize(env::var_os("ORTAM_STORE").unwrap_or_else(|| ".".into()))
-        .context("opening ORTAM_STORE")?;
-    for name in [base, new] {
-        ensure!(
-            !name.is_empty() && !name.starts_with('.') && !name.contains('/'),
-            "expected a disk name in {}, got {name:?}",
-            store.display()
-        );
-    }
-    let input = store.join(base);
-    let output = store.join(new);
-    ensure!(
-        input
-            .symlink_metadata()
-            .with_context(|| format!("opening {}", input.display()))?
-            .is_file(),
-        "expected a regular disk file"
-    );
-    ensure!(!output.try_exists()?, "output exists");
-    let tmp = tempfile::Builder::new()
-        .prefix("ortam-")
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir()?;
-    let dir = tmp.path();
-    checked(
-        Command::new("qemu-img")
-            .current_dir(dir)
-            .args(["create", "-q", "-f", "qcow2", "-F", "qcow2", "-b"])
-            .arg(&input)
-            .arg("disk"),
-    )?;
-    seed(dir)?;
-    let _ = writeln!(std::io::stderr(), "Booting");
-    let result = run(dir, args).and_then(|code| {
-        let _ = writeln!(std::io::stderr(), "Saving {new}");
-        let mut staged = tempfile::NamedTempFile::new_in(&store)?;
-        std::io::copy(&mut fs::File::open(dir.join("disk"))?, staged.as_file_mut())?;
-        checked(
-            Command::new("qemu-img")
-                .args([
-                    "rebase",
-                    "-u",
-                    "-f",
-                    "qcow2",
-                    "-F",
-                    "qcow2",
-                    "-b",
-                    &format!("./{base}"),
-                ])
-                .arg(staged.path()),
-        )?;
-        staged
-            .as_file()
-            .set_permissions(fs::Permissions::from_mode(0o400))?;
-        staged.as_file().sync_all()?;
-        fs::hard_link(staged.path(), &output).context("publishing without overwrite")?;
-        fs::File::open(&store)?
-            .sync_all()
-            .context("output linked but store sync failed")?;
-        Ok(code)
-    });
-    match result {
-        Ok(code) => {
-            let _ = writeln!(std::io::stderr(), "Saved {}", output.display());
-            Ok(code)
-        }
-        Err(e) => Err(e.context(format!("VM files retained in {}", tmp.keep().display()))),
+    match fleet::route(&args)? {
+        Some(code) => Ok(code),
+        None => session::dispatch(&args),
     }
 }

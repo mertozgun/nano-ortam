@@ -229,6 +229,13 @@ impl Head {
     pub fn current(&self) -> Option<String> {
         (self.revision != u64::MAX).then(|| format!("{}/{:020}", self.directory, self.revision))
     }
+    pub fn base(&self, from: Option<&str>) -> Result<String> {
+        match (from, self.current()) {
+            (Some(_), Some(_)) => anyhow::bail!("computer already exists, choose a new name"),
+            (None, Some(key)) => Ok(key),
+            (save, None) => Ok(save.unwrap_or("base").to_owned()),
+        }
+    }
     fn next(&self) -> Result<String> {
         let next = self
             .revision
@@ -272,19 +279,14 @@ impl Disk {
         dir: &Path,
     ) -> Result<(Self, Head)> {
         let head = Head::read(&backend.store, name)?;
-        let base = match (from, head.current()) {
-            (Some(_), Some(_)) => anyhow::bail!("environment {name} already exists"),
-            (None, None) => anyhow::bail!("unknown environment {name}, create with --from SAVE"),
-            (Some(base), None) => base.to_owned(),
-            (None, Some(key)) => key,
-        };
+        let base = head.base(from)?;
         Ok((Self::open(backend, &base, dir, false)?, head))
     }
-    pub fn commit(&self, mut head: Head, dir: &Path) -> Result<String> {
+    pub fn commit(&self, mut head: Head, dir: &Path) -> Result<()> {
         let key = head.next()?;
         self.update(dir, |backend, next| head.publish(backend,next))
             .with_context(|| format!("commit of {key} unconfirmed, the command ran and may have committed; do not replay blindly"))?;
-        Ok(key)
+        Ok(())
     }
     pub fn mapped(backend: Backend, m: Manifest, dir: &Path, resuming: bool) -> Result<Self> {
         ensure!(
@@ -784,8 +786,7 @@ mod tests {
         let (dir, backend, _) = fixture()?;
         let root = dir.path();
         let open = |base| Disk::environment(backend.clone(), "job", base, root);
-        assert!(open(None).is_err());
-        let (mut stale, first) = open(Some("base"))?;
+        let (mut stale, first) = open(None)?;
         stale.write(0, b"stale")?;
         for i in 1..=33u8 {
             let (mut disk, key) = open((i == 1).then_some("base"))?;

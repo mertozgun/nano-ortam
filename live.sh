@@ -8,6 +8,7 @@ cleanup() {
   result=$?
   for home in "$d/a" "$d/b"; do
     ORTAM_HOME=$home "$bin" stop build >/dev/null 2>&1 || true
+    ORTAM_HOME=$home "$bin" stop earlier >/dev/null 2>&1 || true
     ORTAM_HOME=$home "$bin" stop dev >/dev/null 2>&1 || true
   done
   if [ "$result" -ne 0 ]; then find "$d" -name '*.log' -exec tail -20 {} \; ; fi
@@ -17,14 +18,11 @@ trap cleanup EXIT
 mkdir "$ORTAM_STORE"
 openssl rand -hex 32 >"$ORTAM_KEY_FILE"
 "$bin" import base "$image"
-ORTAM_AUTOSAVE_SECS=4 "$bin" up dev --from base
-"$bin" ps | grep -E '^dev[[:space:]]1024[[:space:]]2[[:space:]]base[[:space:]]running$'
-mkdir "$d/boot"
-kernel=$("$bin" exec dev -- uname -r)
-for f in vmlinuz initrd.img; do
-  "$bin" exec dev -- sudo cat "/boot/$f-$kernel" >"$d/boot/$f"
-  test -s "$d/boot/$f"
-done
+ORTAM_AUTOSAVE_SECS=4 "$bin" up dev --internet
+"$bin" ps | grep -E '^dev[[:space:]]1024[[:space:]]2[[:space:]]running$'
+if [ -c /dev/kvm ] && [ "$(uname -s)" = Linux ]; then
+  "$bin" exec dev -- sh -ec 'test -d /sys/bus/virtio/drivers/virtio_balloon/virtio*'
+fi
 "$bin" exec dev -- sh -es <<'GUEST'
 echo original > note
 sudo cp note /opt/proof
@@ -49,7 +47,7 @@ if "$bin" stop dev point; then exit 1; fi
 export ORTAM_HOME="$d/b"
 find "$ORTAM_STORE" -type f | sort >"$d/before"
 printf 'agent\000input\n' >"$d/input"
-"$bin" run --from point --boot "$d/boot" -- python3 -c '
+"$bin" run --from point -- python3 -c '
 import pathlib, sys
 note = pathlib.Path("note")
 assert note.read_text().strip() == "changed"
@@ -78,28 +76,28 @@ code=0
 test "$code" = 125
 test -z "$(find "$ORTAM_HOME" -maxdepth 1 -name '.vm-*' -print)"
 find "$ORTAM_STORE" -type f | sort | cmp "$d/before" -
-"$bin" up dev --from point 2>"$d/historical"
-grep -q detached "$d/historical"
-"$bin" exec dev -- sh -es <<'GUEST'
+if "$bin" up dev --from point; then exit 1; fi
+if "$bin" up dev --from final; then exit 1; fi
+"$bin" up earlier --from point
+"$bin" exec earlier -- sh -es <<'GUEST'
 test "$(cat note)" = changed
 test "$(cat /opt/proof)" = original
 test "$(cat boot)" != "$(cat /proc/sys/kernel/random/boot_id)"
+echo divergent > note
 GUEST
-"$bin" stop dev fork 2>"$d/historical"
-grep -q detached "$d/historical"
+"$bin" stop earlier fork
 "$bin" up dev
 test "$("$bin" exec dev -- cat note)" = later
 "$bin" stop dev
-"$bin" up dev --from final --boot "$d/boot"
-result=$("$bin" exec dev -- cat note)
-test "$result" = later
-"$bin" stop dev
-"$bin" run --env build --from point -- sh -ec 'test "$(cat note)" = changed; echo one > note'
-if "$bin" run --env build --from point -- true; then exit 1; fi
+"$bin" up earlier
+test "$("$bin" exec earlier -- cat note)" = divergent
+"$bin" stop earlier
+"$bin" run build --from point -- sh -ec 'test "$(cat note)" = changed; echo one > note'
+if "$bin" run build --from point -- true; then exit 1; fi
 code=0
-ORTAM_HOME="$d/a" "$bin" run --env build -- sh -ec 'test "$(cat note)" = one; echo bad > note; exit 42' || code=$?
+ORTAM_HOME="$d/a" "$bin" run build -- sh -ec 'test "$(cat note)" = one; echo bad > note; exit 42' || code=$?
 test "$code" = 42
-ORTAM_HOME="$d/a" "$bin" run --env build -- sh -ec 'test "$(cat note)" = one; echo two > note'
+ORTAM_HOME="$d/a" "$bin" run build -- sh -ec 'test "$(cat note)" = one; echo two > note'
 test "$(find "$ORTAM_STORE/env-build" -type f | wc -l)" -eq 2
 "$bin" up build
 test "$("$bin" exec build -- cat note)" = two
@@ -118,7 +116,7 @@ test "$code" = 42
 test "$("$bin" exec build -- cat note)" = partial
 test "$(find "$ORTAM_STORE/env-build" -type f | wc -l)" -eq 2
 "$bin" stop build
-ORTAM_HOME="$d/a" "$bin" run --env build -- sh -ec 'test "$(cat note)" = partial'
+ORTAM_HOME="$d/a" "$bin" run build -- sh -ec 'test "$(cat note)" = partial'
 for home in "$d/a" "$d/b"; do
   test -z "$(ORTAM_HOME="$home" "$bin" ps)"
   test -z "$(find "$home" -name '.vm-*' -print)"

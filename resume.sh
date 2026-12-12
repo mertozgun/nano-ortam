@@ -6,15 +6,16 @@ d=$(mktemp -d)
 export ORTAM_HOME="$d/h" ORTAM_STORE="$d/store" ORTAM_KEY_FILE="$d/key"
 cleanup() {
   result=$?
-  for vm in dev a b c; do "$bin" stop "$vm" >/dev/null 2>&1 || true; done
+  for vm in dev a b c one two three result history earlier; do "$bin" stop "$vm" >/dev/null 2>&1 || true; done
   if [ "$result" -ne 0 ]; then find "$d" -name '*.log' -exec tail -20 {} \; ; fi
   rm -rf "$d"
 }
 trap cleanup EXIT
 openssl rand -hex 32 >"$ORTAM_KEY_FILE"
 "$bin" import base "$image"
-"$bin" up dev --resumable
+"$bin" up dev
 "$bin" exec dev -- sh -es <<'GUEST'
+test ! -d /sys/bus/virtio/drivers/virtio_balloon/virtio*
 cat /proc/sys/kernel/random/boot_id > before
 sudo systemd-run --quiet --unit=proof python3 -c 'import os,socket,hashlib
 s=socket.socket()
@@ -39,14 +40,14 @@ for i in $(seq 1 10); do
 done
 test "${first##* }" = 1
 if "$bin" fork dev </dev/null 2>"$d/usage"; then exit 1; fi
-grep -q 'fork NAME CHILD' "$d/usage"
-if "$bin" fork dev a a; then exit 1; fi
+grep -q 'fork NAME' "$d/usage"
+if "$bin" fork dev one one; then exit 1; fi
 if "$bin" fork dev dev; then exit 1; fi
 "$bin" exec dev -- sh -c 'echo start > branch; sync'
 python3 - "$bin" <<'PYTHON'
 import concurrent.futures, subprocess, sys, time
 start = time.monotonic()
-subprocess.run([sys.argv[1], "fork", "dev", "a", "b", "c"], check=True)
+subprocess.run([sys.argv[1], "fork", "dev", "one", "two", "three"], check=True)
 def probe(name):
     result = subprocess.check_output([sys.argv[1], "exec", name, "--", "sh", "-ec",
         'test "$(cat branch)" = start; echo "$0" > branch; head -c 32 /dev/urandom', name])
@@ -54,28 +55,31 @@ def probe(name):
     assert len(result) == 32
     return result
 with concurrent.futures.ThreadPoolExecutor(4) as pool:
-    assert len(set(pool.map(probe, ["a", "b", "c", "dev"]))) == 4
+    assert len(set(pool.map(probe, ["one", "two", "three", "dev"]))) == 4
 PYTHON
 test "$("$bin" saves)" = base
-for vm in a b c; do
+for vm in one two three; do
   test "$(ask "$vm")" = "${first% *} 2"
   test "$(ask "$vm")" = "${first% *} 3"
   test "$("$bin" exec "$vm" -- cat branch)" = "$vm"
   "$bin" exec "$vm" -- cmp before /proc/sys/kernel/random/boot_id
 done
-if "$bin" fork dev a 2>"$d/conflict"; then exit 1; fi
+if "$bin" fork dev one 2>"$d/conflict"; then exit 1; fi
 grep -q 'already in use' "$d/conflict"
 if grep -q Captured "$d/conflict"; then exit 1; fi
-"$bin" suspend b branch-memory
-"$bin" resume b branch-memory
-test "$(ask b)" = "${first% *} 4"
+"$bin" suspend two branch-memory
+"$bin" resume two branch-memory
+test "$(ask two)" = "${first% *} 4"
 if "$bin" resume replay branch-memory; then exit 1; fi
 test "$("$bin" exec dev -- cat branch)" = dev
-for vm in a b c; do "$bin" stop "$vm" "branch-$vm"; done
-"$bin" up a --from branch-a
-test "$("$bin" exec a -- cat branch)" = a
-if "$bin" fork a b; then exit 1; fi
-"$bin" stop a
+for vm in one two three; do "$bin" stop "$vm" "branch-$vm"; done
+"$bin" up one
+test "$("$bin" exec one -- cat branch)" = one
+for mode in '' --ephemeral; do
+  if "$bin" fork one $mode two 2>"$d/conflict"; then exit 1; fi
+  grep -q 'computer already exists' "$d/conflict"
+done
+"$bin" stop one
 before=$("$bin" saves)
 find "$ORTAM_STORE" -type f | sort >"$d/files"
 mkdir "$d/inject"
@@ -133,11 +137,11 @@ done
 "$bin" ps | grep '^c[[:space:]].*unsaved'
 "$bin" saves | cmp "$d/files-before-stop" -
 "$bin" stop c winner
-"$bin" up c --ephemeral --from winner
-test "$("$bin" exec c -- cat branch)" = c
-"$bin" stop c
+"$bin" up result --from winner
+test "$("$bin" exec result -- cat branch)" = c
+"$bin" stop result
 if "$bin" up a --ephemeral --template-branch 2>"$d/error"; then exit 1; fi
-grep -q 'missing template name' "$d/error"
+grep -q "unknown option" "$d/error"
 if "$bin" fork dev --from-template a; then exit 1; fi
 "$bin" template dev
 if "$bin" template dev; then exit 1; fi
@@ -145,6 +149,8 @@ if "$bin" template dev; then exit 1; fi
 "$bin" suspend dev parked
 test -z "$("$bin" ps)"
 find "$ORTAM_STORE" -type f | sort >"$d/files"
+if "$bin" fork dev --from-template two 2>"$d/conflict"; then exit 1; fi
+grep -q 'computer already exists' "$d/conflict"
 "$bin" fork dev --from-template a
 "$bin" exec a -- sh -c 'echo private > branch'
 "$bin" fork dev --from-template b
@@ -248,8 +254,15 @@ if "$bin" resume dev recover; then exit 1; fi
 if "$bin" resume dev point4; then exit 1; fi
 export ORTAM_HOME="$d/h"
 if "$bin" resume dev point2; then exit 1; fi
-"$bin" up dev --from point2
-test "$("$bin" exec dev -- cat sequence)" = 2
-if "$bin" exec dev -- cmp before /proc/sys/kernel/random/boot_id; then exit 1; fi
-"$bin" stop dev
+if "$bin" up dev --from point2; then exit 1; fi
+"$bin" up history --from point2
+test "$("$bin" exec history -- cat sequence)" = 2
+if "$bin" exec history -- cmp before /proc/sys/kernel/random/boot_id; then exit 1; fi
+"$bin" suspend history untouched
+"$bin" run history -- sh -c 'echo changed >sequence'
+if "$bin" resume history untouched >"$d/error" 2>&1; then exit 1; fi
+grep -q 'different disk' "$d/error"
+"$bin" resume earlier untouched
+test "$("$bin" exec earlier -- cat sequence)" = 2
+"$bin" stop earlier
 echo PASS

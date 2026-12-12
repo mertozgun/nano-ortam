@@ -4,6 +4,8 @@ bin=${BIN:-target/debug/ortam}
 base=${1:?pass a Debian genericcloud qcow2}
 d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
+mkdir "$d/compute"
+export TMPDIR="$d/compute"
 export ORTAM_STORE="$d/store A"
 mkdir "$ORTAM_STORE"
 cp "$base" "$ORTAM_STORE/debian"
@@ -15,6 +17,8 @@ sudo cp ~/work /opt/proof
 cat /proc/sys/kernel/random/boot_id > ~/boot
 GUEST
 test -f "$ORTAM_STORE/original"
+test -z "$(find "$TMPDIR" -mindepth 1 -print -quit)"
+test -z "$(find "$ORTAM_STORE/original" ! -perm 400 -print)"
 before=$(cksum < "$ORTAM_STORE/original")
 rc=0
 "$bin" original fork -- sh -es -- "$v" <<'GUEST' || rc=$?
@@ -47,4 +51,32 @@ test ! -e "$ORTAM_STORE/no"
 test "$before" = "$(cksum < "$a")"
 result=$("$bin" fork reopened -- cat work)
 test "$result" = fork
+if "$bin" original ../escape -- true; then exit 1; fi
+test ! -e "$d/escape"
+"$bin" original race -- sh -es >"$d/left" <<'GUEST' &
+echo left > winner
+cat winner
+GUEST
+left=$!
+"$bin" original race -- sh -es >"$d/right" <<'GUEST' &
+echo right > winner
+cat winner
+GUEST
+right=$!
+a_rc=0
+b_rc=0
+wait "$left" || a_rc=$?
+wait "$right" || b_rc=$?
+test "$(cat "$d/left")" = left
+test "$(cat "$d/right")" = right
+case "$a_rc:$b_rc" in
+  0:1) winner=left ;;
+  1:0) winner=right ;;
+  *) exit 1 ;;
+esac
+test -n "$(find "$TMPDIR" -name disk -print -quit)"
+test -z "$(find "$TMPDIR" -name 'ortam-*' ! -perm 700 -print)"
+result=$("$bin" race confirmed -- cat winner)
+test "$result" = "$winner"
+test "$before" = "$(cksum < "$a")"
 echo PASS

@@ -102,16 +102,23 @@ fn run(dir: &Path, args: &[String]) -> Result<ExitCode> {
         .to_string();
     let mut qemu = Command::new(format!("qemu-system-{}", env::consts::ARCH));
     #[cfg(target_os = "macos")]
-    qemu.args(["-accel", "hvf"]);
+    let (accel, cpu) = ("hvf", "host");
     #[cfg(target_os = "linux")]
-    qemu.args(["-accel", "kvm"]);
+    let (accel, cpu) = if Path::new("/dev/kvm").exists() {
+        ("kvm", "host")
+    } else {
+        eprintln!("No /dev/kvm. Using slower software emulation.");
+        ("tcg", "max")
+    };
     #[cfg(target_arch = "aarch64")]
     qemu.args(["-machine", "virt", "-bios", "edk2-aarch64-code.fd"]);
     let mut vm = Vm(qemu
         .current_dir(dir)
         .args([
+            "-accel",
+            accel,
             "-cpu",
-            "host",
+            cpu,
             "-m",
             "1024",
             "-smp",
@@ -150,7 +157,7 @@ fn run(dir: &Path, args: &[String]) -> Result<ExitCode> {
         ]);
         c
     };
-    let deadline = Instant::now() + Duration::from_secs(120);
+    let deadline = Instant::now() + Duration::from_secs(if accel == "tcg" { 420 } else { 120 });
     loop {
         ensure!(vm.0.try_wait()?.is_none(), "VM exited before login");
         if ssh()
@@ -197,7 +204,11 @@ fn run(dir: &Path, args: &[String]) -> Result<ExitCode> {
 
 fn main() -> Result<ExitCode> {
     let argv: Vec<_> = env::args().skip(1).collect();
-    let usage = "usage: ortam BASE NEW [-- COMMAND ...]";
+    let usage = "usage: ortam BASE NEW [-- COMMAND ...]\nRun a command or shell on a copy of BASE. Save as NEW in ORTAM_STORE (default .).";
+    if matches!(argv.as_slice(), [flag] if flag=="--help" || flag=="-h") {
+        println!("{usage}");
+        return Ok(ExitCode::SUCCESS);
+    }
     let [base, new, args @ ..] = argv.as_slice() else {
         bail!(usage)
     };
@@ -229,7 +240,10 @@ fn main() -> Result<ExitCode> {
         "expected a regular disk file"
     );
     ensure!(!output.try_exists()?, "output exists");
-    let tmp = tempfile::Builder::new().prefix("ortam-").tempdir()?;
+    let tmp = tempfile::Builder::new()
+        .prefix("ortam-")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()?;
     let dir = tmp.path();
     checked(
         Command::new("qemu-img")

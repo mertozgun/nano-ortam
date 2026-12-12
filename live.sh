@@ -19,6 +19,48 @@ mkdir "$ORTAM_STORE"
 openssl rand -hex 32 >"$ORTAM_KEY_FILE"
 "$bin" import base "$image"
 ORTAM_AUTOSAVE_SECS=4 "$bin" up dev --internet
+printf 'binary\000data\377' >"$d/bytes"
+path="-a user's file"
+"$bin" write dev "$path" <"$d/bytes"
+"$bin" read dev "$path" | cmp "$d/bytes" -
+"$bin" exec dev -- chmod 750 -- "$path"
+"$bin" write dev "$path" <"$d/bytes"
+test "$("$bin" exec dev -- stat -c %a -- "$path")" = 750
+if "$bin" read dev missing; then exit 1; fi
+if "$bin" exec dev -- sh -c 'exit 42'; then exit 1; else test "$?" = 42; fi
+"$bin" exec dev -- sudo systemd-run --quiet python3 -m http.server 8123 --protocol HTTP/1.1 --bind 127.0.0.1 --directory /home/debian
+python3 - "$bin" "$d/bytes" <<'PYTHON'
+import http.client, subprocess, sys, urllib.request
+subprocess.run([sys.argv[1], 'exec', 'dev', '--', 'python3', '-c', """
+import socket, time
+for _ in range(50):
+    try:
+        socket.create_connection(('127.0.0.1',8123)).close()
+        break
+    except ConnectionRefusedError:
+        time.sleep(.1)
+else:
+    raise RuntimeError('preview fixture did not start')
+"""], check=True)
+with subprocess.Popen([sys.argv[1], 'preview', 'dev', '8123'], stdout=subprocess.PIPE) as preview:
+    try:
+        url = preview.stdout.readline().decode().strip()
+        assert url.startswith('http://127.0.0.1:')
+        for _ in range(3):
+            with urllib.request.urlopen(url + "/-a%20user%27s%20file", timeout=15) as response:
+                assert response.read() == open(sys.argv[2], 'rb').read()
+        conn = http.client.HTTPConnection(url[7:], timeout=10)
+        conn.request('GET', '/')
+        assert conn.getresponse().read()
+        assert conn.sock
+        preview.terminate()
+        preview.wait(timeout=5)
+        assert conn.sock.recv(1) == b''
+        conn.close()
+    finally:
+        if preview.poll() is None:
+            preview.terminate()
+PYTHON
 "$bin" ps | grep -E '^dev[[:space:]]1024[[:space:]]2[[:space:]]running$'
 if [ -c /dev/kvm ] && [ "$(uname -s)" = Linux ]; then
   "$bin" exec dev -- sh -ec 'test -d /sys/bus/virtio/drivers/virtio_balloon/virtio*'
@@ -30,7 +72,7 @@ cat /proc/sys/kernel/random/boot_id >boot
 GUEST
 "$bin" exec dev -- sh -c 'sleep 5; cat note' > "$d/live" &
 job=$!
-"$bin" ssh dev -- sh -c 'echo changed > note'
+"$bin" exec dev --tty -- sh -c 'echo changed > note'
 wait "$job"
 test "$(cat "$d/live")" = changed
 revisions() {
@@ -128,8 +170,8 @@ test "$("$bin" exec build -- cat note)" = two
 python3 - "$bin" <<'PYTHON'
 import os, pty, subprocess, sys
 master, slave = pty.openpty()
-for command, expected in [('ssh', 0), ('exec', 1)]:
-    result = subprocess.run([sys.argv[1], command, 'build', '--', 'test', '-t', '0'], stdin=slave, timeout=30)
+for flags, expected in [(['--tty'], 0), ([], 1)]:
+    result = subprocess.run([sys.argv[1], 'exec', 'build', *flags, '--', 'test', '-t', '0'], stdin=slave, timeout=30)
     assert result.returncode == expected
 os.close(slave)
 os.close(master)

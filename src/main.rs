@@ -1,3 +1,4 @@
+mod access;
 mod disk;
 mod fleet;
 mod nbd;
@@ -117,13 +118,11 @@ impl Drop for ChildGuard {
 }
 
 fn ssh(dir: &Path, port: &str) -> Command {
-    guest_ssh(dir, port, false)
+    guest_ssh(dir, port, &[])
 }
-fn guest_ssh(dir: &Path, port: &str, tty: bool) -> Command {
+fn guest_ssh(dir: &Path, port: &str, options: &[&str]) -> Command {
     let mut c = Command::new("ssh");
-    if tty {
-        c.arg("-t");
-    }
+    c.args(options);
     c.current_dir(dir).args([
         "-F",
         "/dev/null",
@@ -359,8 +358,9 @@ fn main() -> Result<ExitCode> {
         println!("{}", session::HELP);
         return Ok(ExitCode::SUCCESS);
     }
-    match fleet::route(&args)? {
-        Some(code) => Ok(code),
-        None => session::dispatch(&args),
+    if args == ["--version"] {
+        println!("ortam {}", env!("CARGO_PKG_VERSION"));
+        return Ok(ExitCode::SUCCESS);
     }
+    access::client(&args)
 }

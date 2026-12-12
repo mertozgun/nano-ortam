@@ -4,13 +4,32 @@ Give an agent a Linux computer with a permanent name. Keep it running for fast t
 
 ```sh
 ortam up dev
-ortam exec dev -- sh -c 'echo hello > note'
+printf 'hello\n' | ortam write dev note
 ortam stop dev
 ortam up dev
-ortam exec dev -- cat note
+ortam read dev note
 ```
 
-The last command prints `hello`. Join the same computer with `ortam ssh dev`. Leaving the shell keeps it running. Use `ortam ps` to see live computers.
+The last command prints `hello`. Use `ortam ps` to see live computers.
+
+## Join a running computer
+
+| I want to | Command |
+| --- | --- |
+| Run a tool and get its exit status | `ortam exec dev -- python3 test.py` |
+| Copy bytes in or out | `ortam write dev report < report` or `ortam read dev report > copy` |
+| Join the shared shell | `ortam exec dev` |
+| Open a new client of a running app | `ortam preview dev 8000` |
+| See the agent’s existing screen | `sh desktop.sh dev watch` |
+| Send keyboard and pointer input | `sh desktop.sh dev control` |
+
+Pass arguments individually. Use `-- sh -c '...'` for shell syntax. File paths are relative to the guest home or absolute. Write stages stdin locally and replaces the destination after checking the byte count. Existing regular files retain permission bits. A symlink is replaced. A failed producer can still send a short but complete stdin stream.
+
+Install tmux in the image for a reconnectable terminal. On a networked Debian guest run `ortam exec dev -- sudo apt-get update` then `ortam exec dev -- sudo apt-get install -y tmux`. Detach with Ctrl-B then D. Without tmux you get a temporary shell. Use `ortam exec dev --tty -- COMMAND` for a separate interactive process. Piped stdin stays a byte stream.
+
+Preview prints one local URL on stdout. Keep the command running. It forwards up to 32 simultaneous TCP connections to the guest’s loopback port. The URL signals a ready listener. The app must already be serving. Reopen after restarting the computer. Ctrl-C disconnects clients and leaves the app running.
+
+Use a trusted workstation and trusted guests. Other local clients can reach loopback ports. A preview gives access to everything served on that port. Use a separate browser profile without sensitive cookies. Never expose the listener publicly.
 
 ## First run
 
@@ -44,13 +63,13 @@ Keep the exports. Back up the key separately. Matching compressed blocks share a
 | `exec dev -- COMMAND` | Work in the live VM. Even a failed command can leave useful edits. |
 | `save dev draft` | Save files and keep running. Open a copy with `up review --from draft`. |
 | `stop dev [SAVE]` | Shut down and commit files. Processes end. |
-| `suspend dev lunch` | Release the VM and keep files and processes. Resume once with `resume dev lunch`. |
+| `suspend dev lunch` | Release the VM and keep files and processes. Resume once with `up dev --resume lunch`. |
 | `run dev -- COMMAND` | Boot a fresh VM from committed files. Commit only on success. |
 | `run --from draft -- COMMAND` | Test a copy. Throw away all writes. |
 
 Use lowercase names with digits, dots, underscores or hyphens. Start with a letter, digit or underscore. Use `saves` to list named snapshots. Plain `stop` and autosaves advance the computer without creating snapshot names. If another writer wins, look for the recovery name in the error. Both `up` and named `run` accept `--from SAVE` only for a new name.
 
-**For repeated calls, use exec.** Each call gets a new shell in the same machine. Use tmux to keep a terminal. Timers, background work and connections continue while the VM runs. Ortam never infers that a quiet guest is safe to pause.
+**For repeated calls, use `exec dev -- COMMAND`.** Each command starts a new process. Bare `exec dev` joins the shared shell when tmux is installed. Timers, background work and connections continue while the VM runs. Ortam never infers that a quiet guest is safe to pause.
 
 **For isolated jobs, use run.** Stop the live computer first to include its edits. Standard input, output, error and status pass through. Reserve 125 for runner errors and 255 for SSH failures. Lost replies leave completion uncertain. Check results before replaying side effects.
 
@@ -90,12 +109,16 @@ sh desktop.sh setup install
 ortam stop setup desktop
 ortam up work --from desktop
 sh desktop.sh work start
+sh desktop.sh work watch
+sh desktop.sh work control
 sh desktop.sh work screen > before.png
 sh desktop.sh work type -- 'echo hello' > typed.png
 sh desktop.sh work key Return > after.png
 ```
 
-The helper sends xdotool commands to display `:99` and returns a PNG. A fork copies the open desktop and clipboard. Each child then controls its own screen.
+Run watch and control in separate terminals. Open each printed link in a browser. The optional desktop shares tmux session `main` with `ortam exec work`. The agent can use xdotool actions and PNG screenshots on display `:99`. Browser viewers connect to the same display. Close the tab to leave. Run `ortam exec work -- sudo systemctl stop desktop` to end the display and invalidate both passwords. This can end a tmux server started by the desktop. Detach by closing the tab to keep working.
+
+Keep the links private. Each contains a VNC password in the URL fragment. Watch blocks remote input at the display server. Control gives shell access and allows concurrent input. Agree on who types before taking over. The application owns that handoff. Browser history, the guest and anyone with CLI access must be trusted. Fork and suspend copy credentials in memory. These links are for one trusted group, unsuitable for tenant authorization.
 
 ## Run across servers
 
@@ -109,13 +132,13 @@ export AWS_REGION=nbg1
 
 Import on one runner. Configure one trusted controller with verified SSH aliases, `ORTAM_POOL=a,b` and a private persistent absolute `ORTAM_HOME`. Initialize once with `mkdir -m 700 -p "$ORTAM_HOME" "$ORTAM_HOME/owners"`. Back up that directory. Configure noninteractive SSH environments. Leave pool and controller variables unset on runners. Set `ORTAM_CONTROLLER=controller` on clients.
 
-The controller samples runner allocations for new names. Live computers stay assigned across stops. Forks follow their parent. Jobs can run anywhere. Use one controller and avoid direct starts on managed runners. A failed start can reserve a name.
+The controller samples runner allocations for new names. Live computers stay assigned across stops. Forks follow their parent. Jobs can run anywhere. Use one controller and avoid direct starts on managed runners. A failed start can reserve a name. Each preview connection uses one SSH channel per hop. If concurrent browsers exceed the session limit on a shared SSH connection, use the OpenSSH default of separate connections for that alias.
 
 **Failover is manual.** Fence the old runner by shutting it down and preventing restart. Repoint its SSH alias to a verified replacement and use `up dev`. If controller state is lost, halt starts and reconcile ownership before resuming. An incomplete `ps` cannot prove a machine stopped.
 
 ### Move a process
 
-Use `suspend dev move --portable` and wait for confirmation before replacing a runner. Use matching Ortam, QEMU, OS, CPU and accelerator, and an even memory size in MiB. On Linux install `libnbd-bin fuse3` and allow `/dev/fuse`. Linux can fetch RAM on demand. macOS stages it all. Resume with `resume dev move`. Use portable suspend again or stop for disk only.
+Use `suspend dev move --portable` and wait for confirmation before replacing a runner. Use matching Ortam, QEMU, OS, CPU and accelerator, and an even memory size in MiB. On Linux install `libnbd-bin fuse3` and allow `/dev/fuse`. Linux can fetch RAM on demand. macOS stages it all. Resume with `up dev --resume move`. Use portable suspend again or stop for disk only.
 
 Keep the source after a failed upload. Retry resume there for possible local recovery. A crash after claiming RAM can consume the only resume. Never roll back claims or copy snapshots. For disk recovery use `up recovered --from move`. If `ps` shows `unconfirmed`, the VM is running while login and clock sync retry.
 

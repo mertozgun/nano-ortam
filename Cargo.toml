@@ -1,6 +1,6 @@
 [package]
 name = "ortam"
-version = "0.11.0"
+version = "0.12.0"
 edition = "2024"
 license = "AGPL-3.0-only"
 
@@ -17,4 +17,4 @@ serde_json = "1"
 quick-xml = {version = "0.38", features = ["serialize"]}
 zstd = "0.13"
 rayon = "1"
-rustix = {version = "1", features = ["event", "fs"]}
+rustix = {version = "1", features = ["event", "fs", "stdio"]}

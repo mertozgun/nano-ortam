@@ -144,3 +144,35 @@ pub fn recover(dir: &Path) -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn failed_vm_cannot_publish_or_consume_a_checkpoint() -> Result<()> {
+    for incoming in [false, true] {
+        let home = tempfile::tempdir()?;
+        let dir = home.path();
+        let listener = std::os::unix::net::UnixListener::bind(dir.join("qmp"))?;
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            for line in BufReader::new(&stream).lines() {
+                let cmd: Value = serde_json::from_str(&line.unwrap()).unwrap();
+                let reply = match cmd["execute"].as_str().unwrap() {
+                    "query-status" => json!({"status":"internal-error","running":false}),
+                    "query-migrate" => json!({"status":"completed"}),
+                    _ => json!({}),
+                };
+                writeln!(&stream, "{}", json!({"return":reply})).unwrap();
+            }
+        });
+        let saved = dir.join("saved");
+        let err = if incoming {
+            fs::create_dir(&saved)?;
+            restore(dir, Source::Local(saved.clone(), fs::File::open(&saved)?)).unwrap_err()
+        } else {
+            freeze(dir, true, || panic!("published failed VM")).unwrap_err()
+        };
+        server.join().unwrap();
+        assert!(err.to_string().contains("internal-error"), "{err}");
+        assert_eq!(saved.exists(), incoming);
+    }
+    Ok(())
+}

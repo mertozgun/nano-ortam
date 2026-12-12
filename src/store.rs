@@ -262,6 +262,10 @@ impl S3 {
             client.password(&self.secret)?;
             client.connect_timeout(Duration::from_secs(8))?;
             client.timeout(Duration::from_secs(60))?;
+            if put.is_none() {
+                client.low_speed_limit(1024)?;
+                client.low_speed_time(Duration::from_secs(15))?;
+            }
             let mut headers = List::new();
             headers.append(&format!(
                 "x-amz-content-sha256: {:x}",
@@ -373,6 +377,7 @@ mod tests {
             secret: "sample".into(),
         };
         let server = std::thread::spawn(move || -> Result<()> {
+            let (stalled, _) = listener.accept()?;
             for (method, status, body) in [
                 ("GET", 503, ""),
                 ("GET", 200, "data"),
@@ -400,6 +405,7 @@ mod tests {
                     body.len()
                 )?;
             }
+            drop(stalled);
             Ok(())
         });
         assert_eq!(s3.request("blocks/test", None)?, b"data");

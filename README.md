@@ -25,7 +25,7 @@ The last command prints `hello`. Use `ortam ps` to see live computers.
 
 Pass arguments individually. Use `-- sh -c '...'` for shell syntax. File paths are relative to the guest home or absolute. Write stages stdin locally and replaces the destination after checking the byte count. Existing regular files retain permission bits. A symlink is replaced. A failed producer can still send a short but complete stdin stream.
 
-Install tmux in the image for a reconnectable terminal. On a networked Debian guest run `ortam exec dev -- sudo apt-get update` then `ortam exec dev -- sudo apt-get install -y tmux`. Detach with Ctrl-B then D. Without tmux you get a temporary shell. Use `ortam exec dev --tty -- COMMAND` for a separate interactive process.
+Install tmux in the image for a reconnectable terminal. On a networked Debian guest run `ortam exec dev -- sudo apt-get update` then `ortam exec dev -- sudo apt-get install -y tmux`. Detach with Ctrl-B then D. Without tmux you get a temporary shell. Use `ortam exec dev --tty -- COMMAND` for a separate interactive process. Piped stdin stays a byte stream.
 
 Preview prints one local URL on stdout. Keep the command running. It forwards up to 32 simultaneous TCP connections to the guest’s loopback port. The URL signals a ready listener. The app must already be serving. Reopen after restarting the computer. Ctrl-C disconnects clients and leaves the app running.
 
@@ -69,7 +69,7 @@ Keep the exports. Back up the key separately. Matching compressed blocks share a
 
 Use lowercase names with digits, dots, underscores or hyphens. Start with a letter, digit or underscore. Use `saves` to list named snapshots. Plain `stop` and autosaves advance the computer without creating snapshot names. If another writer wins, look for the recovery name in the error. Both `up` and named `run` accept `--from SAVE` only for a new name.
 
-**For repeated calls, use exec.** Each call gets a new shell in the same machine. Use tmux to keep a terminal. Timers, background work and connections continue while the VM runs. Ortam never infers that a quiet guest is safe to pause.
+**For repeated calls, use `exec dev -- COMMAND`.** Each command starts a new process. Bare `exec dev` joins the shared shell when tmux is installed. Timers, background work and connections continue while the VM runs. Ortam never infers that a quiet guest is safe to pause.
 
 **For isolated jobs, use run.** Stop the live computer first to include its edits. Standard input, output, error and status pass through. Reserve 125 for runner errors and 255 for SSH failures. Lost replies leave completion uncertain. Check results before replaying side effects.
 

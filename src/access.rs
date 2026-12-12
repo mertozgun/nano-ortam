@@ -31,6 +31,7 @@ pub fn client(args: &[String]) -> Result<ExitCode> {
             fleet::route(&["exec", name, "--tty", "--", "sh", "-c", SHELL].map(String::from))
         }
         [cmd, name, path] if cmd == "read" => {
+            ensure!(!path.is_empty(), "expected a file path");
             rustix::stdio::dup2_stdin(std::fs::File::open("/dev/null")?)?;
             let path = if path == "-" { "./-" } else { path };
             fleet::route(&["exec", name, "--", "cat", "--", path].map(String::from))

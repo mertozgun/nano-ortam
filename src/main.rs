@@ -194,14 +194,7 @@ fn run(dir: &Path, args: &[String]) -> Result<ExitCode> {
     }
     let code = cmd.status()?.code().context("interrupted")?;
     ensure!(code != 255, "SSH failed or command exited 255");
-    let shutdown = ssh()
-        .arg("sudo -n systemctl poweroff")
-        .stdin(Stdio::null())
-        .status()?;
-    ensure!(
-        shutdown.success() || shutdown.code() == Some(255),
-        "shutdown refused"
-    );
+    checked(ssh().arg("sync && sudo -n systemd-run --quiet --on-active=1s --timer-property=AccuracySec=100ms systemctl poweroff").stdin(Stdio::null())).context("guest did not confirm sync and shutdown request")?;
     let deadline = Instant::now() + Duration::from_secs(if accel == "tcg" { 300 } else { 120 });
     loop {
         if let Some(status) = vm.0.try_wait()? {

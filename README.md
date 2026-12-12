@@ -140,9 +140,11 @@ A single encrypted revision holds the disk and the computer’s state. Each pers
 
 1. If suspend fails, check `ps` on the source. If the guest is running, fix storage and retry suspend. If the VM stopped, retry `up dev` there. Keep its home directory for the encrypted recovery record.
 2. A lost reply can leave an outstanding claim. Check the original runner first. If `ps` shows `unconfirmed`, login and clock sync are still retrying. An unreachable runner may still be executing.
-3. **Manual recovery only.** Shut down the previous runner and prevent restart before repointing its SSH alias. After fencing, `up dev --recover` boots the latest committed disk and abandons process state. This bypasses any newer local recovery record. Try ordinary `up` on the source first. Disk recovery also works from incompatible suspension hardware. Uncommitted edits can be lost. Check external effects before repeating work. Never roll back revision history. If the controller loses its directory, halt starts and reconcile ownership first.
+3. **Manual recovery only.** Shut down the previous runner and prevent restart before repointing its SSH alias. After fencing, `up dev --recover` boots the latest committed disk and abandons process state. This bypasses any newer local recovery record. Try ordinary `up` on the source first. Disk recovery skips RAM compatibility checks and still requires the same CPU architecture. Uncommitted edits can be lost. Check external effects before repeating work. Never roll back revision history. If the controller loses its directory, halt starts and reconcile ownership first.
 
 ## Verify
+
+Run these checks as an unprivileged user. They exercise permission failures.
 
 ```sh
 cargo test --locked --release

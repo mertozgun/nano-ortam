@@ -16,14 +16,17 @@ impl Monitor {
                 Err(e) => return Err(e.into()),
             }
         };
-        s.set_read_timeout(Some(Duration::from_secs(10)))?;
+        s.set_read_timeout(Some(Duration::from_secs(180)))?;
         let mut m = Self(BufReader::new(s));
         m.call("qmp_capabilities", json!({}))?;
-        m.call(
+        Ok(m)
+    }
+    fn share_memory(&mut self) -> Result<()> {
+        self.call(
             "migrate-set-capabilities",
             json!({"capabilities":[{"capability":"x-ignore-shared","state":true}]}),
         )?;
-        Ok(m)
+        Ok(())
     }
     fn call(&mut self, cmd: &str, args: Value) -> Result<Value> {
         writeln!(
@@ -65,6 +68,7 @@ impl Monitor {
 }
 pub fn restore(dir: &Path, source: &Path) -> Result<()> {
     let mut m = Monitor::open(dir)?;
+    m.share_memory()?;
     m.migrate("migrate-incoming")?;
     fs::rename(source, dir.join("consumed"))?;
     fs::File::open(dir.parent().context("missing home")?)?.sync_all()?;
@@ -75,6 +79,7 @@ pub fn restore(dir: &Path, source: &Path) -> Result<()> {
 }
 pub fn freeze(dir: &Path, save: impl FnOnce() -> Result<usize>) -> Result<usize> {
     let mut m = Monitor::open(dir)?;
+    m.share_memory()?;
     let result = m
         .call("stop", json!({}))
         .and_then(|_| m.migrate("migrate"))
@@ -83,7 +88,24 @@ pub fn freeze(dir: &Path, save: impl FnOnce() -> Result<usize>) -> Result<usize>
         drop(m);
         let mut m = Monitor::open(dir).context("could not reconnect to paused guest")?;
         let _ = m.call("migrate_cancel", json!({}));
-        m.call("cont", json!({}))?;
+        let started = Instant::now();
+        loop {
+            let status = m.call("query-migrate", json!({}))?;
+            if matches!(
+                status["status"].as_str(),
+                None | Some("none" | "failed" | "cancelled" | "completed")
+            ) {
+                break;
+            }
+            ensure!(
+                started.elapsed() < Duration::from_secs(180),
+                "could not cancel migration: {status}"
+            );
+            sleep(Duration::from_millis(50));
+        }
+        if m.call("query-status", json!({}))?["running"] != true {
+            m.call("cont", json!({}))?;
+        }
         ensure!(
             m.call("query-status", json!({}))?["running"] == true,
             "guest remained paused"

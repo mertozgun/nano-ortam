@@ -191,7 +191,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         "live sessions require long-lived S3 credentials"
     );
     let backend = Backend::new(home)?;
-    let disk = Disk::open(backend.clone(), base, home)?;
+    let disk = Disk::open(backend.clone(), base, home, source.is_some())?;
     let socket = UnixListener::bind(dir.join("disk.sock"))
         .context("binding disk socket, use a short ORTAM_HOME path")?;
     let device = disk.clone();

@@ -170,7 +170,7 @@ pub struct Disk {
     saved: Arc<Mutex<Manifest>>,
 }
 impl Disk {
-    pub fn open(backend: Backend, name: &str, dir: &Path) -> Result<Self> {
+    pub fn open(backend: Backend, name: &str, dir: &Path, resuming: bool) -> Result<Self> {
         let m: Manifest = serde_json::from_slice(&backend.store.get(&format!("saves/{name}"))?)?;
         ensure!(
             m.version == 1 && m.arch == std::env::consts::ARCH,
@@ -201,7 +201,11 @@ impl Disk {
             fault: OnceLock::new(),
             backend,
         });
-        if !m.hot.is_empty() {
+        let mut state = State::default();
+        if resuming {
+            state.hot.extend(m.hot.iter().copied());
+            state.ready = true;
+        } else if !m.hot.is_empty() {
             let warm = work.clone();
             let hot = m.hot.clone();
             rayon::spawn(move || {
@@ -212,7 +216,7 @@ impl Disk {
         }
         Ok(Self {
             work,
-            state: Arc::default(),
+            state: Arc::new(Mutex::new(state)),
             saved: Arc::new(Mutex::new(m)),
         })
     }
@@ -333,7 +337,7 @@ mod tests {
         file.set_len((2 * BLOCK) as u64)?;
         file.write_all_at(b"original", 0)?;
         backend.import("base", &file)?;
-        let disk = Disk::open(backend.clone(), "base", root)?;
+        let disk = Disk::open(backend.clone(), "base", root, false)?;
         Ok((dir, backend, disk))
     }
 
@@ -365,7 +369,7 @@ mod tests {
         assert!(disk.save("first", root).is_err());
         assert_eq!(disk.save("next", root)?, 2);
         for (name, expected) in [("first", b"aaaa"), ("next", b"bbbb")] {
-            let mut reopened = Disk::open(backend.clone(), name, root)?;
+            let mut reopened = Disk::open(backend.clone(), name, root, false)?;
             let mut bytes = [0; 4];
             reopened.read(offset, &mut bytes)?;
             assert_eq!(&bytes, expected);

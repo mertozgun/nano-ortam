@@ -38,6 +38,13 @@ for i in $(seq 1 10); do
 done
 test "${first##* }" = 1
 if "$bin" suspend dev base; then exit 1; fi
+mv "$ORTAM_STORE/blocks" "$d/held"
+touch "$ORTAM_STORE/blocks"
+if "$bin" suspend dev failed; then exit 1; fi
+unlink "$ORTAM_STORE/blocks"
+mv "$d/held" "$ORTAM_STORE/blocks"
+test ! -e "$ORTAM_STORE/saves/failed"
+"$bin" exec dev -- cmp before /proc/sys/kernel/random/boot_id
 for n in 2 3; do
   "$bin" exec dev -- sh -c "echo $n > sequence"
   "$bin" suspend dev "point$n"

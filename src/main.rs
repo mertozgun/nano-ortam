@@ -39,7 +39,7 @@ fn seed(dir: &Path) -> Result<()> {
         dir.join("seed/meta-data"),
         format!(
             "instance-id: {}\nlocal-hostname: ortam\n",
-            client.split_whitespace().nth(1).unwrap()
+            dir.file_name().unwrap().to_string_lossy()
         ),
     )?;
     fs::write(
@@ -176,11 +176,6 @@ fn run(dir: &Path, args: &[String]) -> Result<ExitCode> {
                 .collect::<Vec<_>>()
                 .join(" "),
         );
-    } else {
-        ensure!(
-            std::io::stdin().is_terminal(),
-            "supply -- COMMAND or use an interactive terminal"
-        );
     }
     let code = cmd.status()?.code().context("interrupted")?;
     ensure!(code != 255, "SSH failed or command exited 255");
@@ -211,42 +206,73 @@ fn main() -> Result<ExitCode> {
         [sep, _, ..] if sep == "--" => &args[1..],
         _ => bail!(usage),
     };
-    let base = fs::canonicalize(base)?;
-    let new = Path::new(new);
-    ensure!(!new.try_exists()?, "output exists");
-    let parent = new
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let tmp = tempfile::Builder::new()
-        .prefix(".ortam-")
-        .tempdir_in(parent)?;
+    ensure!(
+        !args.is_empty() || std::io::stdin().is_terminal(),
+        "supply -- COMMAND or use an interactive terminal"
+    );
+    let store = fs::canonicalize(env::var_os("ORTAM_STORE").unwrap_or_else(|| ".".into()))
+        .context("opening ORTAM_STORE")?;
+    for name in [base, new] {
+        ensure!(
+            !name.is_empty() && !name.starts_with('.') && !name.contains('/'),
+            "expected a disk name in {}, got {name:?}",
+            store.display()
+        );
+    }
+    let input = store.join(base);
+    let output = store.join(new);
+    ensure!(
+        input
+            .symlink_metadata()
+            .with_context(|| format!("opening {}", input.display()))?
+            .is_file(),
+        "expected a regular disk file"
+    );
+    ensure!(!output.try_exists()?, "output exists");
+    let tmp = tempfile::Builder::new().prefix("ortam-").tempdir()?;
     let dir = tmp.path();
-    seed(dir)?;
     checked(
         Command::new("qemu-img")
             .current_dir(dir)
             .args(["create", "-q", "-f", "qcow2", "-F", "qcow2", "-b"])
-            .arg(base)
+            .arg(&input)
             .arg("disk"),
     )?;
+    seed(dir)?;
     eprintln!("Booting");
     let result = run(dir, args).and_then(|code| {
-        let disk = dir.join("disk");
-        fs::set_permissions(&disk, fs::Permissions::from_mode(0o400))?;
-        fs::File::open(&disk)?.sync_all()?;
-        fs::hard_link(disk, new)?;
-        fs::File::open(parent)?.sync_all()?;
+        eprintln!("Saving {new}");
+        let mut staged = tempfile::NamedTempFile::new_in(&store)?;
+        std::io::copy(&mut fs::File::open(dir.join("disk"))?, staged.as_file_mut())?;
+        checked(
+            Command::new("qemu-img")
+                .args([
+                    "rebase",
+                    "-u",
+                    "-f",
+                    "qcow2",
+                    "-F",
+                    "qcow2",
+                    "-b",
+                    &format!("./{base}"),
+                ])
+                .arg(staged.path()),
+        )?;
+        staged
+            .as_file()
+            .set_permissions(fs::Permissions::from_mode(0o400))?;
+        staged.as_file().sync_all()?;
+        fs::hard_link(staged.path(), &output).context("publishing without overwrite")?;
+        fs::File::open(&store)?
+            .sync_all()
+            .context("output linked but store sync failed")?;
         Ok(code)
     });
     match result {
         Ok(code) => {
-            eprintln!("Saved {}", new.display());
+            eprintln!("Saved {}", output.display());
             Ok(code)
         }
-        Err(e) => Err(e.context(format!(
-            "unpublished VM retained in {}",
-            tmp.keep().display()
-        ))),
+        Err(e) => Err(e.context(format!("VM files retained in {}", tmp.keep().display()))),
     }
 }

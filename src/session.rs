@@ -21,7 +21,7 @@ ortam fork NAME CHILD [CHILD ...] (put --ephemeral before CHILD to discard on st
 ortam suspend NAME SAVE [--portable] | resume NAME SAVE
 ortam exec NAME -- COMMAND ... | ssh NAME | ps
 ortam save NAME SAVE | stop NAME [SAVE]
-ortam --host HOST COMMAND ... | --pool HOST,HOST up NAME | --pool HOST,HOST ps";
+ortam --host HOST COMMAND ... | --pool HOST,HOST COMMAND ...";
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Live {
@@ -37,7 +37,7 @@ pub struct Live {
     pub ephemeral: bool,
 }
 
-fn home() -> Result<PathBuf> {
+pub(crate) fn home() -> Result<PathBuf> {
     let home = match env::var_os("ORTAM_HOME") {
         Some(h) => PathBuf::from(h),
         None => PathBuf::from(env::var_os("HOME").context("set HOME or ORTAM_HOME")?)
@@ -53,7 +53,7 @@ fn home() -> Result<PathBuf> {
     );
     Ok(fs::canonicalize(home)?)
 }
-fn valid(name: &str) -> Result<()> {
+pub(crate) fn valid(name: &str) -> Result<()> {
     ensure!(
         (1..=128).contains(&name.len())
             && !name.starts_with('.')
@@ -212,8 +212,10 @@ fn request(vm: &Live, action: &str, target: &str, expected: &str) -> Result<Stri
     Ok(msg)
 }
 
-fn fork(home: &Path, name: &str, children: &[String]) -> Result<()> {
-    use rayon::prelude::*;
+pub(crate) fn branches<'a>(
+    name: &str,
+    children: &'a [String],
+) -> Result<(&'static str, &'a [String])> {
     let (mode, children) = match children {
         [flag, rest @ ..] if flag == "--ephemeral" => ("--private-branch", rest),
         _ => ("--branch", children),
@@ -226,6 +228,12 @@ fn fork(home: &Path, name: &str, children: &[String]) -> Result<()> {
             "expected distinct child names"
         );
     }
+    Ok((mode, children))
+}
+
+fn fork(home: &Path, name: &str, children: &[String]) -> Result<()> {
+    use rayon::prelude::*;
+    let (mode, children) = branches(name, children)?;
     for child in children {
         lock(home, child)?
             .try_lock_shared()

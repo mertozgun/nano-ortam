@@ -1,6 +1,10 @@
+use crate::{clean, session};
 use anyhow::{Context, Result, ensure};
+use rayon::prelude::*;
 use std::{
+    env, fs,
     io::{IsTerminal, Write},
+    path::Path,
     process::{Command, ExitCode},
 };
 
@@ -13,7 +17,8 @@ pub(crate) fn shell_words(args: &[String]) -> String {
 
 fn ssh(host: &str, tty: bool) -> Command {
     let mut cmd = Command::new("ssh");
-    cmd.args([
+    clean(&mut cmd).args([
+        "-oForwardAgent=no",
         "-oBatchMode=yes",
         "-oConnectTimeout=5",
         "-oServerAliveInterval=10",
@@ -25,39 +30,161 @@ fn ssh(host: &str, tty: bool) -> Command {
     cmd
 }
 
-fn probe(host: &str, requested: Option<&str>) -> Result<(u64, String)> {
+fn probe(host: &str) -> Result<String> {
     let output = ssh(host, false).arg("ortam ps").output()?;
     ensure!(
         output.status.success(),
-        "ps failed ({}): {}",
-        output.status,
+        "{host}: {}",
         String::from_utf8_lossy(&output.stderr).trim()
     );
-    let rows = String::from_utf8(output.stdout)?;
-    let mut memory = 0u64;
-    for row in rows.lines() {
-        let mut fields = row.split('\t');
-        let name = fields.next().context("missing name")?;
-        ensure!(Some(name) != requested, "{name} already exists");
-        let mib = fields.next().context("missing memory column")?.parse()?;
-        memory = memory.checked_add(mib).context("invalid memory total")?;
+    Ok(String::from_utf8(output.stdout)?)
+}
+
+fn choose(hosts: &[&str]) -> Result<String> {
+    use aes_gcm::aead::{OsRng, rand_core::RngCore};
+    let start = OsRng.next_u32() as usize % hosts.len();
+    let mut order = hosts.to_vec();
+    order.rotate_left(start);
+    for pair in order.chunks(2) {
+        let loads = pair
+            .par_iter()
+            .filter_map(|&host| {
+                let rows = probe(host).map_err(|e| eprintln!("{e}")).ok()?;
+                let used = rows.lines().try_fold(0u64, |total, row| {
+                    total.checked_add(row.split('\t').nth(1)?.parse().ok()?)
+                })?;
+                Some((used, host))
+            })
+            .min_by_key(|(used, _)| *used);
+        if let Some((_, host)) = loads {
+            return Ok(host.to_owned());
+        }
     }
-    Ok((memory, rows))
+    anyhow::bail!("no reachable runners")
+}
+
+fn pooled_name(name: &str) -> Result<()> {
+    session::valid(name)?;
+    ensure!(
+        !name.bytes().any(|b| b.is_ascii_uppercase()),
+        "use lowercase environment names in a pool"
+    );
+    Ok(())
+}
+
+fn bind(path: &Path, name: &str, host: &str) -> Result<String> {
+    let target = path.join(name);
+    let mut tmp = tempfile::NamedTempFile::new_in(path)?;
+    tmp.write_all(host.as_bytes())?;
+    tmp.as_file().sync_all()?;
+    match tmp.persist_noclobber(&target) {
+        Ok(_) => Ok(host.to_owned()),
+        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
+            Ok(fs::read_to_string(target)?)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn owner(hosts: &[&str], args: &[String]) -> Result<String> {
+    let cmd = args[0].as_str();
+    ensure!(
+        cmd != "import",
+        "import the image on an explicit runner with --host"
+    );
+    if matches!(cmd, "run" | "saves") {
+        return choose(hosts);
+    }
+    ensure!(
+        matches!(
+            cmd,
+            "up" | "resume" | "exec" | "ssh" | "fork" | "save" | "stop" | "suspend"
+        ),
+        "{}",
+        session::HELP
+    );
+    let name = args.get(1).context(session::HELP)?;
+    pooled_name(name)?;
+    let home = session::home()?;
+    let path = home.join("owners");
+    let start = matches!(cmd, "up" | "resume");
+    let host = match fs::read_to_string(path.join(name)) {
+        Ok(host) => host,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && start => {
+            fs::create_dir_all(&path)?;
+            fs::File::open(&home)?.sync_all()?;
+            bind(&path, name, &choose(hosts)?)?
+        }
+        Err(e) => return Err(e).with_context(|| format!("no readable owner for {name}")),
+    };
+    ensure!(
+        hosts.contains(&host.as_str()),
+        "owner of {name} is outside this pool"
+    );
+    if cmd == "fork" {
+        let (_, children) = session::branches(name, &args[2..])?;
+        for child in children {
+            pooled_name(child)?;
+            if let Ok(owner) = fs::read_to_string(path.join(child)) {
+                ensure!(owner == host, "{child} belongs to another runner");
+            }
+        }
+        for child in children {
+            ensure!(
+                bind(&path, child, &host)? == host,
+                "{child} belongs to another runner"
+            );
+        }
+    }
+    if start || cmd == "fork" {
+        fs::File::open(path)?.sync_all()?;
+    }
+    Ok(host)
 }
 
 pub fn route(args: &[String]) -> Result<Option<ExitCode>> {
-    let Some(mode) = args
-        .first()
-        .filter(|s| matches!(s.as_str(), "--host" | "--pool"))
-    else {
-        return Ok(None);
+    #[derive(PartialEq)]
+    enum Target {
+        Runner,
+        Controller,
+        Pool,
+    }
+    let (target, targets, remote) = match args {
+        [flag, rest @ ..] if flag == "--controller" => {
+            ensure!(
+                !rest.is_empty() && env::var_os("ORTAM_HOME").is_some(),
+                "configure the controller home"
+            );
+            (
+                Target::Pool,
+                env::var("ORTAM_POOL").context("configure the controller pool")?,
+                rest,
+            )
+        }
+        [flag, ..] if flag == "--pool" || flag == "--host" => {
+            ensure!(args.len() >= 3, "{}", session::HELP);
+            (
+                if flag == "--pool" {
+                    Target::Pool
+                } else {
+                    Target::Runner
+                },
+                args[1].clone(),
+                &args[2..],
+            )
+        }
+        [] => return Ok(None),
+        [flag] if flag == "--help" || flag == "-h" => return Ok(None),
+        _ if env::var_os("ORTAM_CONTROLLER").is_some() => {
+            (Target::Controller, env::var("ORTAM_CONTROLLER")?, args)
+        }
+        _ if env::var_os("ORTAM_POOL").is_some() => (Target::Pool, env::var("ORTAM_POOL")?, args),
+        _ => return Ok(None),
     };
-    ensure!(args.len() >= 3, "usage: ortam {mode} HOST COMMAND ...");
-    let hosts = &args[1];
-    let remote = &args[2..];
-    let pooled = mode == "--pool";
-    ensure!(pooled || !hosts.contains(','), "--host expects one runner");
-    for host in hosts.split(',') {
+    let pooled = target == Target::Pool;
+    let hosts: Vec<_> = targets.split(',').collect();
+    ensure!(pooled || hosts.len() == 1, "--host expects one runner");
+    for host in &hosts {
         ensure!(
             !host.is_empty()
                 && !host.starts_with('-')
@@ -67,45 +194,38 @@ pub fn route(args: &[String]) -> Result<Option<ExitCode>> {
             "invalid SSH destination {host:?}"
         );
     }
-    let host = if pooled {
-        let list = remote == ["ps"];
-        ensure!(
-            list || (remote[0] == "up" && remote.len() > 1),
-            "--pool supports ps and up NAME"
-        );
-        let mut best = None;
-        let mut failed = false;
-        for host in hosts.split(',') {
-            match probe(host, remote.get(1).map(String::as_str)) {
-                Ok((_, rows)) if list => {
-                    for row in rows.lines() {
+    if pooled && remote == ["ps"] {
+        let rows: Vec<_> = hosts.par_iter().map(|host| probe(host)).collect();
+        let mut complete = true;
+        for (host, result) in hosts.iter().zip(rows) {
+            match result {
+                Ok(list) => {
+                    for row in list.lines() {
                         writeln!(std::io::stdout(), "{host}\t{row}")?;
                     }
                 }
-                Ok((memory, _)) => {
-                    if best.is_none_or(|(used, _)| memory < used) {
-                        best = Some((memory, host));
-                    }
-                }
-                Err(error) => {
-                    failed = true;
-                    let _ = writeln!(std::io::stderr(), "{host}: {error}");
+                Err(e) => {
+                    complete = false;
+                    eprintln!("{e}");
                 }
             }
         }
-        if list {
-            ensure!(!failed, "incomplete pool listing");
-            return Ok(Some(ExitCode::SUCCESS));
-        }
-        let (_, host) = best.context("no eligible runners")?;
-        writeln!(std::io::stderr(), "Runner: {host}")?;
-        host
+        ensure!(complete, "incomplete pool listing");
+        return Ok(Some(ExitCode::SUCCESS));
+    }
+    let host = if pooled {
+        owner(&hosts, remote)?
     } else {
-        hosts.as_str()
+        targets
     };
     let tty = remote[0] == "ssh" && std::io::stdin().is_terminal();
-    let status = ssh(host, tty)
-        .arg(format!("ortam {}", shell_words(remote)))
+    let entry = if target == Target::Controller {
+        "ortam --controller"
+    } else {
+        "ortam"
+    };
+    let status = ssh(&host, tty)
+        .arg(format!("{entry} {}", shell_words(remote)))
         .status()?;
     Ok(Some(ExitCode::from(status.code().unwrap_or(255) as u8)))
 }

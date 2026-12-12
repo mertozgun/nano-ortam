@@ -26,6 +26,7 @@ jobs:
           path: target/release/ortam
           if-no-files-found: error
       - run: |
+          BIN=target/release/ortam sh fleet.sh
           sh image.sh
           BIN=target/release/ortam sh check.sh debian.qcow2
           BIN=target/release/ortam sh live.sh debian.qcow2

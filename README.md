@@ -79,17 +79,34 @@ export AWS_ENDPOINT_URL_S3=https://nbg1.your-objectstorage.com
 export AWS_REGION=nbg1
 ```
 
-Remote commands use your SSH config. Verify that `ssh a ortam saves` and `ssh b ortam saves` see the same checkpoints from a noninteractive shell. Configure storage on the runners. The client sends command arguments over SSH.
+### Use one name across runners
+
+On one trusted controller, set `ORTAM_POOL=a,b` to a list of stable SSH aliases. Set both `ORTAM_POOL` and a private, persistent `ORTAM_HOME` in the controller’s noninteractive SSH environment. Use lowercase environment names. Import images on an explicit runner with `ortam --host a import base debian.qcow2`. Verify SSH host keys and configure each runner to see the same encrypted store and key in a noninteractive shell. Leave `ORTAM_CONTROLLER` and `ORTAM_POOL` unset on runners.
+
+Run these commands on the controller. From another trusted machine, set `ORTAM_CONTROLLER=controller` once to send the same commands through it.
 
 ```sh
-ortam --host a up dev --memory 2048 --cpus 2
-ortam --host a save dev project
-ortam --pool a,b up review --from project
-ortam --pool a,b ps
-ortam --host b exec review -- pwd
+ortam up dev --resumable
+ortam exec dev -- pwd
+ortam fork dev --ephemeral left right
+ortam stop left
+ortam stop right
+ortam save dev project
+ortam up review --from project
+ortam ps
 ```
 
-Use the printed runner for subsequent commands. Names belong to a runner. A pool chooses the reachable runner with the least guest RAM assigned among those where the name is free. It doesn't check physical capacity or coordinate concurrent placements. If SSH drops, check `ps` and `saves` before retrying. After losing A, run `ortam --host b up replacement --from project`.
+The controller samples two runners for a new name and prefers the lower assigned guest RAM. If neither responds, it tries another pair. This measures allocations, not free capacity. Each name stays on its first runner across stops and lost replies. Fork children stay with their parent. A failed operation can reserve names. Existing commands go directly to the recorded owner. Only `ps` lists all runners.
+
+Keep one controller directory per fleet. Back up `owners/` and start with empty runner namespaces. Mixing controllers or starting guests directly on a managed runner can create duplicate names. `--host` bypasses placement. `--pool a,b` selects a pool for one command. Use trusted operators with SSH access. This setup provides no tenant isolation.
+
+For faster repeated commands, enable SSH connection reuse on trusted hosts using `ControlMaster auto`, `ControlPersist 60` and a private `ControlPath` such as `~/.ssh/ortam-%C`.
+
+### Recover from runner loss
+
+If SSH drops, the command may still be running. Ortam never retries on another runner. Before replacing a runner, shut down the old machine and prevent it from restarting. Repoint its SSH alias to a verified replacement with the same store and key. Recover with `ortam up dev --from project`. Only completed checkpoints survive. Use `suspend dev lunch --portable` and a compatible replacement for live processes. A local suspend stays on its original server.
+
+If the controller fails, stop new starts until you restore its directory and reconcile any missing names. An incomplete `ps` listing cannot prove a guest stopped.
 
 ## Try three changes from the same running process
 

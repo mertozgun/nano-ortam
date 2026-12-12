@@ -86,7 +86,17 @@ fn current(home: &Path, name: &str) -> Result<Live> {
 fn start(home: &Path, name: &str, args: &[String]) -> Result<()> {
     valid(name)?;
     let log = home.join(format!("{name}.log"));
-    let mut child = Command::new(env::current_exe()?)
+    let mut runner = Command::new(env::current_exe()?);
+    if env::var("ORTAM_STORE").is_ok_and(|s| s.starts_with("s3://")) {
+        if env::var_os("RAYON_NUM_THREADS").is_none() {
+            runner.env("RAYON_NUM_THREADS", "16");
+        }
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        if env::var_os("MALLOC_MMAP_THRESHOLD_").is_none() {
+            runner.env("MALLOC_MMAP_THRESHOLD_", "131072");
+        }
+    }
+    let mut child = runner
         .args(["__run", name])
         .args(args)
         .process_group(0)
@@ -340,11 +350,6 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
     let mut live = Live::new();
     let mut internet = false;
     let backend = Backend::new(home)?;
-    if backend.store.remote() && env::var_os("RAYON_NUM_THREADS").is_none() {
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(16)
-            .build_global()?;
-    }
     let mut branch = None;
     let recover = args == ["--recover"];
     let mut opts = args.iter();

@@ -1,0 +1,252 @@
+use anyhow::{Context, Result, bail, ensure};
+use std::{
+    env, fs,
+    io::IsTerminal,
+    net::TcpListener,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    process::{Child, Command, ExitCode, Stdio},
+    thread::sleep,
+    time::{Duration, Instant},
+};
+
+fn checked(cmd: &mut Command) -> Result<()> {
+    let status = cmd
+        .status()
+        .with_context(|| format!("starting {:?}", cmd.get_program()))?;
+    ensure!(
+        status.success(),
+        "{:?} returned {status}",
+        cmd.get_program()
+    );
+    Ok(())
+}
+
+fn seed(dir: &Path) -> Result<()> {
+    fs::create_dir(dir.join("seed"))?;
+    for name in ["client", "host"] {
+        checked(
+            Command::new("ssh-keygen")
+                .current_dir(dir)
+                .args(["-q", "-t", "ed25519", "-C", "ortam", "-N", "", "-f", name]),
+        )?;
+    }
+    let read = |name: &str| fs::read_to_string(dir.join(name));
+    let client = read("client.pub")?;
+    let host = read("host.pub")?;
+    fs::write(dir.join("known"), format!("ortam {host}"))?;
+    fs::write(
+        dir.join("seed/meta-data"),
+        format!(
+            "instance-id: {}\nlocal-hostname: ortam\n",
+            client.split_whitespace().nth(1).unwrap()
+        ),
+    )?;
+    fs::write(
+        dir.join("seed/user-data"),
+        format!(
+            "#cloud-config
+ssh_keys:
+  ed25519_private: |
+    {}
+  ed25519_public: {}
+write_files:
+  - path: /etc/ssh/sshd_config.d/00-ortam.conf
+    content: AuthorizedKeysFile /run/ortam.pub
+  - path: /run/ortam.pub
+    content: {}
+runcmd:
+  - systemctl reload-or-restart ssh
+  - touch /run/ortam-ready
+",
+            read("host")?.trim().replace('\n', "\n    "),
+            host.trim(),
+            client.trim()
+        ),
+    )?;
+    #[cfg(target_os = "macos")]
+    checked(
+        Command::new("hdiutil")
+            .current_dir(dir)
+            .args([
+                "makehybrid",
+                "-o",
+                "seed.iso",
+                "-iso",
+                "-joliet",
+                "-default-volume-name",
+                "cidata",
+                "seed",
+            ])
+            .stdout(Stdio::null()),
+    )?;
+    #[cfg(target_os = "linux")]
+    checked(Command::new("genisoimage").current_dir(dir).args([
+        "-quiet", "-o", "seed.iso", "-V", "cidata", "-J", "-r", "seed",
+    ]))?;
+    Ok(())
+}
+
+struct Vm(Child);
+impl Drop for Vm {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn run(dir: &Path, args: &[String]) -> Result<ExitCode> {
+    let port = TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port()
+        .to_string();
+    let mut qemu = Command::new(format!("qemu-system-{}", env::consts::ARCH));
+    #[cfg(target_os = "macos")]
+    qemu.args(["-accel", "hvf"]);
+    #[cfg(target_os = "linux")]
+    qemu.args(["-accel", "kvm"]);
+    #[cfg(target_arch = "aarch64")]
+    qemu.args(["-machine", "virt", "-bios", "edk2-aarch64-code.fd"]);
+    let mut vm = Vm(qemu
+        .current_dir(dir)
+        .args([
+            "-cpu",
+            "host",
+            "-m",
+            "1024",
+            "-smp",
+            "2",
+            "-display",
+            "none",
+            "-no-reboot",
+            "-serial",
+            "file:boot.log",
+            "-drive",
+            "file=disk,format=qcow2,if=virtio",
+            "-drive",
+            "file=seed.iso,format=raw,if=virtio,readonly=on",
+            "-nic",
+            &format!("user,model=virtio-net-pci,restrict=on,hostfwd=tcp:127.0.0.1:{port}-:22"),
+        ])
+        .stdin(Stdio::null())
+        .spawn()?);
+    let ssh = || {
+        let mut c = Command::new("ssh");
+        c.current_dir(dir).args([
+            "-F",
+            "/dev/null",
+            "-oBatchMode=yes",
+            "-oIdentitiesOnly=yes",
+            "-oIdentityAgent=none",
+            "-oConnectTimeout=2",
+            "-oHostKeyAlias=ortam",
+            "-oStrictHostKeyChecking=yes",
+            "-oUserKnownHostsFile=known",
+            "-i",
+            "client",
+            "-p",
+            &port,
+            "debian@127.0.0.1",
+        ]);
+        c
+    };
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        ensure!(vm.0.try_wait()?.is_none(), "VM exited before login");
+        if ssh()
+            .arg("test -e /run/ortam-ready")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .status()?
+            .success()
+        {
+            break;
+        }
+        if Instant::now() > deadline {
+            bail!("guest login timed out")
+        }
+        sleep(Duration::from_millis(300));
+    }
+    eprintln!("Ready");
+    let mut cmd = ssh();
+    if !args.is_empty() {
+        cmd.arg(
+            args.iter()
+                .map(|s| format!("'{}'", s.replace('\'', "'\"'\"'")))
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+    } else {
+        ensure!(
+            std::io::stdin().is_terminal(),
+            "supply -- COMMAND or use an interactive terminal"
+        );
+    }
+    let code = cmd.status()?.code().context("interrupted")?;
+    ensure!(code != 255, "SSH failed or command exited 255");
+    checked(
+        ssh()
+            .arg("sudo -n systemd-run --quiet --on-active=1s --timer-property=AccuracySec=100ms systemctl poweroff")
+            .stdin(Stdio::null()),
+    )?;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Some(status) = vm.0.try_wait()? {
+            ensure!(status.success(), "VM failed");
+            return Ok(ExitCode::from(code as u8));
+        }
+        ensure!(Instant::now() < deadline, "shutdown timed out");
+        sleep(Duration::from_millis(100));
+    }
+}
+
+fn main() -> Result<ExitCode> {
+    let argv: Vec<_> = env::args().skip(1).collect();
+    let usage = "usage: ortam BASE NEW [-- COMMAND ...]";
+    let [base, new, args @ ..] = argv.as_slice() else {
+        bail!(usage)
+    };
+    let args = match args {
+        [] => args,
+        [sep, _, ..] if sep == "--" => &args[1..],
+        _ => bail!(usage),
+    };
+    let base = fs::canonicalize(base)?;
+    let new = Path::new(new);
+    ensure!(!new.try_exists()?, "output exists");
+    let parent = new
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let tmp = tempfile::Builder::new()
+        .prefix(".ortam-")
+        .tempdir_in(parent)?;
+    let dir = tmp.path();
+    seed(dir)?;
+    checked(
+        Command::new("qemu-img")
+            .current_dir(dir)
+            .args(["create", "-q", "-f", "qcow2", "-F", "qcow2", "-b"])
+            .arg(base)
+            .arg("disk"),
+    )?;
+    eprintln!("Booting");
+    let result = run(dir, args).and_then(|code| {
+        let disk = dir.join("disk");
+        fs::set_permissions(&disk, fs::Permissions::from_mode(0o400))?;
+        fs::File::open(&disk)?.sync_all()?;
+        fs::hard_link(disk, new)?;
+        fs::File::open(parent)?.sync_all()?;
+        Ok(code)
+    });
+    match result {
+        Ok(code) => {
+            eprintln!("Saved {}", new.display());
+            Ok(code)
+        }
+        Err(e) => Err(e.context(format!(
+            "unpublished VM retained in {}",
+            tmp.keep().display()
+        ))),
+    }
+}

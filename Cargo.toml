@@ -1,0 +1,8 @@
+[package]
+name = "ortam"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+tempfile = "3"

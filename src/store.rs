@@ -325,6 +325,7 @@ impl S3 {
         #[serde(rename_all = "PascalCase")]
         struct Page {
             is_truncated: bool,
+            encoding_type: Option<String>,
             next_continuation_token: Option<String>,
             #[serde(default)]
             contents: Vec<Item>,
@@ -346,9 +347,16 @@ impl S3 {
         loop {
             let page: Page = quick_xml::de::from_reader(self.request(&query, None)?.as_slice())?;
             for item in page.contents {
-                if let Some(name) = item.key.strip_prefix(&prefix) {
-                    keys.push(name.to_owned());
-                }
+                let key = match page.encoding_type.as_deref() {
+                    None => item.key,
+                    Some("url") => String::from_utf8(enc.url_decode(&item.key))?,
+                    Some(other) => anyhow::bail!("unsupported S3 key encoding {other}"),
+                };
+                keys.push(
+                    key.strip_prefix(&prefix)
+                        .context("unexpected S3 prefix")?
+                        .to_owned(),
+                );
             }
             if first || !page.is_truncated {
                 return Ok(keys);
@@ -423,6 +431,11 @@ mod tests {
                 ("PUT", 503, ""),
                 ("PUT", 412, ""),
                 ("GET", 200, "data"),
+                (
+                    "GET",
+                    200,
+                    "<ListBucketResult><EncodingType>url</EncodingType><IsTruncated>false</IsTruncated><Contents><Key>trial%2Fenv-job%2F00</Key></Contents></ListBucketResult>",
+                ),
             ] {
                 let (mut socket, _) = listener.accept()?;
                 let mut reader = std::io::BufReader::new(&socket);
@@ -459,6 +472,7 @@ mod tests {
         assert!(s3.request("claims/a", Some(b"data")).is_err());
         assert_eq!(s3.list("env-job", true)?, ["01"]);
         s3.request("env-job/00", Some(b"data"))?;
+        assert_eq!(s3.list("env-job", true)?, ["00"]);
         server.join().unwrap()
     }
 }

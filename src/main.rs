@@ -140,15 +140,25 @@ fn ssh(dir: &Path, port: &str) -> Command {
     c
 }
 fn ready(dir: &Path, port: &str, reset_clock: bool) -> Result<bool> {
-    let started = Instant::now();
-    let mut command = String::from("test -e /run/ortam-ready");
-    if reset_clock {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
-        command.push_str(&format!(
-            " && sudo -n date -u -s @{} >/dev/null",
-            now.as_secs_f64()
-        ));
+    if !reset_clock {
+        return probe_login(dir, port, "test -e /run/ortam-ready");
     }
+    if !probe_login(
+        dir,
+        port,
+        "test -e /run/ortam-ready && sudo -n date -u >/dev/null",
+    )? {
+        return Ok(false);
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+    probe_login(
+        dir,
+        port,
+        &format!("sudo -n date -u -s @{} >/dev/null", now.as_secs_f64()),
+    )
+}
+fn probe_login(dir: &Path, port: &str, command: &str) -> Result<bool> {
+    let started = Instant::now();
     let mut probe = ssh(dir, port)
         .arg(command)
         .stdin(Stdio::null())
@@ -156,9 +166,7 @@ fn ready(dir: &Path, port: &str, reset_clock: bool) -> Result<bool> {
         .spawn()?;
     loop {
         if let Some(status) = probe.try_wait()? {
-            return Ok(
-                status.success() && (!reset_clock || started.elapsed() < Duration::from_secs(1))
-            );
+            return Ok(status.success());
         }
         if started.elapsed() >= Duration::from_secs(10) {
             let _ = probe.kill();

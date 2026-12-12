@@ -20,7 +20,7 @@ ortam run --env NAME [--from SAVE] -- COMMAND ...
 ortam up NAME [--ephemeral] [--from SAVE] [--memory MiB] [--cpus N] [--internet] [--boot DIR | --resumable]
 ortam template NAME | fork NAME CHILD [CHILD ...] (put --ephemeral or --from-template before CHILD)
 ortam suspend NAME SAVE [--portable] | resume NAME SAVE
-ortam exec NAME -- COMMAND ... | ssh NAME | ps
+ortam exec NAME -- COMMAND ... | ssh NAME [-- COMMAND ...] | ps
 ortam save NAME SAVE | stop NAME [SAVE]
 ortam --host HOST COMMAND ... | --pool HOST,HOST COMMAND ...";
 

@@ -402,8 +402,10 @@ impl Disk {
         operation: impl FnOnce(&File, &mut State) -> Result<()>,
     ) -> Result<()> {
         self.check()?;
-        let low = offset as usize / BLOCK;
-        let high = (offset as usize + len).div_ceil(BLOCK);
+        let start = offset as usize;
+        let end = start + len;
+        let low = start / BLOCK;
+        let high = if len == 0 { low } else { end.div_ceil(BLOCK) };
         for i in low..high {
             self.work
                 .load(i)
@@ -413,6 +415,16 @@ impl Disk {
         let mut state = self.state.lock().unwrap();
         if !state.ready {
             state.hot.extend(low..high);
+        }
+        if write {
+            for i in low..high {
+                if let Some(source) = state.inherited.remove(&i)
+                    && (start > i * BLOCK || end < (i + 1) * BLOCK)
+                {
+                    copy_block(&source, &self.work.file, i, &mut Vec::new())
+                        .inspect_err(|error| self.fault(error))?;
+                }
+            }
         }
         operation(&self.work.file, &mut state).inspect_err(|error| self.fault(error))?;
         if write {
@@ -444,16 +456,7 @@ impl Device for Disk {
         })
     }
     fn write(&mut self, offset: u64, buf: &[u8]) -> Result<()> {
-        self.transfer(offset, buf.len(), true, |f, state| {
-            let start = offset as usize;
-            let end = start + buf.len();
-            for i in start / BLOCK..end.div_ceil(BLOCK) {
-                if let Some(source) = state.inherited.remove(&i)
-                    && (start > i * BLOCK || end < (i + 1) * BLOCK)
-                {
-                    copy_block(&source, f, i, &mut Vec::new())?;
-                }
-            }
+        self.transfer(offset, buf.len(), true, |f, _| {
             Ok(f.write_all_at(buf, offset)?)
         })
     }
@@ -637,11 +640,24 @@ mod tests {
         child.read(at, &mut data)?;
         assert_eq!(&data, b"abcd");
         assert_eq!(child.work.file.metadata()?.blocks(), 0);
+        child.write(512, &[])?;
+        assert_eq!(child.work.file.metadata()?.blocks(), 0);
+        child.write(at, b"z")?;
+        child.read(at, &mut data)?;
+        assert_eq!(&data, b"zbcd");
+        child.capture(root)?;
+        let mut mixed = fork()?;
+        mixed.read(at, &mut data)?;
+        assert_eq!(&data, b"zbcd");
+        fs::remove_file(root.join("overlay"))?;
+        child.write(at, b"a")?;
         child.write(at + 1, b"XY")?;
         child.read(at, &mut data)?;
         assert_eq!(&data, b"aXYd");
         other.capture(root)?;
         other.save("still-shared", root)?;
+        other.write(512, &[])?;
+        assert_eq!(other.save("unchanged", root)?, 0);
         other.read(at, &mut data)?;
         assert_eq!(&data, b"abcd");
         let mut nested = fork()?;

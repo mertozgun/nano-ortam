@@ -238,6 +238,7 @@ impl Disk {
         const PREFETCH_LIMIT: usize = (384 << 20) / BLOCK;
         let mut hot = m.hot.clone();
         if cfg!(target_os = "linux")
+            && !resuming
             && work.backend.cache.is_none()
             && hot.is_empty()
             && m.blocks.iter().flatten().count() <= PREFETCH_LIMIT
@@ -246,7 +247,7 @@ impl Disk {
         }
         let mut state = State::default();
         if resuming {
-            state.hot.extend(m.hot.iter().copied());
+            state.hot.extend(hot);
             state.ready = true;
         } else if !hot.is_empty() {
             let warm = work.clone();
@@ -469,6 +470,35 @@ mod tests {
                 "invalid overlay"
             );
         }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn first_ram_prefetch_counts_populated_blocks_and_respects_history() -> Result<()> {
+        let (dir, backend, _) = fixture()?;
+        let ram = backend.for_memory();
+        let file = tempfile::tempfile_in(dir.path())?;
+        file.set_len(BLOCK as u64)?;
+        file.write_all_at(b"page", 0)?;
+        let page = ram.image(&file)?;
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build()?;
+        let loaded = |count, hot| -> Result<Vec<usize>> {
+            let mut image = page.clone();
+            image.blocks = vec![page.blocks[0].clone(); count];
+            image.blocks.insert(0, None);
+            image.hot = hot;
+            pool.install(|| {
+                let disk = Disk::mapped(ram.clone(), image, dir.path(), false)?;
+                while rayon::yield_now() == Some(rayon::Yield::Executed) {}
+                Ok((0..=count)
+                    .filter(|&i| *disk.work.loaded[i].lock().unwrap())
+                    .collect())
+            })
+        };
+        assert_eq!(loaded(192, vec![])?, (1..=192).collect::<Vec<_>>());
+        assert!(loaded(193, vec![])?.is_empty());
+        assert_eq!(loaded(2, vec![2])?, [2]);
         Ok(())
     }
 

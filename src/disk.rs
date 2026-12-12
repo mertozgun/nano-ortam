@@ -241,6 +241,25 @@ impl Head {
         self.revision -= 1;
         Ok(())
     }
+    pub fn checkpoint(
+        &mut self,
+        disk: &Disk,
+        dir: &Path,
+    ) -> Result<(usize, String, Option<anyhow::Error>)> {
+        let mut target = self.next()?;
+        let mut conflict = None;
+        let count = disk.update(dir, |backend, next| {
+            if let Err(e) = self.publish(backend, next) {
+                target = format!("recovery-{}", id());
+                backend
+                    .publish(&target, next)
+                    .with_context(|| format!("commit failed ({e:#}) and recovery save failed"))?;
+                conflict = Some(e);
+            }
+            Ok(())
+        })?;
+        Ok((count, target, conflict))
+    }
     pub fn advance(&mut self, disk: &Disk) -> Result<()> {
         self.publish(&disk.work.backend, &disk.saved.lock().unwrap())
     }
@@ -576,6 +595,34 @@ mod tests {
         backend.import("base", &file)?;
         let disk = Disk::open(backend.clone(), "base", root, false)?;
         Ok((dir, backend, disk))
+    }
+
+    #[test]
+    fn conflicting_checkpoint_preserves_both_disks() -> Result<()> {
+        let (dir, backend, mut disk) = fixture()?;
+        let root = dir.path();
+        let mut winner = Head::read(&backend.store, "vm")?;
+        let mut stale = Head::read(&backend.store, "vm")?;
+        disk.write(0, b"winner")?;
+        let (_, key, error) = winner.checkpoint(&disk, root)?;
+        assert!(error.is_none());
+        assert_eq!(winner.current().as_deref(), Some(key.as_str()));
+        assert_eq!(backend.store.list_saves()?, ["base"]);
+        disk.write(0, b"second")?;
+        let (_, recovery, error) = stale.checkpoint(&disk, root)?;
+        assert!(error.is_some());
+        assert!(recovery.starts_with("recovery-"));
+        assert_eq!(
+            Head::read(&backend.store, "vm")?.current(),
+            Some(key.clone())
+        );
+        for (name, expected) in [(&key, b"winner"), (&recovery, b"second")] {
+            let mut reader = Disk::open(backend.clone(), name, root, false)?;
+            let mut data = [0; 6];
+            reader.read(0, &mut data)?;
+            assert_eq!(&data, expected);
+        }
+        Ok(())
     }
 
     #[test]

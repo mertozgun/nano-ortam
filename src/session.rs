@@ -12,7 +12,6 @@ use std::{
         process::CommandExt,
     },
     path::PathBuf,
-    time::{SystemTime, UNIX_EPOCH},
 };
 pub const HELP: &str = "ortam up NAME [--from SAVE] [--memory MiB] [--cpus N] [--internet]
 ortam exec NAME -- COMMAND ... | ssh NAME [-- COMMAND ...] | ps
@@ -30,7 +29,6 @@ pub struct Live {
     pub cpus: u32,
     pub port: String,
     pub dir: PathBuf,
-    pub last: String,
     pub state: String,
     pub ephemeral: bool,
 }
@@ -80,17 +78,6 @@ fn current(home: &Path, name: &str) -> Result<Live> {
     Ok(serde_json::from_slice(
         &fs::read(home.join(format!("{name}.live"))).context("runner is starting")?,
     )?)
-}
-fn auto(name: &str) -> String {
-    format!(
-        "{}-{}-{}",
-        &name[..name.len().min(90)],
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs(),
-        &disk::id()[..12]
-    )
 }
 fn start(home: &Path, name: &str, args: &[String]) -> Result<()> {
     valid(name)?;
@@ -428,7 +415,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
     let tmp = workspace(home)?;
     let dir = tmp.path();
     live.dir = dir.into();
-    live.last = base.into();
+    let mut checkpoint = base.to_owned();
     let record = |live: &Live| -> Result<()> {
         let mut temp = tempfile::NamedTempFile::new_in(home)?;
         serde_json::to_writer(temp.as_file_mut(), live)?;
@@ -526,10 +513,10 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         });
         if let Err(e) = healthy {
             let _ = fs::remove_file(registry);
-            if live.last.contains('/') {
+            if checkpoint.contains('/') {
                 bail!("session failed: {e:#}. Unsaved changes were lost")
             }
-            bail!("session failed: {e:#}. Restart from {}", live.last)
+            bail!("session failed: {e:#}. Restart from {}", checkpoint)
         }
         if exited && live.ephemeral && !shutdown_requested {
             fs::remove_file(&registry)?;
@@ -600,7 +587,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         {
             (
                 (if stopped { "stop" } else { "save" }).to_owned(),
-                auto(name),
+                name.to_owned(),
             )
         } else {
             sleep(Duration::from_millis(25));
@@ -608,11 +595,13 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         };
         let suspend = action == "suspend" || action == "portable";
         let mut prepared = None;
-        let stop = action == "stop" || suspend;
+        let automatic = client.is_none() || action == "commit";
+        let stop = action == "stop" || action == "commit" || suspend;
+        let mut conflict = None;
         let mut freezing = false;
         let mut result = (|| -> Result<usize> {
             disk.check()?;
-            if client.is_some() && stop {
+            if !automatic && stop {
                 backend.store.available(&save)?;
             }
             if action == "fork" {
@@ -623,7 +612,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                 let path = home.join(format!(".fork-{save}"));
                 fs::write(
                     path.join("config"),
-                    serde_json::to_vec(&(live.memory, live.cpus, &live.last))?,
+                    serde_json::to_vec(&(live.memory, live.cpus, &checkpoint))?,
                 )?;
                 fs::write(path.join("disk"), disk.fingerprint()?)?;
                 freezing = true;
@@ -667,7 +656,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                         serde_json::to_vec(&(live.memory, live.cpus, internet))?,
                     )?;
                     let n = disk.save(&save, home)?;
-                    live.last = save.clone();
+                    checkpoint = save.clone();
                     fs::write(dir.join("disk"), disk.fingerprint()?)?;
                     for file in portable::FILES
                         .into_iter()
@@ -698,6 +687,13 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                 ensure!(!stopped, "use stop to retry checkpoint");
                 checked(ssh(dir, &live.port).arg("sync").stdin(Stdio::null()))?;
             }
+            if automatic {
+                let h = head.as_mut().context("missing computer")?;
+                let (count, target, failed) = h.checkpoint(&disk, home)?;
+                checkpoint = target;
+                conflict = failed;
+                return Ok(count);
+            }
             let count = disk.save(&save, home).with_context(|| {
                 if stopped {
                     format!("guest stopped, retry with ortam stop {name} NEW_NAME")
@@ -705,10 +701,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                     "checkpoint failed".to_owned()
                 }
             })?;
-            live.last = save.clone();
-            if !stop {
-                record(&live)?;
-            }
+            checkpoint = save.clone();
             Ok(count)
         })();
         if freezing
@@ -732,11 +725,17 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                 Ok(()) => format!("Suspended {save} ({n} changed blocks)"),
                 Err(e) => format!("Error: suspended but local durability unconfirmed: {e}"),
             },
+            Ok(_) if conflict.is_some() => format!(
+                "Error: saved as {}, latest revision of {name} unconfirmed: {:#}",
+                checkpoint,
+                conflict.unwrap()
+            ),
             Ok(n) => format!("Saved {save} ({n} changed blocks)"),
             Err(e) => format!("Error: {e:#}"),
         };
         let reply = |mut response: String, release: Option<fs::File>| {
             if publish
+                && !automatic
                 && let Some(h) = &mut head
                 && let Err(e) = h.advance(&disk)
             {
@@ -869,7 +868,10 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
             let save = match opts {
                 [s, _] if portable && !s.starts_with("--") => s.clone(),
                 [s] if !s.starts_with("--") => s.clone(),
-                [] if cmd == "stop" => auto(name),
+                [] if cmd == "stop" => {
+                    request(&vm, "commit", name, "Saved ")?;
+                    return Ok(ExitCode::SUCCESS);
+                }
                 _ => bail!("{HELP}"),
             };
             valid(&save)?;

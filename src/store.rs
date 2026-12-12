@@ -151,10 +151,10 @@ impl Store {
                 fs::File::open(dir)?.sync_all()?;
             }
             Backend::Remote(s3) => {
-                if let Err(e) = s3.request(key, Some(&wire)) {
-                    if !reusable || !self.get(key).is_ok_and(|stored| stored == bytes) {
-                        return Err(e);
-                    }
+                if let Err(e) = s3.request(key, Some(&wire))
+                    && (!reusable || !self.get(key).is_ok_and(|stored| stored == bytes))
+                {
+                    return Err(e);
                 }
             }
         }

@@ -34,10 +34,11 @@ job=$!
 wait "$job"
 test "$(cat "$d/live")" = changed
 for i in $(seq 1 30); do
-  if "$bin" saves | grep -E '^dev-[0-9]+-[0-9a-f]+$'; then break; fi
+  if [ -d "$ORTAM_STORE/env-dev" ] && [ -n "$(ls "$ORTAM_STORE/env-dev")" ]; then break; fi
   test "$i" -lt 30
   sleep 1
 done
+test "$("$bin" saves)" = base
 "$bin" save dev point
 "$bin" saves | grep -Fx point
 if "$bin" save dev point; then exit 1; fi

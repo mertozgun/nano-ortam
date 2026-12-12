@@ -3,6 +3,7 @@ use crate::{
     disk::{self, Backend, Disk},
     store::Store,
 };
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use serde::{Deserialize, Serialize};
 use std::{
     io::{BufRead, BufReader, Read},
@@ -547,6 +548,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                 Err(e) => {
                     if e.kind() != std::io::ErrorKind::WouldBlock {
                         let _ = writeln!(std::io::stderr(), "control: {e}");
+                        sleep(Duration::from_millis(25));
                     }
                     None
                 }
@@ -590,7 +592,16 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                 name.to_owned(),
             )
         } else {
-            sleep(Duration::from_millis(25));
+            let mut control = [PollFd::new(&listener, PollFlags::IN)];
+            let timeout = Timespec {
+                tv_sec: 0,
+                tv_nsec: 250_000_000,
+            };
+            if let Err(e) = poll(&mut control, Some(&timeout))
+                && e != rustix::io::Errno::INTR
+            {
+                sleep(Duration::from_millis(25));
+            }
             continue;
         };
         let suspend = action == "suspend" || action == "portable";

@@ -566,6 +566,43 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_imports_and_rejected_saves_share_verified_blocks() -> Result<()> {
+        let (dir, backend, mut disk) = fixture()?;
+        let root = dir.path();
+        let count = || fs::read_dir(root.join("blocks")).unwrap().count();
+        let file = tempfile::tempfile_in(root)?;
+        file.set_len((BLOCK * 2) as u64)?;
+        for offset in [0, BLOCK as u64] {
+            file.write_all_at(b"changed", offset)?;
+        }
+        let (a, b) = rayon::join(|| backend.import("a", &file), || backend.import("b", &file));
+        a?;
+        b?;
+        assert_eq!(count(), 2);
+        disk.write(0, b"edited")?;
+        assert!(disk.save("base", root).is_err());
+        assert_eq!(count(), 3);
+        disk.save("retry", root)?;
+        assert_eq!(count(), 3);
+        for (name, expected) in [
+            ("a", b"changed".as_slice()),
+            ("b", b"changed"),
+            ("retry", b"edited"),
+        ] {
+            let mut reopened = Disk::open(backend.clone(), name, root, false)?;
+            let mut data = vec![0; expected.len()];
+            reopened.read(0, &mut data)?;
+            assert_eq!(data, expected);
+        }
+        for f in fs::read_dir(root.join("blocks"))? {
+            fs::write(f?.path(), b"broken")?;
+        }
+        assert!(backend.import("broken", &file).is_err());
+        assert!(!root.join("saves/broken").exists());
+        Ok(())
+    }
+
+    #[test]
     fn fork_preserves_zero_overwrites_and_unsaved_blocks() -> Result<()> {
         let (dir, backend, mut parent) = fixture()?;
         let root = dir.path();

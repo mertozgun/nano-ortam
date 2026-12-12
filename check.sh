@@ -40,12 +40,14 @@ test "$(cat work)" = "$1"
 test "$(cat /opt/proof)" = "$1"
 test "$(cat boot)" != "$(cat /proc/sys/kernel/random/boot_id)"
 echo rejected >work
+cat work
 exit "$2"
 GUEST
 }
 for code in 42 255; do
   result=0
-  inspect "$code" || result=$?
+  marker=$(inspect "$code") || result=$?
+  test "$marker" = rejected
   test "$result" = "$code"
 done
 test "$(find "$ORTAM_STORE/env-project" -type f | wc -l)" -eq 1

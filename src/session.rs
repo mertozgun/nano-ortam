@@ -409,14 +409,14 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             _ => bail!("unknown option {opt}"),
         }
     }
-    let mut head = (!live.ephemeral)
-        .then(|| disk::Head::read(&backend.store, name))
-        .transpose()?;
+    let head = disk::Head::read(&backend.store, name)?;
     let resuming = matches!(source, Some(Restore::Local(..) | Restore::Shared(_)));
-    let origin = match &head {
-        Some(head) if !resuming => head.base(base)?,
-        _ => base.context("missing snapshot disk")?.to_owned(),
+    let origin = if resuming {
+        base.context("missing snapshot disk")?.to_owned()
+    } else {
+        head.base(base)?
     };
+    let mut head = (!live.ephemeral).then_some(head);
     let base = origin.as_str();
     ensure!(
         (512..=65536).contains(&live.memory) && (1..=64).contains(&live.cpus),

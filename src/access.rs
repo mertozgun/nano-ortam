@@ -18,6 +18,10 @@ if test -f "$1" && ! test -L "$1"; then chmod --reference="$1" "$tmp"; fi
 mv -fT -- "$tmp" "$1"
 "#;
 
+fn relay(reader: &mut dyn io::Read, writer: &mut dyn io::Write) {
+    let _ = io::copy(reader, writer);
+}
+
 pub fn client(args: &[String]) -> Result<()> {
     match args {
         [cmd, name, path] if cmd == "read" || cmd == "write" => {
@@ -77,8 +81,8 @@ pub fn client(args: &[String]) -> Result<()> {
                     let mut output = child.stdout.take().unwrap();
                     std::thread::scope(|s| {
                         let mut reader = &socket;
-                        s.spawn(move || io::copy(&mut reader, &mut input));
-                        let _ = io::copy(&mut output, &mut &socket);
+                        s.spawn(move || relay(&mut reader, &mut input));
+                        relay(&mut output, &mut &socket);
                         let _ = socket.shutdown(Shutdown::Both);
                     });
                     let _ = child.wait();

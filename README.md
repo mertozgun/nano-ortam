@@ -109,14 +109,14 @@ sh desktop.sh setup install
 ortam stop setup desktop
 ortam up work --from desktop
 sh desktop.sh work start
-sh desktop.sh work watch   # open the printed URL in a browser
-sh desktop.sh work control # in another terminal
+sh desktop.sh work watch
+sh desktop.sh work control
 sh desktop.sh work screen > before.png
 sh desktop.sh work type -- 'echo hello' > typed.png
 sh desktop.sh work key Return > after.png
 ```
 
-The optional desktop shares tmux session `main` with `ortam terminal work`. The agent can use xdotool actions and PNG screenshots on display `:99`. Browser viewers connect to the same display. Close the tab to leave. Run `ortam exec work -- sudo systemctl stop desktop` to end the display and invalidate both passwords.
+Run watch and control in separate terminals. Open each printed link in a browser. The optional desktop shares tmux session `main` with `ortam terminal work`. The agent can use xdotool actions and PNG screenshots on display `:99`. Browser viewers connect to the same display. Close the tab to leave. Run `ortam exec work -- sudo systemctl stop desktop` to end the display and invalidate both passwords.
 
 Keep the links private. Each contains a VNC password in the URL fragment. Watch blocks remote input at the display server. Control gives shell access and allows concurrent input. Agree on who types before taking over. The application owns that handoff. Browser history, the guest and anyone with CLI access must be trusted. Fork and suspend copy credentials in memory. These links are for one trusted group, unsuitable for tenant authorization.
 
@@ -132,7 +132,7 @@ export AWS_REGION=nbg1
 
 Import on one runner. Configure one trusted controller with verified SSH aliases, `ORTAM_POOL=a,b` and a private persistent absolute `ORTAM_HOME`. Initialize once with `mkdir -m 700 -p "$ORTAM_HOME" "$ORTAM_HOME/owners"`. Back up that directory. Configure noninteractive SSH environments. Leave pool and controller variables unset on runners. Set `ORTAM_CONTROLLER=controller` on clients.
 
-The controller samples runner allocations for new names. Live computers stay assigned across stops. Forks follow their parent. Jobs can run anywhere. Use one controller and avoid direct starts on managed runners. A failed start can reserve a name.
+The controller samples runner allocations for new names. Live computers stay assigned across stops. Forks follow their parent. Jobs can run anywhere. Use one controller and avoid direct starts on managed runners. A failed start can reserve a name. Each preview connection uses one SSH channel per hop. If concurrent browsers exceed the session limit on a shared SSH connection, use the OpenSSH default of separate connections for that alias.
 
 **Failover is manual.** Fence the old runner by shutting it down and preventing restart. Repoint its SSH alias to a verified replacement and use `up dev`. If controller state is lost, halt starts and reconcile ownership before resuming. An incomplete `ps` cannot prove a machine stopped.
 

@@ -137,9 +137,7 @@ fn serve_disk(dir: &Path, disk: &Disk) -> Result<std::thread::JoinHandle<Result<
 }
 fn guest_command(dir: &Path, port: &str, args: &[String], tty: bool) -> Command {
     let mut c = guest_ssh(dir, port, if tty { &["-t"] } else { &["-T"] });
-    if !args.is_empty() {
-        c.arg(fleet::shell_words(args));
-    }
+    c.arg(fleet::shell_words(args));
     c
 }
 enum Run<'a> {
@@ -880,12 +878,13 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
                 }
                 ("terminal", []) => {
                     ensure!(tty, "terminal needs a TTY");
-                    guest_command(
-                        &vm.dir,
-                        &vm.port,
-                        &["sh","-c","if command -v tmux >/dev/null; then exec tmux new-session -A -s main; fi; echo 'Temporary shell. Install tmux to reconnect.' >&2; exec bash -l"].map(String::from),
-                        true,
-                    )
+                    let mut shell = guest_ssh(&vm.dir, &vm.port, &["-t"]);
+                    shell.arg(
+                        "if command -v tmux >/dev/null; then exec tmux new-session -A -s main; fi
+echo 'Temporary shell. Install tmux to reconnect.' >&2
+exec bash -l",
+                    );
+                    shell
                 }
                 ("terminal" | "exec", [sep, _, ..]) if sep == "--" => {
                     guest_command(&vm.dir, &vm.port, &opts[1..], tty)

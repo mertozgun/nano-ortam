@@ -399,7 +399,7 @@ impl Disk {
         offset: u64,
         len: usize,
         write: bool,
-        operation: impl FnOnce(&File, &mut State) -> Result<()>,
+        operation: impl FnOnce(&File, &State) -> Result<()>,
     ) -> Result<()> {
         self.check()?;
         let start = offset as usize;
@@ -426,7 +426,7 @@ impl Disk {
                 }
             }
         }
-        operation(&self.work.file, &mut state).inspect_err(|error| self.fault(error))?;
+        operation(&self.work.file, &state).inspect_err(|error| self.fault(error))?;
         if write {
             state.dirty.extend(low..high);
         }

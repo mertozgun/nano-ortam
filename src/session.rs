@@ -147,8 +147,8 @@ fn serve_disk(dir: &Path, disk: &Disk) -> Result<std::thread::JoinHandle<Result<
         nbd::serve(socket, device.size(), device)
     }))
 }
-fn guest_command(dir: &Path, port: &str, args: &[String]) -> Command {
-    let mut c = ssh(dir, port);
+fn guest_command(dir: &Path, port: &str, args: &[String], tty: bool) -> Command {
+    let mut c = guest_ssh(dir, port, tty);
     if !args.is_empty() {
         c.arg(fleet::shell_words(args));
     }
@@ -187,7 +187,7 @@ fn run_once(source: Run<'_>, boot: Option<&Path>, args: &[String]) -> Result<Exi
     let mut vm = launch(dir, &mut live, false, true, boot, None)?;
     disk.check()?;
     disk.ready();
-    let mut child = ChildGuard(guest_command(dir, &live.port, args).spawn()?);
+    let mut child = ChildGuard(guest_command(dir, &live.port, args, false).spawn()?);
     loop {
         disk.check()?;
         if let Some(status) = child.0.try_wait()? {
@@ -452,16 +452,14 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         "live sessions require long-lived S3 credentials"
     );
     let mut disk = Disk::open(backend.clone(), base, home, source.is_some())?;
+    let mut notice = "";
     if let Some(key) = latest.as_deref()
         && base != key
         && (matches!(source, Some(Restore::Branch(_)))
             || disk::hash(&backend.store.get(key)?) != disk.fingerprint()?)
     {
         head = None;
-        writeln!(
-            std::io::stderr(),
-            "Detached from {name}, use a new name to branch"
-        )?;
+        notice = " (detached, saves will not advance this environment)";
     }
     let ram = backend.for_memory();
     let (memory, snapshot) = match source {
@@ -492,7 +490,13 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         String::new()
     };
     let mut vm = launch(dir, &mut live, internet, true, boot, snapshot).with_context(|| {
-        format!("starting guest from {base}, use up --from {base} for disk recovery")
+        if base.contains('/') {
+            format!("starting {name} from its latest disk")
+        } else {
+            format!(
+                "starting guest from {base}, use ortam up {name} --from {base} for disk recovery"
+            )
+        }
     })?;
 
     disk.check()?;
@@ -509,7 +513,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
     };
     let _ = writeln!(
         std::io::stdout(),
-        "{status} {name} in {:.2}s, {} compressed block bytes fetched{}",
+        "{status} {name} in {:.2}s, {} compressed block bytes fetched{}{notice}",
         started.elapsed().as_secs_f64(),
         backend.bytes(),
         if memory.is_some() {
@@ -545,6 +549,9 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         });
         if let Err(e) = healthy {
             let _ = fs::remove_file(registry);
+            if live.last.contains('/') {
+                bail!("session failed: {e:#}. Restart with ortam up {name}")
+            }
             bail!("session failed: {e:#}. Restart from {}", live.last)
         }
         if exited && live.ephemeral && !shutdown_requested {
@@ -755,6 +762,9 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                 response =
                     format!("Error: {response}. Latest revision of {name} unconfirmed: {e:#}");
             }
+            if publish {
+                response.push_str(notice);
+            }
             drop(release);
             let _ = writeln!(std::io::stderr(), "{response}");
             if let Some(mut s) = client {
@@ -874,7 +884,13 @@ pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {
                 [sep, _, ..] if sep == "--" => &opts[1..],
                 _ => bail!("{HELP}"),
             };
-            let status = guest_command(&vm.dir, &vm.port, args).status()?;
+            let status = guest_command(
+                &vm.dir,
+                &vm.port,
+                args,
+                cmd == "ssh" && std::io::stdin().is_terminal(),
+            )
+            .status()?;
             return Ok(Some(ExitCode::from(status.code().unwrap_or(255) as u8)));
         }
         [cmd, name, opts @ ..] if cmd == "save" || cmd == "stop" || cmd == "suspend" => {

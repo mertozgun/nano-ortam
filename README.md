@@ -126,7 +126,7 @@ ortam up review --from project
 ortam ps
 ```
 
-The controller samples two runners for a new name and prefers the lower assigned guest RAM. If neither responds, it tries another pair. This measures allocations, not free capacity. Each name stays on its first runner across stops and lost replies. Fork children stay with their parent. A failed operation can reserve names. Existing commands go directly to the recorded owner. Only `ps` lists all runners.
+The controller samples two runners for a new name and prefers the lower assigned guest RAM. If neither responds, it tries another pair. This measures allocations, not free capacity. Live sessions stay pinned to their first runner across stops and lost replies. Isolated jobs choose a runner on each call. Fork children stay with their parent. A failed operation can reserve names. Existing commands go directly to the recorded owner. Only `ps` lists all runners.
 
 Keep one controller directory per fleet. Back up `owners/` and start with empty runner namespaces. Mixing controllers or starting guests directly on a managed runner can create duplicate names. Unset `ORTAM_CONTROLLER` for direct administration. `--host` bypasses placement. `--pool a,b` selects a pool for one command. Use trusted operators with SSH access. This setup provides no tenant isolation.
 
@@ -134,7 +134,7 @@ For faster repeated commands, enable SSH connection reuse on trusted hosts using
 
 ### Recover from runner loss
 
-If SSH drops, the command may still be running. Ortam never retries on another runner. Before replacing a runner, shut down the old machine and prevent it from restarting. Repoint its SSH alias to a verified replacement with the same store and key. Recover with `ortam up dev --from project`. Only completed checkpoints survive. Use `suspend dev lunch --portable` and a compatible replacement for live processes. A local suspend stays on its original server.
+If SSH drops, the command may still be running. Ortam never retries on another runner. Before replacing a runner, shut down the old machine and prevent it from restarting. Repoint its SSH alias to a verified replacement with the same store and key. Recover the latest committed disk with `ortam up dev`. Use `--from project` for a specific checkpoint. Only completed checkpoints survive. Use `suspend dev lunch --portable` and a compatible replacement for live processes. A local suspend stays on its original server.
 
 If the controller fails, stop new starts until you restore its directory and reconcile any missing names. An incomplete `ps` listing cannot prove a guest stopped.
 

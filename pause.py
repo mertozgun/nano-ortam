@@ -33,7 +33,8 @@ if not Path('h/seed.template').exists():
     o('template','seed')
     o('stop','seed')
 for v in ['base','event','event','base']:
-    run('cp','bin-'+v,'ortam')
+    run('cp','bin-'+v,'candidate')
+    os.replace('candidate','ortam')
     tag=v+str(time.time_ns()%1000000)
     names=[tag+str(i) for i in range(8)]
     print('GROUP',tag)

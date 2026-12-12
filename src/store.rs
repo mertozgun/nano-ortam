@@ -249,6 +249,7 @@ impl S3 {
                 }
                 Ok((429 | 500..=599, _)) => true,
                 Ok(_) => false,
+                Err(_) if confirm && put.is_some() => true,
                 Err(e) => e
                     .downcast_ref::<curl::Error>()
                     .is_some_and(|e| matches!(e.code(), 6 | 7 | 18 | 28 | 35 | 52 | 55 | 56 | 92)),
@@ -410,6 +411,7 @@ mod tests {
         };
         let server = std::thread::spawn(move || -> Result<()> {
             let (stalled, _) = listener.accept()?;
+            let mut reuse = None;
             for (method, status, body) in [
                 ("GET", 503, ""),
                 ("GET", 200, "data"),
@@ -436,8 +438,17 @@ mod tests {
                     200,
                     "<ListBucketResult><EncodingType>url</EncodingType><IsTruncated>false</IsTruncated><Contents><Key>trial%2Fenv-job%2F00</Key></Contents></ListBucketResult>",
                 ),
+                ("PUT", 0, ""),
+                ("PUT", 412, ""),
+                ("GET", 200, "data"),
             ] {
-                let (mut socket, _) = listener.accept()?;
+                let mut socket = match reuse.take() {
+                    Some(socket) => socket,
+                    None => listener.accept()?.0,
+                };
+                if socket.peek(&mut [0])? == 0 {
+                    socket = listener.accept()?.0;
+                }
                 let mut reader = std::io::BufReader::new(&socket);
                 let mut headers = String::new();
                 while !headers.ends_with("\r\n\r\n") {
@@ -456,11 +467,19 @@ mod tests {
                     reader.read_exact(&mut data)?;
                     ensure!(&data == b"data");
                 }
+                if status == 0 {
+                    continue;
+                }
+                let persistent = body.contains("<EncodingType>");
+                let connection = if persistent { "keep-alive" } else { "close" };
                 write!(
                     socket,
-                    "HTTP/1.1 {status} test\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    "HTTP/1.1 {status} test\r\nConnection: {connection}\r\nContent-Length: {}\r\n\r\n{body}",
                     body.len()
                 )?;
+                if persistent {
+                    reuse = Some(socket);
+                }
             }
             drop(stalled);
             Ok(())
@@ -473,6 +492,7 @@ mod tests {
         assert_eq!(s3.list("env-job", true)?, ["01"]);
         s3.request("env-job/00", Some(b"data"))?;
         assert_eq!(s3.list("env-job", true)?, ["00"]);
+        s3.request("env-job/next", Some(b"data"))?;
         server.join().unwrap()
     }
 }

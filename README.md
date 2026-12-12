@@ -108,6 +108,27 @@ If SSH drops, the command may still be running. Ortam never retries on another r
 
 If the controller fails, stop new starts until you restore its directory and reconcile any missing names. An incomplete `ps` listing cannot prove a guest stopped.
 
+## Choose what survives a wait
+
+If an agent needs its live process after a wait, use `suspend` and `resume`. Suspension stops the VM and keeps a single-use checkpoint. Background work stops too. For short waits, leave the guest running.
+
+For independent tasks, capture a clean, restricted guest once. Stop the parent and start disposable workers in batches. The template runs no process. All batches share one frozen RAM file.
+
+```sh
+ortam up tools --resumable
+ortam template tools
+ortam stop tools
+ortam fork tools --from-template first
+ortam exec first -- uname -m
+ortam stop first
+ortam fork tools --from-template second
+ortam stop second
+```
+
+A plain stop discards worker changes. To keep the disk, replace `ortam stop first` with `ortam stop first result`. Keep agent inputs and durable progress outside disposable workers. A template does not pause your server bill.
+
+**Use only trusted tasks from one user.** A template replays processes, keys and application state. Capture a quiet guest without secrets or pending side effects. Keep the runner home on private encrypted storage. The local `$ORTAM_HOME/tools.template` directory contains plaintext RAM, disk changes and SSH keys. It survives shutdown and reuse of the name. Creation refuses to overwrite it. To retire it, stop all workers, prevent new forks and remove that exact template directory on the owning runner. Retire templates before changing CPU, QEMU or Ortam versions.
+
 ## Try three changes from the same running process
 
 Use this for trusted, offline tests. Start a service, warm its caches, then give each attempt its own copy.

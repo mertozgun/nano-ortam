@@ -147,7 +147,7 @@ ortam stop second
 ortam up next --from result
 ```
 
-The template runs no process. All batches share one frozen RAM file. A template does not pause your server bill.
+The template runs no process. Workers share frozen RAM and disk changes. Reading a block leaves it shared. Editing it gives that worker a private 2 MiB block. Keep the template files unchanged while workers run. A template does not pause your server bill.
 
 Keep the runner home on private encrypted storage. The local `$ORTAM_HOME/tools.template` directory contains plaintext RAM, disk changes and SSH keys. It survives shutdown and reuse of the name. Creation refuses to overwrite it. To retire it, stop all workers, prevent new forks and remove that exact template directory on the owning runner. Retire templates before changing CPU, QEMU or Ortam versions.
 

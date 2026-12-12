@@ -38,6 +38,7 @@ for i in $(seq 1 10); do
   sleep 1
 done
 test "${first##* }" = 1
+if "$bin" suspend dev --portable; then exit 1; fi
 if "$bin" suspend dev base; then exit 1; fi
 check_clock() {
   guest=$("$bin" exec dev -- date +%s)
@@ -103,6 +104,15 @@ for n in 2 3 4 5; do
   "$bin" exec dev -- cmp before /proc/sys/kernel/random/boot_id
   check_clock
 done
+mv "$ORTAM_STORE/ram" "$d/held"
+touch "$ORTAM_STORE/ram"
+if "$bin" suspend dev recover --portable; then exit 1; fi
+unlink "$ORTAM_STORE/ram"
+mv "$d/held" "$ORTAM_STORE/ram"
+test -z "$("$bin" ps)"
+test -f "$ORTAM_HOME/pending/ram/recover"
+"$bin" resume dev recover
+test "$(ask)" = "${first% *} 6"
 "$bin" stop dev final
 if "$bin" resume dev point4; then exit 1; fi
 export ORTAM_HOME="$d/h"

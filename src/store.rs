@@ -56,6 +56,12 @@ impl Store {
         }
     }
 
+    pub fn pending(&self, home: &std::path::Path) -> Self {
+        Self {
+            cipher: self.cipher.clone(),
+            backend: Arc::new(Backend::Local(home.join("pending"))),
+        }
+    }
     pub fn available(&self, name: &str) -> Result<()> {
         self.absent(&format!("saves/{name}"))
     }

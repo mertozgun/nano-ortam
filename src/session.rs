@@ -154,7 +154,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                 let saved = home.join(format!("{base}.sleep"));
                 live.resumable = true;
                 if !saved.try_exists()? {
-                    let remote = portable::Image::open(&backend, base)?;
+                    let remote = portable::Image::open(&backend, home, base)?;
                     (live.memory, live.cpus, internet) = remote.config;
                     source = Some(Restore::Shared(Box::new(remote)));
                     continue;
@@ -247,11 +247,15 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
     if let Some(m) = &memory {
         m.ready();
     }
-    live.state = "running".into();
     record(&live)?;
+    let status = if live.state == "running" {
+        "Ready"
+    } else {
+        "Resumed with login and clock unconfirmed, retry exec for"
+    };
     let _ = writeln!(
         std::io::stdout(),
-        "Ready {name} in {:.2}s, {} compressed block bytes fetched{}",
+        "{status} {name} in {:.2}s, {} compressed block bytes fetched{}",
         started.elapsed().as_secs_f64(),
         backend.bytes(),
         if memory.is_some() {
@@ -268,7 +272,10 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         let status = vm.0.try_wait()?;
         let exited = !stopped && status.is_some();
         let healthy = disk.check().and_then(|_| {
-            if let Some(m) = &memory {
+            if !stopped
+                && !exited
+                && let Some(m) = &memory
+            {
                 m.check()?;
             }
             ensure!(status.is_none_or(|s| s.success()), "VM failed");
@@ -420,7 +427,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         if done {
             drop(vm);
             if let Some(img) = prepared {
-                response = match img.publish(&ram, &disk, &save) {
+                response = match img.publish(&ram, &disk, home, &save) {
                     Ok(()) => format!("Suspended {save} (portable)"),
                     Err(e) => format!(
                         "Error: VM stopped, disk saved as {save}, RAM publication unconfirmed: {e:#}"
@@ -485,7 +492,11 @@ pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {
         [cmd, name, opts @ ..] if cmd == "up" => start(&home()?, name, opts)?,
         [cmd, name, opts @ ..] if cmd == "exec" || cmd == "ssh" => {
             let vm = current(&home()?, name)?;
-            ensure!(vm.state == "running", "{name} is {}", vm.state);
+            ensure!(
+                matches!(vm.state.as_str(), "running" | "unconfirmed"),
+                "{name} is {}",
+                vm.state
+            );
             let mut c = ssh(&vm.dir, &vm.port);
             match opts {
                 [] if cmd == "ssh" => {}
@@ -502,7 +513,7 @@ pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {
             let portable = matches!(opts,[_,flag] if cmd=="suspend" && flag=="--portable");
             let save = match opts {
                 [s, _] if portable => s.clone(),
-                [s] => s.clone(),
+                [s] if cmd != "suspend" || !s.starts_with("--") => s.clone(),
                 [] if cmd == "stop" => auto(name),
                 _ => bail!("{HELP}"),
             };

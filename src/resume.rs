@@ -76,7 +76,7 @@ pub fn restore(dir: &Path, source: Source<'_>) -> Result<()> {
     m.migrate("migrate-incoming")?;
     match source {
         Source::Shared(store, name) => store
-            .put(&format!("claims/{name}"), b"consumed")
+            .put(&format!("claims/{name}"), crate::disk::id().as_bytes())
             .context("cannot claim snapshot, already resumed or storage unavailable")?,
         Source::Local(source, _lock) => {
             fs::rename(source, dir.join("consumed"))?;

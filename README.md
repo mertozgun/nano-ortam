@@ -97,11 +97,11 @@ ortam --host b resume work move1
 ortam --host b exec work -- systemctl show timer.service -p MainPID
 ```
 
-Wait for `Suspended move1 (portable)` before retiring A. The shared store holds encrypted RAM, guest SSH keys, device state and disk blocks. Only grant access to trusted runners. Linux loads 2 MiB RAM blocks on demand and preloads blocks used during the previous resume. macOS downloads all saved RAM before starting. Keep storage reachable while the VM runs. A failed read can end the session.
+Wait for `Suspended move1 (portable)` before retiring A. The shared store holds encrypted RAM, guest SSH keys, device state and disk blocks. Only grant access to trusted runners. Linux loads 2 MiB RAM blocks on demand and preloads blocks used during the previous resume. macOS downloads all saved RAM before starting. Keep storage reachable while the VM runs. A failed read can end the session. Heavy writes can slow down on the Linux memory mount. If login times out after resume, `ps` shows `unconfirmed`. Retry `exec` and check the guest clock.
 
-After a move, use `suspend --portable` again or `stop` for disk only. Plain suspend refuses to upload memory. Portable saves share RAM blocks across moves and can grow without bound. Keep all referenced objects and permanent `claims/` records. Never roll back the store or copy local memory snapshots. Either can replay a process.
+After a move, use `suspend --portable` again or `stop` for disk only. Plain suspend refuses to upload memory. Linux reuses unchanged RAM blocks across moves. macOS uploads a full snapshot each time. The VM pauses during upload. Storage use can grow without bound. Keep all referenced objects and permanent `claims/` records. Never roll back the store or copy local memory snapshots. Either can replay a process.
 
-If publication fails after shutdown, the disk save remains. A crash or uncertain reply after claiming RAM can consume the only resume. For disk recovery, use `ortam up work --from move1`. This starts a new boot.
+If publication fails after shutdown, keep the source runner. Retry `resume` there with the same store and key. Ortam tries to keep an encrypted recovery record under `$ORTAM_HOME/pending`. Both paths require the same shared claim. The disk save remains. A crash or uncertain reply after claiming RAM can consume the only resume. For disk recovery, use `ortam up work --from move1`. This starts a new boot.
 
 ## Speed
 

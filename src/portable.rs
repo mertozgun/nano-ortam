@@ -53,17 +53,18 @@ pub fn machine() -> Result<String> {
 }
 
 impl Image {
-    pub fn open(backend: &Backend, name: &str) -> Result<Self> {
+    pub fn open(backend: &Backend, home: &Path, name: &str) -> Result<Self> {
         backend
             .store
             .absent(&format!("claims/{name}"))
             .context("snapshot consumed or claim unavailable")?;
-        let image: Self = serde_json::from_slice(
-            &backend
-                .store
-                .get(&format!("ram/{name}"))
-                .context("no usable portable snapshot")?,
-        )?;
+        let key = format!("ram/{name}");
+        let data = backend
+            .store
+            .get(&key)
+            .or_else(|e| backend.store.pending(home).get(&key).map_err(|_| e))
+            .context("no usable portable snapshot")?;
+        let image: Self = serde_json::from_slice(&data)?;
         ensure!(
             image.version == 1 && image.machine == machine()?,
             "incompatible snapshot, QEMU or CPU"
@@ -117,11 +118,27 @@ impl Image {
             files,
         })
     }
-    pub fn publish(mut self, backend: &Backend, disk: &Disk, name: &str) -> Result<()> {
+    pub fn publish(
+        mut self,
+        backend: &Backend,
+        disk: &Disk,
+        home: &Path,
+        name: &str,
+    ) -> Result<()> {
         self.disk = disk.fingerprint()?;
-        backend
-            .store
-            .put(&format!("ram/{name}"), &serde_json::to_vec(&self)?)
+        let key = format!("ram/{name}");
+        let data = serde_json::to_vec(&self)?;
+        if let Err(e) = backend.store.put(&key, &data) {
+            backend
+                .store
+                .pending(home)
+                .put(&key, &data)
+                .with_context(|| {
+                    format!("remote publication failed ({e}), local recovery record failed")
+                })?;
+            return Err(e).context("retry resume on this runner with the same store");
+        }
+        Ok(())
     }
 }
 

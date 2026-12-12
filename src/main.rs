@@ -260,11 +260,18 @@ fn launch(
     let deadline = Instant::now() + Duration::from_secs(if accel == "tcg" { 420 } else { 120 });
     loop {
         ensure!(vm.0.try_wait()?.is_none(), "VM exited before login");
-        if ready(dir, &port, resuming)? {
-            break;
-        }
-        if Instant::now() > deadline {
-            bail!("guest login timed out")
+        match ready(dir, &port, resuming) {
+            Ok(true) => {
+                live.state = "running".into();
+                break;
+            }
+            Ok(false) if Instant::now() <= deadline => {}
+            _ if resuming => {
+                live.state = "unconfirmed".into();
+                break;
+            }
+            Err(e) => return Err(e),
+            Ok(false) => bail!("guest login timed out"),
         }
         sleep(Duration::from_millis(100));
     }

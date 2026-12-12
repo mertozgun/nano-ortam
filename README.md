@@ -1,6 +1,6 @@
 # nano Ortam
 
-Run a Linux computer, save its disk, and start independent copies on any compatible runner.
+Run a Linux computer. Fork its disk for independent copies, or move a running process to another machine.
 
 ```sh
 ortam up dev
@@ -69,7 +69,7 @@ Use the printed runner for subsequent commands. Names belong to a runner. A pool
 
 ## Suspend and resume a process
 
-Start with `--resumable` to keep a process across a shutdown of QEMU. Use the same host, QEMU version, store, key and private `ORTAM_HOME` throughout.
+Start with `--resumable`. For the fastest resume, keep the same host, QEMU version, store, key and private `ORTAM_HOME`.
 
 ```sh
 ortam up work --resumable
@@ -85,7 +85,23 @@ ortam stop work
 
 `resume` consumes the memory snapshot once, just before guest execution. The guest keeps its processes and original network policy. Reconnect external clients and expect timers to need attention. Ortam sets the guest wall clock over SSH. Use regular boot for resumable guests. The direct kernel option below is for disk-only starts.
 
-If the host is lost or resume fails after consumption, use `ortam up work --from lunch` for disk recovery. This starts a new boot. To prevent replay, never copy or restore old memory directories. If you need only a disk fork, use `save` instead.
+## Move a process to another runner
+
+For portable suspend, choose an even number of MiB at startup. Use the same Ortam and QEMU versions, OS, CPU model and accelerator on both runners. The compatibility check can reject differences up front, but it cannot guarantee that every CPU feature or firmware setting matches. On Ubuntu, install `libnbd-bin fuse3` and allow the runner to mount with `/dev/fuse`.
+
+```sh
+ortam --host a up work --resumable
+ortam --host a exec work -- sudo systemd-run --quiet --unit=timer sleep 3600
+ortam --host a suspend work move1 --portable
+ortam --host b resume work move1
+ortam --host b exec work -- systemctl show timer.service -p MainPID
+```
+
+Wait for `Suspended move1 (portable)` before retiring A. The shared store holds encrypted RAM, guest SSH keys, device state and disk blocks. Only grant access to trusted runners. Linux loads 2 MiB RAM blocks on demand and preloads blocks used during the previous resume. macOS downloads all saved RAM before starting. Keep storage reachable while the VM runs. A failed read can end the session.
+
+After a move, use `suspend --portable` again or `stop` for disk only. Plain suspend refuses to upload memory. Portable saves share RAM blocks across moves and can grow without bound. Keep all referenced objects and permanent `claims/` records. Never roll back the store or copy local memory snapshots. Either can replay a process.
+
+If publication fails after shutdown, the disk save remains. A crash or uncertain reply after claiming RAM can consume the only resume. For disk recovery, use `ortam up work --from move1`. This starts a new boot.
 
 ## Speed
 
@@ -107,7 +123,7 @@ This pins the kernel and assumes the Debian root partition is `/dev/vda1`. After
 ## What survives
 
 - `save` syncs the guest, freezes a copy of changed blocks and uploads while the guest continues. Treat the result like a disk after power loss. Stop applications first for a consistent application backup. `stop` waits for shutdown before saving.
-- `saves` lists immutable names. Each encrypted disk map references compressed 2 MiB blocks. The runner fetches missing blocks on demand and preloads blocks used during the previous boot. Only completed saves survive runner loss. Use `suspend` on a surviving runner to retain processes.
+- `saves` lists immutable names. Each encrypted disk map references compressed 2 MiB blocks. The runner fetches missing blocks on demand and preloads blocks used during the previous boot. Only completed saves survive runner loss. Use `suspend NAME SAVE --portable` before retiring a runner to retain processes.
 - `ps` shows name, MiB, CPUs, last checkpoint and state. Automatic saves run every 300 seconds by default. Set `ORTAM_AUTOSAVE_SECS=0` before starting to disable them. Check `$ORTAM_HOME/NAME.log` for failures. If the state is `unsaved`, fix storage and retry `ortam stop NAME NEW_NAME`.
 - A terminal disk error or VM crash loses unsaved work. Restart from the last confirmed name. The local working disk and cache are plaintext under `ORTAM_HOME` (default `~/.nano-ortam`, mode 700). Protect runner storage. Cache and store usage grow over time. You can clear the local cache when all sessions are stopped. Never expire individual store blocks. Multiple saves can share them.
 

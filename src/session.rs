@@ -178,10 +178,6 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         (512..=65536).contains(&live.memory) && (1..=64).contains(&live.cpus),
         "expected 512–65536 MiB and 1–64 CPUs"
     );
-    ensure!(
-        !live.resumable || live.memory.is_multiple_of(2),
-        "resumable guests require an even MiB count"
-    );
     let interval = env::var("ORTAM_AUTOSAVE_SECS")
         .unwrap_or_else(|_| "300".into())
         .parse::<u64>()?;
@@ -343,6 +339,10 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                 ensure!(
                     memory.is_none() || action == "portable",
                     "this guest uses shared memory blocks, specify --portable or use stop for disk only"
+                );
+                ensure!(
+                    action != "portable" || live.memory.is_multiple_of(2),
+                    "portable suspend requires an even MiB count"
                 );
                 let path = home.join(format!("{save}.sleep"));
                 ensure!(!path.try_exists()?, "local snapshot exists");

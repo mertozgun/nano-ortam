@@ -28,6 +28,14 @@ jobs:
       - run: |
           BIN=target/release/ortam sh fleet.sh
           sh image.sh
-          BIN=target/release/ortam sh check.sh debian.qcow2
-          BIN=target/release/ortam sh live.sh debian.qcow2
-          BIN=target/release/ortam sh resume.sh debian.qcow2
+          export PATH="$PWD/target/release:$PATH" ORTAM_AUTOSAVE_SECS=0
+          export ORTAM_HOME="$RUNNER_TEMP/h" ORTAM_STORE="$RUNNER_TEMP/store" ORTAM_KEY_FILE="$RUNNER_TEMP/key"
+          umask 077
+          openssl rand -hex 32 >"$ORTAM_KEY_FILE"
+          df -h .
+          free -m
+          nproc
+          ortam import base debian.qcow2
+          ortam up seed --resumable --memory 768 --cpus 1
+          python3 -u pilot.py
+          python3 -u trial.py both 16 32

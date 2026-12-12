@@ -4,6 +4,7 @@ bin=${BIN:-target/release/ortam}
 d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
 unset ORTAM_CONTROLLER
+mkdir "$d/owners"
 export ORTAM_HOME="$d" ORTAM_POOL=a,b TRACE="$d/calls" PATH="$d:$PATH"
 cat >"$d/ssh" <<'SSH'
 #!/bin/sh
@@ -50,4 +51,11 @@ grep -q "^controller ortam --controller 'exec' 'one'" "$TRACE"
 if (unset ORTAM_POOL; "$bin" --controller up missing); then exit 1; fi
 if (unset ORTAM_HOME; "$bin" --controller up missing); then exit 1; fi
 "$bin" --controller exec one -- true
+if ORTAM_CONTROLLER=controller "$bin" --pool a,b up bypass; then exit 1; fi
+if ORTAM_CONTROLLER=controller "$bin" --host a up one; then exit 1; fi
+if ORTAM_HOME=. "$bin" up one; then exit 1; fi
+if ORTAM_HOME=. "$bin" --controller up one; then exit 1; fi
+mv "$d/owners" "$d/held"
+if "$bin" up missing; then exit 1; fi
+test ! -e "$d/owners"
 echo PASS

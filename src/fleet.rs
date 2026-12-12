@@ -105,14 +105,11 @@ fn owner(hosts: &[&str], args: &[String]) -> Result<String> {
     );
     let name = args.get(1).context(session::HELP)?;
     pooled_name(name)?;
-    let home = session::home()?;
-    let path = home.join("owners");
+    let path = session::home()?.join("owners");
     let start = matches!(cmd, "up" | "resume");
     let host = match fs::read_to_string(path.join(name)) {
         Ok(host) => host,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && start => {
-            fs::create_dir_all(&path)?;
-            fs::File::open(&home)?.sync_all()?;
             bind(&path, name, &choose(hosts)?)?
         }
         Err(e) => return Err(e).with_context(|| format!("no readable owner for {name}")),
@@ -149,12 +146,19 @@ pub fn route(args: &[String]) -> Result<Option<ExitCode>> {
         Controller,
         Pool,
     }
+    if args.is_empty() || matches!(args, [flag] if flag=="--help" || flag=="-h") {
+        return Ok(None);
+    }
     let (target, targets, remote) = match args {
-        [flag, rest @ ..] if flag == "--controller" => {
+        _ if env::var_os("ORTAM_CONTROLLER").is_some() => {
             ensure!(
-                !rest.is_empty() && env::var_os("ORTAM_HOME").is_some(),
-                "configure the controller home"
+                !args[0].starts_with("--"),
+                "unset ORTAM_CONTROLLER for direct administration"
             );
+            (Target::Controller, env::var("ORTAM_CONTROLLER")?, args)
+        }
+        [flag, rest @ ..] if flag == "--controller" => {
+            ensure!(!rest.is_empty(), "{}", session::HELP);
             (
                 Target::Pool,
                 env::var("ORTAM_POOL").context("configure the controller pool")?,
@@ -173,15 +177,18 @@ pub fn route(args: &[String]) -> Result<Option<ExitCode>> {
                 &args[2..],
             )
         }
-        [] => return Ok(None),
-        [flag] if flag == "--help" || flag == "-h" => return Ok(None),
-        _ if env::var_os("ORTAM_CONTROLLER").is_some() => {
-            (Target::Controller, env::var("ORTAM_CONTROLLER")?, args)
-        }
         _ if env::var_os("ORTAM_POOL").is_some() => (Target::Pool, env::var("ORTAM_POOL")?, args),
         _ => return Ok(None),
     };
     let pooled = target == Target::Pool;
+    if pooled {
+        let home = env::var_os("ORTAM_HOME").context("set ORTAM_HOME on the controller")?;
+        let root = Path::new(&home);
+        ensure!(
+            root.is_absolute() && root.join("owners").is_dir(),
+            "set an absolute ORTAM_HOME with an existing owners directory"
+        );
+    }
     let hosts: Vec<_> = targets.split(',').collect();
     ensure!(pooled || hosts.len() == 1, "--host expects one runner");
     for host in &hosts {

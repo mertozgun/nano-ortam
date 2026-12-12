@@ -81,7 +81,7 @@ export AWS_REGION=nbg1
 
 ### Use one name across runners
 
-On one trusted controller, set `ORTAM_POOL=a,b` to a list of stable SSH aliases. Set both `ORTAM_POOL` and a private, persistent `ORTAM_HOME` in the controller’s noninteractive SSH environment. Use lowercase environment names. Import images on an explicit runner with `ortam --host a import base debian.qcow2`. Verify SSH host keys and configure each runner to see the same encrypted store and key in a noninteractive shell. Leave `ORTAM_CONTROLLER` and `ORTAM_POOL` unset on runners.
+On one trusted controller, set `ORTAM_POOL=a,b` to a list of stable SSH aliases. Set both `ORTAM_POOL` and a private, persistent `ORTAM_HOME` in the controller’s noninteractive SSH environment. On first setup, run `mkdir -m 700 -p "$ORTAM_HOME" "$ORTAM_HOME/owners"` with an absolute home path. Never recreate a lost registry as an empty directory. Use lowercase environment names. Import images on an explicit runner with `ortam --host a import base debian.qcow2`. Verify SSH host keys and configure each runner to see the same encrypted store and key in a noninteractive shell. Leave `ORTAM_CONTROLLER` and `ORTAM_POOL` unset on runners.
 
 Run these commands on the controller. From another trusted machine, set `ORTAM_CONTROLLER=controller` once to send the same commands through it.
 
@@ -98,7 +98,7 @@ ortam ps
 
 The controller samples two runners for a new name and prefers the lower assigned guest RAM. If neither responds, it tries another pair. This measures allocations, not free capacity. Each name stays on its first runner across stops and lost replies. Fork children stay with their parent. A failed operation can reserve names. Existing commands go directly to the recorded owner. Only `ps` lists all runners.
 
-Keep one controller directory per fleet. Back up `owners/` and start with empty runner namespaces. Mixing controllers or starting guests directly on a managed runner can create duplicate names. `--host` bypasses placement. `--pool a,b` selects a pool for one command. Use trusted operators with SSH access. This setup provides no tenant isolation.
+Keep one controller directory per fleet. Back up `owners/` and start with empty runner namespaces. Mixing controllers or starting guests directly on a managed runner can create duplicate names. Unset `ORTAM_CONTROLLER` for direct administration. `--host` bypasses placement. `--pool a,b` selects a pool for one command. Use trusted operators with SSH access. This setup provides no tenant isolation.
 
 For faster repeated commands, enable SSH connection reuse on trusted hosts using `ControlMaster auto`, `ControlPersist 60` and a private `ControlPath` such as `~/.ssh/ortam-%C`.
 

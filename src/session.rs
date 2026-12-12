@@ -491,7 +491,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
     };
     let mut vm = launch(dir, &mut live, internet, true, boot, snapshot).with_context(|| {
         if base.contains('/') {
-            format!("starting {name} from its latest disk")
+            format!("starting {name} from disk revision {base}")
         } else {
             format!(
                 "starting guest from {base}, use ortam up {name} --from {base} for disk recovery"
@@ -550,7 +550,10 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         if let Err(e) = healthy {
             let _ = fs::remove_file(registry);
             if live.last.contains('/') {
-                bail!("session failed: {e:#}. Restart with ortam up {name}")
+                bail!(
+                    "session failed: {e:#}. Last disk revision was {}",
+                    live.last
+                )
             }
             bail!("session failed: {e:#}. Restart from {}", live.last)
         }

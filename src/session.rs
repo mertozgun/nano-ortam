@@ -15,6 +15,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 pub const HELP: &str = "ortam import SAVE IMAGE.qcow2 | saves
+ortam run --from SAVE [--boot DIR] -- COMMAND ...
 ortam up NAME [--from SAVE] [--memory MiB] [--cpus N] [--internet] [--boot DIR | --resumable]
 ortam suspend NAME SAVE [--portable] | resume NAME SAVE
 ortam exec NAME -- COMMAND ... | ssh NAME | ps
@@ -119,6 +120,53 @@ fn start(home: &Path, name: &str, args: &[String]) -> Result<()> {
     Ok(())
 }
 
+impl Live {
+    pub fn new() -> Self {
+        Self {
+            cpus: 2,
+            memory: 1024,
+            ..Self::default()
+        }
+    }
+}
+fn workspace(home: &Path) -> std::io::Result<tempfile::TempDir> {
+    tempfile::Builder::new()
+        .prefix(".vm-")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(home)
+}
+fn serve_disk(dir: &Path, disk: &Disk) -> Result<std::thread::JoinHandle<Result<()>>> {
+    let socket = UnixListener::bind(dir.join("disk.sock"))
+        .context("binding disk socket, use a short ORTAM_HOME path")?;
+    let device = disk.clone();
+    Ok(std::thread::spawn(move || {
+        nbd::serve(socket, device.size(), device)
+    }))
+}
+fn execute(dir: &Path, port: &str, args: &[String]) -> Result<ExitCode> {
+    let mut c = ssh(dir, port);
+    if !args.is_empty() {
+        c.arg(fleet::shell_words(args));
+    }
+    Ok(ExitCode::from(c.status()?.code().unwrap_or(255) as u8))
+}
+fn disposable(base: &str, boot: Option<&Path>, args: &[String]) -> Result<ExitCode> {
+    valid(base)?;
+    let home = home()?;
+    let tmp = workspace(&home)?;
+    let dir = tmp.path();
+    let disk = Disk::open(Backend::new(&home)?, base, dir, false)?;
+    let _io = serve_disk(dir, &disk)?;
+    seed(dir)?;
+    let mut live = Live::new();
+    let _vm = launch(dir, &mut live, false, true, boot, None)?;
+    disk.check()?;
+    disk.ready();
+    let code = execute(dir, &live.port, args)?;
+    disk.check()?;
+    Ok(code)
+}
+
 fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
     let started = Instant::now();
     let guard = lock(home, name)?;
@@ -128,11 +176,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         fs::remove_file(&registry)?;
     }
     let mut base = "base";
-    let mut live = Live {
-        cpus: 2,
-        memory: 1024,
-        ..Live::default()
-    };
+    let mut live = Live::new();
     let mut boot = None;
     let mut internet = false;
     let backend = Backend::new(home)?;
@@ -182,10 +226,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
     let interval = env::var("ORTAM_AUTOSAVE_SECS")
         .unwrap_or_else(|_| "300".into())
         .parse::<u64>()?;
-    let tmp = tempfile::Builder::new()
-        .prefix(".vm-")
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in(home)?;
+    let tmp = workspace(home)?;
     let dir = tmp.path();
     live.dir = dir.into();
     live.last = base.into();
@@ -203,10 +244,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         "live sessions require long-lived S3 credentials"
     );
     let disk = Disk::open(backend.clone(), base, home, source.is_some())?;
-    let socket = UnixListener::bind(dir.join("disk.sock"))
-        .context("binding disk socket, use a short ORTAM_HOME path")?;
-    let device = disk.clone();
-    let io = std::thread::spawn(move || nbd::serve(socket, device.size(), device));
+    let io = serve_disk(dir, &disk)?;
     let ram = backend.for_memory();
     let (memory, snapshot) = match source {
         Some(Restore::Shared(img)) => (
@@ -460,6 +498,16 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
 }
 pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {
     match args {
+        [cmd, from, base, opts @ ..] if cmd == "run" && from == "--from" => {
+            let (boot, args) = match opts {
+                [sep, _, ..] if sep == "--" => (None, &opts[1..]),
+                [flag, path, sep, _, ..] if flag == "--boot" && sep == "--" => {
+                    (Some(Path::new(path)), &opts[3..])
+                }
+                _ => bail!("{HELP}"),
+            };
+            return Ok(Some(disposable(base, boot, args)?));
+        }
         [cmd, name, image] if cmd == "import" => {
             valid(name)?;
             let backend = Backend::new(&home()?)?;
@@ -507,16 +555,12 @@ pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {
                 "{name} is {}",
                 vm.state
             );
-            let mut c = ssh(&vm.dir, &vm.port);
-            match opts {
-                [] if cmd == "ssh" => {}
-                [sep, _, ..] if sep == "--" => {
-                    c.arg(fleet::shell_words(&opts[1..]));
-                }
+            let args = match opts {
+                [] if cmd == "ssh" => opts,
+                [sep, _, ..] if sep == "--" => &opts[1..],
                 _ => bail!("{HELP}"),
-            }
-            let status = c.status()?;
-            return Ok(Some(ExitCode::from(status.code().unwrap_or(255) as u8)));
+            };
+            return Ok(Some(execute(&vm.dir, &vm.port, args)?));
         }
         [cmd, name, opts @ ..] if cmd == "save" || cmd == "stop" || cmd == "suspend" => {
             valid(name)?;

@@ -312,11 +312,7 @@ fn shutdown(dir: &Path, live: &Live, vm: &mut Vm) -> Result<()> {
 }
 
 fn run(dir: &Path, args: &[String]) -> Result<ExitCode> {
-    let mut live = Live {
-        cpus: 2,
-        memory: 1024,
-        ..Live::default()
-    };
+    let mut live = Live::new();
     let mut vm = launch(dir, &mut live, false, false, None, None)?;
     let _ = writeln!(std::io::stderr(), "Ready");
     let mut cmd = ssh(dir, &live.port);

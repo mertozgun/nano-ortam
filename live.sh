@@ -46,6 +46,33 @@ if "$bin" stop dev point; then exit 1; fi
 "$bin" exec dev -- sh -c 'echo later > note'
 "$bin" stop dev final
 export ORTAM_HOME="$d/b"
+find "$ORTAM_STORE" -type f | sort >"$d/before"
+printf 'agent\000input\n' >"$d/input"
+"$bin" run --from point --boot "$d/boot" -- python3 -c '
+import pathlib, sys
+note = pathlib.Path("note")
+assert note.read_text().strip() == "changed"
+note.write_text("left")
+sys.stdout.buffer.write(sys.stdin.buffer.read())
+' <"$d/input" >"$d/output" &
+left=$!
+"$bin" run --from point -- sh -es -- "agent's result" 2>"$d/error" <<'GUEST' &
+test "$(cat note)" = changed
+echo right > note
+printf "%s" "$1" >&2
+exit 42
+GUEST
+right=$!
+a=0
+b=0
+wait "$left" || a=$?
+wait "$right" || b=$?
+cat "$d/error" >&2
+test "$a" = 0 && test "$b" = 42 || exit 1
+cmp "$d/input" "$d/output"
+grep -Fq "agent's result" "$d/error"
+test -z "$("$bin" ps)"
+find "$ORTAM_STORE" -type f | sort | cmp "$d/before" -
 "$bin" up dev --from point
 "$bin" exec dev -- sh -es <<'GUEST'
 test "$(cat note)" = changed

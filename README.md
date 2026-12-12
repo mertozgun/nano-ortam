@@ -39,6 +39,30 @@ ortam import base debian.qcow2
 
 The script verifies a pinned Debian 13 image. Import it once per store and CPU architecture. Keep the two exports in your shell. Now run the example above.
 
+## Run a disposable task
+
+Give a trusted agent a fresh copy of a saved disk for one command. The VM exits with the command. Guest writes disappear, even on failure. The runner keeps its local block cache.
+
+```sh
+ortam run --from base -- python3 -c 'print(6 * 7)'
+```
+
+To test a committed Python project, stream the files into the guest from the host. Use a save with your dependencies already installed. This example needs only Python and tar in the guest.
+
+```sh
+set -o pipefail
+git archive HEAD | ortam run --from base -- sh -ec '
+  mkdir project
+  cd project
+  tar -xf -
+  python3 -m unittest discover
+'
+```
+
+Standard input, output, error and the exit code pass through. Send logs to stderr if the caller expects a patch or artifact on stdout. Check the exit status before using the output. Status 255 can also mean SSH failed. A lost connection leaves command completion uncertain.
+
+Each call boots a fresh VM with restricted networking. Use `--boot DIR` before `--` to skip firmware with a matching kernel. For repeated tool calls, use `up` and `exec` instead. Disposable tasks have no session name, autosaves or entry in `ps`. Set a time limit in your caller. A disconnected remote command may keep running until it exits.
+
 ## Storage and runners
 
 | Layout | Setup |

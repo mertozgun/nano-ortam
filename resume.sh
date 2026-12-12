@@ -38,12 +38,20 @@ for i in $(seq 1 10); do
 done
 test "${first##* }" = 1
 if "$bin" suspend dev base; then exit 1; fi
+check_clock() {
+  guest=$("$bin" exec dev -- date +%s)
+  diff=$(($(date +%s) - guest))
+  test "$diff" -lt 3 && test "$diff" -gt -3 || exit 1
+}
+"$bin" exec dev -- sudo date -u -s '20 seconds ago' >/dev/null
+"$bin" exec dev -- sync
 mv "$ORTAM_STORE/blocks" "$d/held"
 touch "$ORTAM_STORE/blocks"
 if "$bin" suspend dev failed; then exit 1; fi
 unlink "$ORTAM_STORE/blocks"
 mv "$d/held" "$ORTAM_STORE/blocks"
 test ! -e "$ORTAM_STORE/saves/failed"
+check_clock
 "$bin" exec dev -- cmp before /proc/sys/kernel/random/boot_id
 for n in 2 3; do
   "$bin" exec dev -- sh -c "echo $n > sequence"
@@ -59,9 +67,7 @@ for n in 2 3; do
   test "$(ask)" = "${first% *} $n"
   test "$("$bin" exec dev -- cat sequence)" = "$n"
   "$bin" exec dev -- cmp before /proc/sys/kernel/random/boot_id
-  guest=$("$bin" exec dev -- date +%s)
-  diff=$(($(date +%s) - guest))
-  test "$diff" -lt 3 && test "$diff" -gt -3 || exit 1
+  check_clock
 done
 "$bin" stop dev final
 if "$bin" resume dev point2; then exit 1; fi

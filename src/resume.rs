@@ -77,7 +77,7 @@ pub fn restore(dir: &Path, source: &Path) -> Result<()> {
     let _ = fs::remove_dir_all(dir.join("consumed"));
     Ok(())
 }
-pub fn freeze(dir: &Path, save: impl FnOnce() -> Result<usize>) -> Result<usize> {
+pub fn freeze(dir: &Path, port: &str, save: impl FnOnce() -> Result<usize>) -> Result<usize> {
     let mut m = Monitor::open(dir)?;
     m.share_memory()?;
     let result = m
@@ -110,6 +110,9 @@ pub fn freeze(dir: &Path, save: impl FnOnce() -> Result<usize>) -> Result<usize>
             m.call("query-status", json!({}))?["running"] == true,
             "guest remained paused"
         );
+        if !matches!(ready(dir, port, true), Ok(true)) {
+            return result.context("guest resumed but clock sync unconfirmed");
+        }
     }
     result
 }

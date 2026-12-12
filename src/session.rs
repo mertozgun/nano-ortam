@@ -303,7 +303,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                 let path = home.join(format!("{save}.sleep"));
                 ensure!(!path.try_exists()?, "local snapshot exists");
                 checked(ssh(dir, &live.port).arg("sync").stdin(Stdio::null()))?;
-                return resume::freeze(dir, || {
+                return resume::freeze(dir, &live.port, || {
                     fs::write(
                         dir.join("config"),
                         serde_json::to_vec(&(live.memory, live.cpus, internet))?,

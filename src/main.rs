@@ -138,6 +138,22 @@ fn ssh(dir: &Path, port: &str) -> Command {
     clean(&mut c);
     c
 }
+fn ready(dir: &Path, port: &str, reset_clock: bool) -> Result<bool> {
+    let mut command = String::from("test -e /run/ortam-ready");
+    if reset_clock {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+        command.push_str(&format!(
+            " && sudo -n date -u -s @{} >/dev/null",
+            now.as_secs_f64()
+        ));
+    }
+    Ok(ssh(dir, port)
+        .arg(command)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?
+        .success())
+}
 fn launch(
     dir: &Path,
     live: &mut Live,
@@ -242,22 +258,7 @@ fn launch(
     let deadline = Instant::now() + Duration::from_secs(if accel == "tcg" { 420 } else { 120 });
     loop {
         ensure!(vm.0.try_wait()?.is_none(), "VM exited before login");
-        let mut probe = ssh(dir, &port);
-        probe.arg(if source.is_some() {
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
-            format!(
-                "test -e /run/ortam-ready && sudo -n date -u -s @{} >/dev/null",
-                now.as_secs_f64()
-            )
-        } else {
-            "test -e /run/ortam-ready".into()
-        });
-        if probe
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .status()?
-            .success()
-        {
+        if ready(dir, &port, source.is_some())? {
             break;
         }
         if Instant::now() > deadline {

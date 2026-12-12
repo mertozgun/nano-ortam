@@ -116,7 +116,7 @@ sh desktop.sh work type -- 'echo hello' > typed.png
 sh desktop.sh work key Return > after.png
 ```
 
-Run watch and control in separate terminals. Open each printed link in a browser. The optional desktop shares tmux session `main` with `ortam terminal work`. The agent can use xdotool actions and PNG screenshots on display `:99`. Browser viewers connect to the same display. Close the tab to leave. Run `ortam exec work -- sudo systemctl stop desktop` to end the display and invalidate both passwords.
+Run watch and control in separate terminals. Open each printed link in a browser. The optional desktop shares tmux session `main` with `ortam terminal work`. The agent can use xdotool actions and PNG screenshots on display `:99`. Browser viewers connect to the same display. Close the tab to leave. Run `ortam exec work -- sudo systemctl stop desktop` to end the display and invalidate both passwords. This can end a tmux server started by the desktop. Detach by closing the tab to keep working.
 
 Keep the links private. Each contains a VNC password in the URL fragment. Watch blocks remote input at the display server. Control gives shell access and allows concurrent input. Agree on who types before taking over. The application owns that handoff. Browser history, the guest and anyone with CLI access must be trusted. Fork and suspend copy credentials in memory. These links are for one trusted group, unsuitable for tenant authorization.
 

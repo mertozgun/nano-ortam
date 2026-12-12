@@ -20,12 +20,12 @@ openssl rand -hex 32 >"$ORTAM_KEY_FILE"
 "$bin" import base "$image"
 ORTAM_AUTOSAVE_SECS=4 "$bin" up dev --internet
 printf 'binary\000data\377' >"$d/bytes"
-path="a user's file"
+path="-a user's file"
 "$bin" write dev "$path" <"$d/bytes"
 "$bin" read dev "$path" | cmp "$d/bytes" -
-"$bin" exec dev -- chmod 750 "$path"
+"$bin" exec dev -- chmod 750 -- "$path"
 "$bin" write dev "$path" <"$d/bytes"
-test "$("$bin" exec dev -- stat -c %a "$path")" = 750
+test "$("$bin" exec dev -- stat -c %a -- "$path")" = 750
 if "$bin" read dev missing; then exit 1; fi
 if "$bin" exec dev -- sh -c 'exit 42'; then exit 1; else test "$?" = 42; fi
 "$bin" exec dev -- sudo systemd-run --quiet python3 -m http.server 8123 --protocol HTTP/1.1 --bind 127.0.0.1 --directory /home/debian
@@ -47,7 +47,7 @@ with subprocess.Popen([sys.argv[1], 'preview', 'dev', '8123'], stdout=subprocess
         url = preview.stdout.readline().decode().strip()
         assert url.startswith('http://127.0.0.1:')
         for _ in range(3):
-            with urllib.request.urlopen(url + "/a%20user%27s%20file", timeout=15) as response:
+            with urllib.request.urlopen(url + "/-a%20user%27s%20file", timeout=15) as response:
                 assert response.read() == open(sys.argv[2], 'rb').read()
         conn = http.client.HTTPConnection(url[7:], timeout=10)
         conn.request('GET', '/')

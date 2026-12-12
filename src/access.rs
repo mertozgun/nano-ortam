@@ -14,7 +14,7 @@ tmp=$(mktemp -- "$1.XXXXXXXX")
 trap 'rm -f -- "$tmp"' EXIT
 cat > "$tmp"
 test "$(wc -c < "$tmp")" = "$2" || { echo 'incomplete write' >&2; exit 1; }
-if test -f "$1" && ! test -L "$1"; then chmod --reference="$1" "$tmp"; fi
+if test -f "$1" && ! test -L "$1"; then chmod --reference="$1" -- "$tmp"; fi
 mv -fT -- "$tmp" "$1"
 "#;
 
@@ -83,6 +83,7 @@ pub fn client(args: &[String]) -> Result<()> {
                         let mut reader = &socket;
                         s.spawn(move || relay(&mut reader, &mut input));
                         relay(&mut output, &mut &socket);
+                        drop(output);
                         let _ = socket.shutdown(Shutdown::Both);
                     });
                     let _ = child.wait();

@@ -1,0 +1,3 @@
+EUR
+ipv4 {'location': 'fsn1', 'price_hourly': {'net': '0.0008000000', 'gross': '0.0008000000000000'}, 'price_monthly': {'net': '0.5000000000', 'gross': '0.5000000000000000'}}
+ccx33 {'location': 'fsn1', 'price_hourly': {'net': '0.2219000000', 'gross': '0.2219000000000000'}, 'price_monthly': {'net': '138.4900000000', 'gross': '138.4900000000000000'}, 'included_traffic': 32985348833280, 'price_per_tb_traffic': {'net': '1.0000000000', 'gross': '1.0000000000000000'}}

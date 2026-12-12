@@ -208,6 +208,40 @@ impl Disk {
         let m: Manifest = serde_json::from_slice(&backend.store.get(&format!("saves/{name}"))?)?;
         Self::mapped(backend, m, dir, resuming)
     }
+    pub fn environment(
+        backend: Backend,
+        name: &str,
+        from: Option<&str>,
+        dir: &Path,
+    ) -> Result<(Self, String)> {
+        let directory = format!("env-{name}");
+        let newest = backend.store.first(&directory)?;
+        let (disk, revision) = match (from, newest) {
+            (Some(_), Some(_)) => anyhow::bail!("environment {name} already exists"),
+            (None, None) => anyhow::bail!("unknown environment {name}, create with --from SAVE"),
+            (Some(base), None) => (Self::open(backend, base, dir, false)?, u64::MAX),
+            (None, Some(key)) => {
+                let n = key.parse::<u64>().context("invalid revision")?;
+                ensure!(key == format!("{n:020}"), "invalid revision");
+                let bytes = backend.store.get(&format!("{directory}/{key}"))?;
+                (
+                    Self::mapped(backend, serde_json::from_slice(&bytes)?, dir, false)?,
+                    n,
+                )
+            }
+        };
+        let next = revision.checked_sub(1).context("revision limit reached")?;
+        Ok((disk, format!("{directory}/{next:020}")))
+    }
+    pub fn commit(&self, key: &str, dir: &Path) -> Result<()> {
+        self.update(dir, |backend, next| {
+            backend.store.put(key, &serde_json::to_vec(next)?)
+        })
+        .with_context(|| {
+            format!("commit of {key} unconfirmed, the command ran and may have committed; do not replay blindly")
+        })?;
+        Ok(())
+    }
     pub fn mapped(backend: Backend, m: Manifest, dir: &Path, resuming: bool) -> Result<Self> {
         ensure!(
             m.version == 1 && m.arch == std::env::consts::ARCH,
@@ -698,6 +732,38 @@ mod tests {
             reopened.read(at, &mut bytes)?;
             assert_eq!(&bytes, expected);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn environment_only_accepts_one_successor() -> Result<()> {
+        let (dir, backend, _) = fixture()?;
+        let root = dir.path();
+        let open = |base| Disk::environment(backend.clone(), "job", base, root);
+        assert!(open(None).is_err());
+        let (mut stale, first) = open(Some("base"))?;
+        stale.write(0, b"stale")?;
+        for i in 1..=33u8 {
+            let (mut disk, key) = open((i == 1).then_some("base"))?;
+            assert_eq!(key, format!("env-job/{:020}", u64::MAX - u64::from(i)));
+            if i > 1 {
+                let mut byte = [0];
+                disk.read(0, &mut byte)?;
+                assert_eq!(byte, [i - 1]);
+            }
+            disk.write(0, &[i])?;
+            disk.commit(&key, root)?;
+        }
+        assert!(stale.commit(&first, root).is_err());
+        assert!(open(Some("base")).is_err());
+        let mut byte = [0];
+        open(None)?.0.read(0, &mut byte)?;
+        assert_eq!(byte, [33]);
+        fs::write(
+            root.join(format!("env-job/{:020}", u64::MAX - 33)),
+            b"broken",
+        )?;
+        assert!(open(None).is_err());
         Ok(())
     }
 }

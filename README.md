@@ -63,6 +63,21 @@ Standard input, output, error and the exit code pass through. Send logs to stder
 
 Each call boots a fresh VM with restricted networking. Use `--boot DIR` before `--` to skip firmware with a matching kernel. For repeated tool calls, use `up` and `exec` instead. Disposable tasks have no session name, autosaves or entry in `ps`. Bound work inside the guest, for example with `ortam run --from base -- timeout 60 python3 tests.py`. A disconnected remote command may keep running until it exits. Killing the runner abruptly can leave temporary keys and logs under `ORTAM_HOME`.
 
+## Keep files between tasks
+
+Give an offline job a name. Start it from a saved disk once.
+
+```sh
+ortam run --env build --from base -- sh -ec 'echo first > note'
+ortam run --env build -- cat note
+```
+
+Each call boots a fresh VM and releases it afterwards. A pool can choose a different runner each time. Use the same architecture, store and key on every runner. Only files persist. Lowercase environment names are separate from live sessions created by `up`.
+
+Exit zero commits a disk revision after shutdown. Nonzero guest exits discard edits. Two calls can execute on the same revision, but only one can publish its successor. Treat output as provisional until the CLI exits successfully. After a lost reply, check your application state before repeating work. For example, `ortam run --env build -- sh -c 'cat note; exit 1'` inspects the file without committing.
+
+Keep every revision under `env-NAME/`. Revision numbers count down so the newest key sorts first. S3 must support ordered, strongly consistent listing and conditional creates. Failed commits can leave unused blocks. Keep different tenants on separately authorized stores, keys and runners.
+
 ## Storage and runners
 
 | Layout | Setup |

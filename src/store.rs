@@ -160,26 +160,34 @@ impl Store {
     }
 
     pub fn list_saves(&self) -> Result<Vec<String>> {
-        let mut names = match &*self.backend {
-            Backend::Remote(s3) => s3.list()?,
+        let mut names = self.list("saves", false)?;
+        names.retain(|name| valid(name) && !name.starts_with('.') && !name.contains('/'));
+        names.sort_unstable();
+        Ok(names)
+    }
+    pub fn first(&self, dir: &str) -> Result<Option<String>> {
+        Ok(self.list(dir, true)?.into_iter().min())
+    }
+    fn list(&self, directory: &str, first: bool) -> Result<Vec<String>> {
+        Ok(match &*self.backend {
+            Backend::Remote(s3) => s3.list(directory, first)?,
             Backend::Local(dir) => {
-                let path = dir.join("saves");
+                let path = dir.join(directory);
                 if !path.try_exists()? {
                     return Ok(Vec::new());
                 }
                 let mut keys = Vec::new();
                 for f in fs::read_dir(path)? {
                     let f = f?;
-                    if f.file_type()?.is_file() {
+                    if !f.file_name().as_encoded_bytes().starts_with(b".")
+                        && f.file_type()?.is_file()
+                    {
                         keys.push(f.file_name().to_string_lossy().into_owned());
                     }
                 }
                 keys
             }
-        };
-        names.retain(|name| valid(name) && !name.starts_with('.') && !name.contains('/'));
-        names.sort_unstable();
-        Ok(names)
+        })
     }
 }
 
@@ -222,7 +230,10 @@ impl S3 {
 
     fn request(&self, key: &str, put: Option<&[u8]>) -> Result<Vec<u8>> {
         let block = key.starts_with("blocks/") || key.starts_with("pages/");
-        let confirm = block || key.starts_with("ram/") || key.starts_with("claims/");
+        let confirm = key.starts_with("env-")
+            || block
+            || key.starts_with("ram/")
+            || key.starts_with("claims/");
         let started = std::time::Instant::now();
         let mut attempt = 0;
         loop {
@@ -309,7 +320,7 @@ impl S3 {
         })
     }
 
-    fn list(&self) -> Result<Vec<String>> {
+    fn list(&self, directory: &str, first: bool) -> Result<Vec<String>> {
         #[derive(Deserialize)]
         #[serde(rename_all = "PascalCase")]
         struct Page {
@@ -323,9 +334,13 @@ impl S3 {
             #[serde(rename = "Key")]
             key: String,
         }
-        let prefix = format!("{}saves/", self.prefix);
+        let prefix = format!("{}{directory}/", self.prefix);
         let mut enc = Easy::new();
-        let tail = format!("list-type=2&prefix={}", enc.url_encode(prefix.as_bytes()));
+        let limit = if first { "max-keys=1&" } else { "" };
+        let tail = format!(
+            "list-type=2&{limit}prefix={}",
+            enc.url_encode(prefix.as_bytes())
+        );
         let mut query = format!("?{tail}");
         let mut keys = Vec::new();
         loop {
@@ -335,7 +350,7 @@ impl S3 {
                     keys.push(name.to_owned());
                 }
             }
-            if !page.is_truncated {
+            if first || !page.is_truncated {
                 return Ok(keys);
             }
             let next = page

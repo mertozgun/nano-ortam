@@ -94,5 +94,9 @@ code=0
 ORTAM_HOME="$d/a" "$bin" run --env build -- sh -ec 'test "$(cat note)" = one; echo bad > note; exit 42' || code=$?
 test "$code" = 42
 ORTAM_HOME="$d/a" "$bin" run --env build -- sh -ec 'test "$(cat note)" = one; echo two > note'
-test -z "$("$bin" ps)"
+test "$(find "$ORTAM_STORE/env-build" -type f | wc -l)" -eq 2
+for home in "$d/a" "$d/b"; do
+  test -z "$(ORTAM_HOME="$home" "$bin" ps)"
+  test -z "$(find "$home" -name '.vm-*' -print)"
+done
 echo PASS

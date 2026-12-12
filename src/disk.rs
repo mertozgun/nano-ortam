@@ -300,7 +300,7 @@ impl Disk {
         let (dirty, hot): (BTreeSet<usize>, BTreeSet<usize>) =
             serde_json::from_slice(&fs::read(dir.join("changes"))?)?;
         ensure!(
-            dirty.last().is_none_or(|&i| i < self.work.base.len()),
+            dirty.iter().chain(&hot).all(|&i| i < self.work.base.len()),
             "invalid overlay"
         );
         copy_blocks(&File::open(dir.join("overlay"))?, &self.work.file, &dirty)?;
@@ -446,6 +446,17 @@ mod tests {
             assert_eq!(data, [0; 8]);
             disk.read(BLOCK as u64, &mut data)?;
             assert_eq!(data[0], value);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_out_of_range_fork_blocks_before_saving() -> Result<()> {
+        let (dir, _, mut disk) = fixture()?;
+        disk.capture(dir.path())?;
+        for changes in ["[[],[2]]", "[[2],[]]"] {
+            fs::write(dir.path().join("changes"), changes)?;
+            assert!(disk.inherit(dir.path()).is_err());
         }
         Ok(())
     }

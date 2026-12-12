@@ -78,7 +78,17 @@ if "$bin" fork a b; then exit 1; fi
 "$bin" stop a
 before=$("$bin" saves)
 find "$ORTAM_STORE" -type f | sort >"$d/files"
-ORTAM_AUTOSAVE_SECS=1 python3 - "$bin" <<'PYTHON'
+mkdir "$d/inject"
+cat >"$d/inject/ssh" <<'SSH'
+#!/bin/sh
+case "$*" in
+  *systemd-run*poweroff*) /usr/bin/ssh "$@" || exit 1; exit 255 ;;
+  *RNDRESEEDCRNG*) echo "guest greeting" ;;
+esac
+exec /usr/bin/ssh "$@"
+SSH
+chmod +x "$d/inject/ssh"
+PATH="$d/inject:$PATH" ORTAM_AUTOSAVE_SECS=1 python3 - "$bin" <<'PYTHON'
 import concurrent.futures, json, os, pathlib, subprocess, sys, time
 home = pathlib.Path(os.environ["ORTAM_HOME"])
 def run(*args):
@@ -114,6 +124,14 @@ test "$("$bin" saves)" = "$before"
 find "$ORTAM_STORE" -type f | sort | cmp "$d/files" -
 test "$("$bin" exec dev -- cat branch)" = dev
 test "$("$bin" exec c -- cat branch)" = c
+"$bin" saves >"$d/files-before-stop"
+if "$bin" stop c winner; then exit 1; fi
+for i in $(seq 1 30); do
+  if "$bin" ps | grep '^c[[:space:]].*unsaved'; then break; fi
+  sleep 1
+done
+"$bin" ps | grep '^c[[:space:]].*unsaved'
+"$bin" saves | cmp "$d/files-before-stop" -
 "$bin" stop c winner
 "$bin" up c --ephemeral --from winner
 test "$("$bin" exec c -- cat branch)" = c

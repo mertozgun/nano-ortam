@@ -108,6 +108,8 @@ Both reads print `original`. The parent pauses once. Each child starts on the sa
 
 Use the same Ortam version, store and key. Budget RAM and local disk for each copy plus a temporary snapshot. Filling this disk can also cost the parent unsaved work. An interrupted fork can leave private plaintext copies in `$ORTAM_HOME/.fork-*`. Check for leftovers after all forks finish. Fork excludes `--internet` guests and guests running on portable RAM blocks. Copies share guest identities, SSH keys, open connections and potentially random generator state. Use a single trust domain, keep secrets out and reconnect clients. Use a fresh boot for independent identities or work that depends on fresh randomness.
 
+Both regular and temporary forks require Python 3 and Linux kernel reseed support in the guest. The standard Debian image includes both. A new child must confirm login and reseeding before the startup deadline. If either fails, Ortam shuts down that child. Check `ortam ps` for successful siblings.
+
 ## Run temporary attempts
 
 ```sh
@@ -119,11 +121,11 @@ ortam stop b
 ortam stop c winner
 ```
 
-A plain `stop` immediately discards an ephemeral guest. Guest shutdown also discards it. No autosave runs. Save a result with `save NAME SAVE` or shut down cleanly with `stop NAME SAVE`. Existing saves remain. Check `ortam ps` for the extra `ephemeral` column. Use the same CLI version on the runner and client.
+A plain `stop` immediately discards an ephemeral guest. Guest shutdown also discards it. No autosave runs. Save a result with `save NAME SAVE` or shut down cleanly with `stop NAME SAVE`. Existing saves remain. If the reply to a named stop is lost, check `ps` and `saves`. Retry an `unsaved` guest with `stop NAME SAVE`. Plain `stop` still discards it. Check `ortam ps` for the extra `ephemeral` column. Use the same CLI version on the runner and client.
 
 The parent still pauses for one local snapshot. Temporary siblings map the same frozen RAM file. Each gets private changes as it writes. Budget space for the frozen image, dirty disk blocks and the memory each guest changes. Ephemeral guests cannot suspend or fork again. Use a regular fork for those operations.
 
-Use `ortam up fresh --ephemeral --from base` for a new boot with a fresh seed and SSH keys. Use clean images that contain no private user data. Each new boot and fork gets a random label in `/run/ortam-id`. Resume keeps it. Treat the label as a convenience for logs. A fork asks Linux to reseed its kernel random generator with fresh host randomness before reporting ready. This requires Python 3 and Linux reseed support in the guest. Processes can run before that step, and applications can retain copied random state, credentials and connections. Keep forks within one trust domain.
+Use `ortam up fresh --ephemeral --from base` for a new boot with a fresh seed and SSH keys. Use clean images that contain no private user data. Each new boot and fork gets a random label in `/run/ortam-id`. Resume keeps it. Treat the label as a convenience for logs. A fork asks Linux to reseed its kernel random generator with fresh host randomness before reporting ready. Processes can run before that step, and applications can retain copied random state, credentials and connections. Keep forks within one trust domain.
 
 ## Give each agent a desktop
 
@@ -204,7 +206,7 @@ This pins the kernel and assumes the Debian root partition is `/dev/vda1`. After
 
 - `save` syncs the guest, freezes a copy of changed blocks and uploads while the guest continues. Treat the result like a disk after power loss. Stop applications first for a consistent application backup. `stop` waits for shutdown before saving.
 - `saves` lists immutable names. Each encrypted disk map references compressed 2 MiB blocks. The runner fetches missing blocks on demand and preloads blocks used during the previous boot. Only completed saves survive runner loss. Use `suspend NAME SAVE --portable` before retiring a runner to retain processes.
-- `ps` shows name, MiB, CPUs, last checkpoint and state. Automatic saves run every 300 seconds by default. Set `ORTAM_AUTOSAVE_SECS=0` before starting to disable them. Check `$ORTAM_HOME/NAME.log` for failures. If the state is `unsaved`, fix storage and retry `ortam stop NAME NEW_NAME`.
+- `ps` shows name, MiB, CPUs, last checkpoint and state. Durable sessions save every 300 seconds by default. Set `ORTAM_AUTOSAVE_SECS=0` before starting to disable them. Check `$ORTAM_HOME/NAME.log` for failures. If the state is `unsaved`, fix storage and retry `ortam stop NAME NEW_NAME`.
 - A terminal disk error or VM crash loses unsaved work. Restart from the last confirmed name. The local working disk and cache are plaintext under `ORTAM_HOME` (default `~/.nano-ortam`, mode 700). Protect runner storage. Cache and store usage grow over time. You can clear the local cache when all sessions are stopped. Never expire individual store blocks. Multiple saves can share them.
 
 The [v0.1 command](https://github.com/mertozgun/nano-ortam/tree/v0.1.0) still works with a separate local directory of unencrypted qcow2 files. For a legacy disk named `fork`, use an explicit command such as `ortam fork NEW -- sh`. To bring one forward, import the image with its parent files in place.

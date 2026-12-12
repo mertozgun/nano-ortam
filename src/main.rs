@@ -160,25 +160,27 @@ fn ready(dir: &Path, port: &str, reset_clock: bool) -> Result<bool> {
     )
 }
 fn probe_login(dir: &Path, port: &str, command: &str) -> Result<bool> {
-    let started = Instant::now();
-    let mut probe = ssh(dir, port)
+    let probe = ssh(dir, port)
         .arg(command)
         .stdout(Stdio::null())
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;
+    confirmed(ChildGuard(probe), Instant::now() + Duration::from_secs(10))
+}
+
+fn confirmed(mut child: ChildGuard, deadline: Instant) -> Result<bool> {
     loop {
-        if let Some(status) = probe.try_wait()? {
+        if let Some(status) = child.0.try_wait()? {
             return Ok(status.success());
         }
-        if started.elapsed() >= Duration::from_secs(10) {
-            let _ = probe.kill();
-            probe.wait()?;
+        if Instant::now() >= deadline {
             return Ok(false);
         }
         sleep(Duration::from_millis(5));
     }
 }
+
 fn launch(
     dir: &Path,
     live: &mut Live,
@@ -308,19 +310,19 @@ fn launch(
         sleep(Duration::from_millis(100));
     }
     if branch {
-        initialize_branch(dir, &port).context("initializing fork identity")?;
+        initialize_branch(dir, &port, deadline).context("initializing fork identity")?;
     }
     Ok(vm)
 }
 
-fn initialize_branch(dir: &Path, port: &str) -> Result<()> {
+fn initialize_branch(dir: &Path, port: &str, deadline: Instant) -> Result<()> {
     use aes_gcm::aead::{OsRng, rand_core::RngCore};
     let mut seed = [0; 32];
     OsRng
         .try_fill_bytes(&mut seed)
         .map_err(|e| anyhow::anyhow!("host randomness: {e}"))?;
     let init = format!(
-        r#"sudo -n timeout 5 python3 -c 'import fcntl, sys
+        r#"sudo -n python3 -c 'import fcntl, sys
 RNDRESEEDCRNG = 0x5207
 seed = sys.stdin.buffer.read(32)
 with open("/dev/urandom", "wb", buffering=0) as rng:
@@ -338,7 +340,10 @@ open("/run/ortam-id", "w").write("{}\n")'"#,
             .spawn()?,
     );
     child.0.stdin.take().unwrap().write_all(&seed)?;
-    ensure!(child.0.wait()?.success(), "guest did not confirm reseed");
+    ensure!(
+        confirmed(child, deadline)?,
+        "guest did not confirm reseed, check Python 3 and Linux RNG support"
+    );
     Ok(())
 }
 

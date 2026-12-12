@@ -16,4 +16,4 @@ jobs:
           sudo chown "$USER" /dev/kvm
           test -c /dev/kvm
       - run: |
-          bash measure.sh
+          bash portable-probe.sh

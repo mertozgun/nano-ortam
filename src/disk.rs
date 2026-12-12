@@ -26,16 +26,10 @@ pub fn id() -> String {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-struct Block {
-    id: String,
-    hash: String,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
 pub struct Manifest {
     version: u8,
     arch: String,
-    blocks: Vec<Option<Block>>,
+    blocks: Vec<Option<String>>,
     hot: Vec<usize>,
 }
 
@@ -51,11 +45,14 @@ pub struct Backend {
 }
 impl Backend {
     pub fn new(home: &Path) -> Result<Self> {
-        let cache = home.join("cache");
-        fs::create_dir_all(&cache)?;
+        let store = Store::open()?;
+        let cache = store.remote().then(|| home.join("cache"));
+        if let Some(dir) = &cache {
+            fs::create_dir_all(dir)?;
+        }
         Ok(Self {
-            store: Store::open()?,
-            cache: Some(cache),
+            store,
+            cache,
             fetched: Arc::default(),
         })
     }
@@ -78,26 +75,18 @@ impl Backend {
         tmp.persist(cache.join(hash))?;
         Ok(())
     }
-    fn key(&self, block: &Block) -> String {
-        let prefix = if self.cache.is_some() {
-            "blocks"
-        } else {
-            "pages"
-        };
-        format!("{prefix}/{}", block.id)
-    }
-    fn fetch(&self, block: &Block) -> Result<Vec<u8>> {
+    fn fetch(&self, block: &str) -> Result<Vec<u8>> {
         let bytes = match self
             .cache
             .as_ref()
-            .and_then(|c| fs::read(c.join(&block.hash)).ok())
+            .and_then(|c| fs::read(c.join(block)).ok())
         {
-            Some(data) if hash(&data) == block.hash => data,
+            Some(data) if self.store.block_id(&data) == block => data,
             _ => {
-                let data = self.store.get(&self.key(block))?;
+                let data = self.store.get(&format!("blocks/{block}"))?;
                 self.fetched.fetch_add(data.len() as u64, Ordering::Relaxed);
-                ensure!(hash(&data) == block.hash, "wrong block contents");
-                let _ = self.cache(&block.hash, &data);
+                ensure!(self.store.block_id(&data) == block, "wrong block contents");
+                let _ = self.cache(block, &data);
                 data
             }
         };
@@ -105,19 +94,18 @@ impl Backend {
         ensure!(data.len() == BLOCK, "short disk block");
         Ok(data)
     }
-    fn upload(&self, file: &File, i: usize) -> Result<Option<Block>> {
+    fn upload(&self, file: &File, i: usize, known: Option<&str>) -> Result<Option<String>> {
         let mut data = vec![0; BLOCK];
         file.read_exact_at(&mut data, (i * BLOCK) as u64)?;
         if data.iter().all(|&b| b == 0) {
             return Ok(None);
         }
         let data = zstd::bulk::compress(&data, 1)?;
-        let block = Block {
-            id: id(),
-            hash: hash(&data),
-        };
-        self.store.put(&self.key(&block), &data)?;
-        let _ = self.cache(&block.hash, &data);
+        let block = self.store.block_id(&data);
+        if known != Some(&block) {
+            self.store.put(&format!("blocks/{block}"), &data)?;
+            let _ = self.cache(&block, &data);
+        }
         Ok(Some(block))
     }
     fn publish(&self, name: &str, m: &Manifest) -> Result<()> {
@@ -135,10 +123,10 @@ impl Backend {
         );
         let blocks = (0..len / BLOCK)
             .into_par_iter()
-            .map(|i| self.upload(file, i))
+            .map(|i| self.upload(file, i, None))
             .collect::<Result<Vec<_>>>()?;
         Ok(Manifest {
-            version: 1,
+            version: 2,
             arch: std::env::consts::ARCH.into(),
             blocks,
             hot: vec![],
@@ -146,10 +134,14 @@ impl Backend {
     }
 }
 
+struct Slot {
+    stored: Option<String>,
+    loaded: bool,
+}
+
 struct Working {
     file: File,
-    base: Vec<Option<Block>>,
-    loaded: Vec<Mutex<bool>>,
+    slots: Vec<Mutex<Slot>>,
     fault: OnceLock<String>,
     backend: Backend,
 }
@@ -173,14 +165,13 @@ fn copy_block(from: &File, to: &File, i: usize, data: &mut Vec<u8>) -> Result<()
 
 impl Working {
     fn load(&self, i: usize) -> Result<()> {
-        let Some(block) = &self.base[i] else {
-            return Ok(());
-        };
-        let mut loaded = self.loaded[i].lock().unwrap();
-        if !*loaded {
-            let bytes = self.backend.fetch(block)?;
-            populate_empty_range(&self.file, (i * BLOCK) as u64, &bytes)?;
-            *loaded = true;
+        let mut slot = self.slots[i].lock().unwrap();
+        if !slot.loaded {
+            if let Some(block) = &slot.stored {
+                let bytes = self.backend.fetch(block)?;
+                populate_empty_range(&self.file, (i * BLOCK) as u64, &bytes)?;
+            }
+            slot.loaded = true;
         }
         Ok(())
     }
@@ -250,10 +241,35 @@ impl Head {
         self.revision -= 1;
         Ok(())
     }
+    pub fn checkpoint(
+        &mut self,
+        disk: &mut Disk,
+        dir: &Path,
+    ) -> Result<(usize, String, Option<anyhow::Error>)> {
+        let mut target = self.next()?;
+        let mut conflict = None;
+        let count = disk.update(dir, |backend, next| {
+            if let Err(e) = self.publish(backend, next) {
+                target = format!("recovery-{}", id());
+                backend
+                    .publish(&target, next)
+                    .with_context(|| format!("commit failed ({e:#}) and recovery save failed"))?;
+                conflict = Some(e);
+            }
+            Ok(())
+        })?;
+        Ok((count, target, conflict))
+    }
     pub fn advance(&mut self, disk: &Disk) -> Result<()> {
         self.publish(&disk.work.backend, &disk.saved.lock().unwrap())
     }
 }
+pub enum Load {
+    Boot,
+    Resume,
+    Memory,
+}
+
 impl Disk {
     pub fn open(backend: Backend, name: &str, dir: &Path, resuming: bool) -> Result<Self> {
         let key = if let Some((directory, revision)) = name.split_once('/') {
@@ -270,7 +286,12 @@ impl Disk {
             format!("saves/{name}")
         };
         let m: Manifest = serde_json::from_slice(&backend.store.get(&key)?)?;
-        Self::mapped(backend, m, dir, resuming)
+        Self::mapped(
+            backend,
+            m,
+            dir,
+            if resuming { Load::Resume } else { Load::Boot },
+        )
     }
     pub fn environment(
         backend: Backend,
@@ -282,15 +303,15 @@ impl Disk {
         let base = head.base(from)?;
         Ok((Self::open(backend, &base, dir, false)?, head))
     }
-    pub fn commit(&self, mut head: Head, dir: &Path) -> Result<()> {
+    pub fn commit(&mut self, mut head: Head, dir: &Path) -> Result<()> {
         let key = head.next()?;
         self.update(dir, |backend, next| head.publish(backend,next))
             .with_context(|| format!("commit of {key} unconfirmed, the command ran and may have committed; do not replay blindly"))?;
         Ok(())
     }
-    pub fn mapped(backend: Backend, m: Manifest, dir: &Path, resuming: bool) -> Result<Self> {
+    pub fn mapped(backend: Backend, m: Manifest, dir: &Path, load: Load) -> Result<Self> {
         ensure!(
-            m.version == 1 && m.arch == std::env::consts::ARCH,
+            m.version == 2 && m.arch == std::env::consts::ARCH,
             "incompatible checkpoint"
         );
         let n = m.blocks.len();
@@ -300,12 +321,7 @@ impl Disk {
         );
         for b in m.blocks.iter().flatten() {
             ensure!(
-                b.hash.len() == 64
-                    && b.id.len() == 32
-                    && b.hash
-                        .bytes()
-                        .chain(b.id.bytes())
-                        .all(|v| v.is_ascii_hexdigit()),
+                b.len() == 64 && b.bytes().all(|v| v.is_ascii_hexdigit()),
                 "invalid block ID"
             );
         }
@@ -313,23 +329,30 @@ impl Disk {
         file.set_len((n * BLOCK) as u64)?;
         let work = Arc::new(Working {
             file,
-            base: m.blocks.clone(),
-            loaded: (0..n).map(|_| Mutex::new(false)).collect(),
+            slots: m
+                .blocks
+                .iter()
+                .map(|b| {
+                    Mutex::new(Slot {
+                        stored: b.clone(),
+                        loaded: false,
+                    })
+                })
+                .collect(),
             fault: OnceLock::new(),
             backend,
         });
         const PREFETCH_LIMIT: usize = (384 << 20) / BLOCK;
         let mut hot = m.hot.clone();
         if cfg!(target_os = "linux")
-            && !resuming
-            && work.backend.cache.is_none()
+            && matches!(load, Load::Memory)
             && hot.is_empty()
             && m.blocks.iter().flatten().count() <= PREFETCH_LIMIT
         {
             hot.extend((0..n).filter(|&i| m.blocks[i].is_some()));
         }
         let mut state = State::default();
-        if resuming {
+        if matches!(load, Load::Resume) {
             state.hot.extend(hot);
             state.ready = true;
         } else if !hot.is_empty() {
@@ -350,7 +373,10 @@ impl Disk {
     pub fn materialize(&self, file: &File) -> Result<()> {
         file.set_len(self.size())?;
         let work = &self.work;
-        work.base
+        self.saved
+            .lock()
+            .unwrap()
+            .blocks
             .par_iter()
             .enumerate()
             .try_for_each(|(i, b)| -> Result<()> {
@@ -364,7 +390,7 @@ impl Disk {
         Ok(hash(&serde_json::to_vec(&*self.saved.lock().unwrap())?))
     }
     pub fn size(&self) -> u64 {
-        (self.work.base.len() * BLOCK) as u64
+        (self.work.slots.len() * BLOCK) as u64
     }
     pub fn ready(&self) {
         self.state.lock().unwrap().ready = true;
@@ -395,7 +421,7 @@ impl Disk {
         let (dirty, hot): (BTreeSet<usize>, BTreeSet<usize>) =
             serde_json::from_slice(&fs::read(dir.join("changes"))?)?;
         ensure!(
-            dirty.iter().chain(&hot).all(|&i| i < self.work.base.len()),
+            dirty.iter().chain(&hot).all(|&i| i < self.work.slots.len()),
             "invalid overlay"
         );
         let overlay = Arc::new(File::open(dir.join("overlay"))?);
@@ -404,7 +430,7 @@ impl Disk {
             "invalid overlay size"
         );
         for &i in &dirty {
-            *self.work.loaded[i].lock().unwrap() = true;
+            self.work.slots[i].lock().unwrap().loaded = true;
         }
         let mut state = self.state.lock().unwrap();
         state.inherited = dirty.iter().map(|&i| (i, overlay.clone())).collect();
@@ -413,24 +439,30 @@ impl Disk {
         Ok(())
     }
 
-    pub fn save(&self, name: &str, dir: &Path) -> Result<usize> {
+    pub fn save(&mut self, name: &str, dir: &Path) -> Result<usize> {
         self.update(dir, |backend, next| backend.publish(name, next))
     }
     #[cfg(target_os = "linux")]
-    pub fn snapshot(&self, dir: &Path) -> Result<Manifest> {
+    pub fn snapshot(&mut self, dir: &Path) -> Result<Manifest> {
         self.update(dir, |_, _| Ok(()))?;
         Ok(self.saved.lock().unwrap().clone())
     }
     fn update(
-        &self,
+        &mut self,
         dir: &Path,
         commit: impl FnOnce(&Backend, &Manifest) -> Result<()>,
     ) -> Result<usize> {
         let mut saved = self.saved.lock().unwrap();
         self.check()?;
         let mut next = saved.clone();
-        let copy = Arc::new(tempfile::tempfile_in(dir)?);
-        copy.set_len(self.size())?;
+        let exclusive = Arc::get_mut(&mut self.state).is_some();
+        let copy = Arc::new(if exclusive {
+            self.work.file.try_clone()?
+        } else {
+            let scratch = tempfile::tempfile_in(dir)?;
+            scratch.set_len(self.size())?;
+            scratch
+        });
         let mut frozen = Vec::new();
         {
             let mut state = self.state.lock().unwrap();
@@ -440,7 +472,9 @@ impl Disk {
                 if let Some(source) = state.inherited.get(&i) {
                     frozen.push((i, source.clone()));
                 } else {
-                    copy_block(&self.work.file, &copy, i, &mut data)?;
+                    if !exclusive {
+                        copy_block(&self.work.file, &copy, i, &mut data)?;
+                    }
                     frozen.push((i, copy.clone()));
                 }
             }
@@ -451,7 +485,13 @@ impl Disk {
         let publish = || -> Result<()> {
             let updates = frozen
                 .par_iter()
-                .map(|(i, file)| Ok((*i, backend.upload(file, *i)?)))
+                .map(|(i, file)| {
+                    let slot = &self.work.slots[*i];
+                    let known = slot.lock().unwrap().stored.clone();
+                    let block = backend.upload(file, *i, known.as_deref())?;
+                    slot.lock().unwrap().stored = block.clone();
+                    Ok((*i, block))
+                })
                 .collect::<Result<Vec<_>>>()?;
             for (i, b) in updates {
                 next.blocks[i] = b;
@@ -566,6 +606,88 @@ mod tests {
     }
 
     #[test]
+    fn exclusive_disk_publishes_without_a_scratch_copy() -> Result<()> {
+        let (dir, backend, mut disk) = fixture()?;
+        let root = dir.path();
+        disk.write(0, b"edited")?;
+        let unavailable = root.join("missing");
+        let writer = disk.clone();
+        assert!(disk.save("busy", &unavailable).is_err());
+        drop(writer);
+        disk.save("done", &unavailable)?;
+        let mut reader = Disk::open(backend, "done", root, false)?;
+        let mut buf = [0; 6];
+        reader.read(0, &mut buf)?;
+        assert_eq!(&buf, b"edited");
+        Ok(())
+    }
+
+    #[test]
+    fn conflicting_checkpoint_preserves_both_disks() -> Result<()> {
+        let (dir, backend, mut disk) = fixture()?;
+        let root = dir.path();
+        let mut winner = Head::read(&backend.store, "vm")?;
+        let mut stale = Head::read(&backend.store, "vm")?;
+        disk.write(0, b"winner")?;
+        let (_, key, error) = winner.checkpoint(&mut disk, root)?;
+        assert!(error.is_none());
+        assert_eq!(winner.current().as_deref(), Some(key.as_str()));
+        assert_eq!(backend.store.list_saves()?, ["base"]);
+        disk.write(0, b"second")?;
+        let (_, recovery, error) = stale.checkpoint(&mut disk, root)?;
+        assert!(error.is_some());
+        assert!(recovery.starts_with("recovery-"));
+        assert_eq!(
+            Head::read(&backend.store, "vm")?.current(),
+            Some(key.clone())
+        );
+        for (name, expected) in [(&key, b"winner"), (&recovery, b"second")] {
+            let mut reader = Disk::open(backend.clone(), name, root, false)?;
+            let mut data = [0; 6];
+            reader.read(0, &mut data)?;
+            assert_eq!(&data, expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn concurrent_imports_and_rejected_saves_share_verified_blocks() -> Result<()> {
+        let (dir, backend, mut disk) = fixture()?;
+        let root = dir.path();
+        let count = || fs::read_dir(root.join("blocks")).unwrap().count();
+        let file = tempfile::tempfile_in(root)?;
+        file.set_len((BLOCK * 2) as u64)?;
+        for offset in [0, BLOCK as u64] {
+            file.write_all_at(b"changed", offset)?;
+        }
+        let (a, b) = rayon::join(|| backend.import("a", &file), || backend.import("b", &file));
+        a?;
+        b?;
+        assert_eq!(count(), 2);
+        disk.write(0, b"edited")?;
+        assert!(disk.save("base", root).is_err());
+        assert_eq!(count(), 3);
+        disk.save("retry", root)?;
+        assert_eq!(count(), 3);
+        for (name, expected) in [
+            ("a", b"changed".as_slice()),
+            ("b", b"changed"),
+            ("retry", b"edited"),
+        ] {
+            let mut reopened = Disk::open(backend.clone(), name, root, false)?;
+            let mut data = vec![0; expected.len()];
+            reopened.read(0, &mut data)?;
+            assert_eq!(data, expected);
+        }
+        for f in fs::read_dir(root.join("blocks"))? {
+            fs::write(f?.path(), b"broken")?;
+        }
+        assert!(backend.import("broken", &file).is_err());
+        assert!(!root.join("saves/broken").exists());
+        Ok(())
+    }
+
+    #[test]
     fn fork_preserves_zero_overwrites_and_unsaved_blocks() -> Result<()> {
         let (dir, backend, mut parent) = fixture()?;
         let root = dir.path();
@@ -620,10 +742,10 @@ mod tests {
             image.blocks.insert(0, None);
             image.hot = hot;
             pool.install(|| {
-                let disk = Disk::mapped(ram.clone(), image, dir.path(), false)?;
+                let disk = Disk::mapped(ram.clone(), image, dir.path(), Load::Memory)?;
                 while rayon::yield_now() == Some(rayon::Yield::Executed) {}
                 Ok((0..=count)
-                    .filter(|&i| *disk.work.loaded[i].lock().unwrap())
+                    .filter(|&i| disk.work.slots[i].lock().unwrap().loaded)
                     .collect())
             })
         };
@@ -639,7 +761,7 @@ mod tests {
         let path = dir
             .path()
             .join("blocks")
-            .join(&disk.work.base[0].as_ref().unwrap().id);
+            .join(disk.saved.lock().unwrap().blocks[0].as_ref().unwrap());
         let wire = fs::read(&path)?;
         fs::write(&path, b"incomplete")?;
         assert!(disk.work.load(0).is_err());
@@ -672,7 +794,7 @@ mod tests {
     #[test]
     fn lost_device_connection_blocks_checkpoint() -> Result<()> {
         use std::os::unix::net::{UnixListener, UnixStream};
-        let (dir, _, disk) = fixture()?;
+        let (dir, _, mut disk) = fixture()?;
         let path = dir.path().join("socket");
         let listener = UnixListener::bind(&path)?;
         drop(UnixStream::connect(&path)?);

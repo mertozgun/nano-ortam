@@ -4,6 +4,7 @@ use aes_gcm::{
 };
 use anyhow::{Context, Result, anyhow, ensure};
 use curl::easy::{Easy, List};
+use hmac::{Hmac, Mac};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -23,6 +24,7 @@ const MAX_WIRE: usize = MAX_OBJECT + OVERHEAD;
 #[derive(Clone)]
 pub struct Store {
     cipher: Arc<Aes256Gcm>,
+    address: Hmac<Sha256>,
     backend: Arc<Backend>,
 }
 
@@ -50,16 +52,34 @@ fn setting(name: &str) -> Result<String> {
 impl Store {
     #[cfg(test)]
     pub fn local_test(path: &std::path::Path) -> Self {
+        Self::new(Backend::Local(path.into()), &[1; 32])
+    }
+
+    fn new(backend: Backend, key: &[u8; 32]) -> Self {
+        let mut derive = <Hmac<Sha256> as Mac>::new_from_slice(key).unwrap();
+        derive.update(b"ortam block address v1");
         Self {
-            cipher: Arc::new(Aes256Gcm::new(&[1; 32].into())),
-            backend: Arc::new(Backend::Local(path.into())),
+            cipher: Arc::new(Aes256Gcm::new(key.into())),
+            address: <Hmac<Sha256> as Mac>::new_from_slice(&derive.finalize().into_bytes())
+                .unwrap(),
+            backend: Arc::new(backend),
         }
+    }
+
+    pub fn remote(&self) -> bool {
+        matches!(*self.backend, Backend::Remote(_))
+    }
+
+    pub fn block_id(&self, bytes: &[u8]) -> String {
+        let mut mac = self.address.clone();
+        mac.update(bytes);
+        hex::encode(mac.finalize().into_bytes())
     }
 
     pub fn pending(&self, home: &std::path::Path) -> Self {
         Self {
-            cipher: self.cipher.clone(),
             backend: Arc::new(Backend::Local(home.to_owned())),
+            ..self.clone()
         }
     }
     pub fn available(&self, name: &str) -> Result<()> {
@@ -95,10 +115,7 @@ impl Store {
         let mut bytes = [0; 32];
         hex::decode_to_slice(key.trim(), &mut bytes)
             .context("expected 64 hex digits in ORTAM_KEY_FILE")?;
-        Ok(Self {
-            cipher: Arc::new(Aes256Gcm::new((&bytes).into())),
-            backend: Arc::new(root),
-        })
+        Ok(Self::new(root, &bytes))
     }
 
     pub fn put(&self, key: &str, bytes: &[u8]) -> Result<()> {
@@ -106,29 +123,48 @@ impl Store {
             valid(key) && bytes.len() <= MAX_OBJECT,
             "invalid object key or size"
         );
-        let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
-        let mut wire = Vec::with_capacity(bytes.len() + OVERHEAD);
-        wire.extend_from_slice(&nonce);
-        wire.extend_from_slice(bytes);
-        let tag = self
-            .cipher
-            .encrypt_in_place_detached(&nonce, key.as_bytes(), &mut wire[NONCE..])
-            .map_err(|_| anyhow!("encryption failed"))?;
-        wire.extend_from_slice(&tag);
+        let reusable = key.starts_with("blocks/");
+        let seal = || -> Result<Vec<u8>> {
+            let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
+            let mut wire = Vec::with_capacity(bytes.len() + OVERHEAD);
+            wire.extend_from_slice(&nonce);
+            wire.extend_from_slice(bytes);
+            let tag = self
+                .cipher
+                .encrypt_in_place_detached(&nonce, key.as_bytes(), &mut wire[NONCE..])
+                .map_err(|_| anyhow!("encryption failed"))?;
+            wire.extend_from_slice(&tag);
+            Ok(wire)
+        };
         match &*self.backend {
             Backend::Local(dir) => {
                 let path = dir.join(key);
                 let parent = path.parent().context("missing parent")?;
                 fs::create_dir_all(parent)?;
-                let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-                temp.write_all(&wire)?;
-                temp.as_file().sync_all()?;
-                fs::hard_link(temp.path(), &path).with_context(|| format!("publishing {key}"))?;
+                let existed = if reusable && path.try_exists()? {
+                    true
+                } else {
+                    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+                    temp.write_all(&seal()?)?;
+                    temp.as_file().sync_all()?;
+                    match fs::hard_link(temp.path(), &path) {
+                        Ok(()) => false,
+                        Err(e) if reusable && e.kind() == std::io::ErrorKind::AlreadyExists => true,
+                        Err(e) => return Err(e).with_context(|| format!("publishing {key}")),
+                    }
+                };
+                if existed {
+                    ensure!(self.get(key)? == bytes, "conflicting block {key}");
+                }
                 fs::File::open(parent)?.sync_all()?;
                 fs::File::open(dir)?.sync_all()?;
             }
             Backend::Remote(s3) => {
-                s3.request(key, Some(&wire))?;
+                if let Err(e) = s3.request(key, Some(&seal()?))
+                    && (!reusable || !self.get(key).is_ok_and(|stored| stored == bytes))
+                {
+                    return Err(e);
+                }
             }
         }
         Ok(())

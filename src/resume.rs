@@ -160,34 +160,42 @@ pub fn recover(dir: &Path) -> Result<()> {
 
 #[test]
 fn failed_vm_cannot_publish_or_consume_a_checkpoint() -> Result<()> {
-    for incoming in [false, true] {
-        let home = tempfile::tempdir()?;
-        let dir = home.path();
-        let listener = std::os::unix::net::UnixListener::bind(dir.join("qmp"))?;
-        let server = std::thread::spawn(move || {
-            for _ in 0..if incoming { 1 } else { 2 } {
-                let (stream, _) = listener.accept().unwrap();
-                for line in BufReader::new(&stream).lines() {
-                    let cmd: Value = serde_json::from_str(&line.unwrap()).unwrap();
-                    let reply = match cmd["execute"].as_str().unwrap() {
-                        "query-status" => json!({"status":"internal-error","running":false}),
-                        "query-migrate" => json!({"status":"completed"}),
-                        _ => json!({}),
-                    };
-                    writeln!(&stream, "{}", json!({"return":reply})).unwrap();
+    for state in ["internal-error", "shutdown"] {
+        for incoming in [false, true] {
+            let home = tempfile::tempdir()?;
+            let dir = home.path();
+            let listener = std::os::unix::net::UnixListener::bind(dir.join("qmp"))?;
+            let server = std::thread::spawn(move || {
+                loop {
+                    let (stream, _) = listener.accept().unwrap();
+                    let mut lines = BufReader::new(&stream).lines().peekable();
+                    if lines.peek().is_none() {
+                        break;
+                    }
+                    for line in lines {
+                        let cmd: Value = serde_json::from_str(&line.unwrap()).unwrap();
+                        let reply = match cmd["execute"].as_str().unwrap() {
+                            "query-status" => json!({"status":state,"running":false}),
+                            "query-migrate" => json!({"status":"completed"}),
+                            "cont" | "migrate" => panic!("unexpected command {cmd}"),
+                            _ => json!({}),
+                        };
+                        writeln!(&stream, "{}", json!({"return":reply})).unwrap();
+                    }
                 }
-            }
-        });
-        let saved = dir.join("saved");
-        let err = if incoming {
-            fs::create_dir(&saved)?;
-            restore(dir, Source::Local(saved.clone(), fs::File::open(&saved)?)).unwrap_err()
-        } else {
-            freeze(dir, true, || panic!("published failed VM")).unwrap_err()
-        };
-        server.join().unwrap();
-        assert!(err.to_string().contains("internal-error"), "{err}");
-        assert_eq!(saved.exists(), incoming);
+            });
+            let saved = dir.join("saved");
+            let err = if incoming {
+                fs::create_dir(&saved)?;
+                restore(dir, Source::Local(saved.clone(), fs::File::open(&saved)?)).unwrap_err()
+            } else {
+                freeze(dir, true, || panic!("published failed VM")).unwrap_err()
+            };
+            drop(UnixStream::connect(dir.join("qmp"))?);
+            server.join().unwrap();
+            assert!(err.to_string().contains(state), "{err}");
+            assert_eq!(saved.exists(), incoming);
+        }
     }
     Ok(())
 }

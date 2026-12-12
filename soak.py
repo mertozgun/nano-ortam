@@ -1,9 +1,11 @@
+from threading import Lock
 from pilot import *
 import random, json
 from observe import observe
 
 n = int(sys.argv[1])
 names = ["worker" + str(i) for i in range(n)]
+output_lock = Lock()
 workload = """import json,sqlite3,sys
 agent,turn=map(int,sys.argv[1:])
 db=sqlite3.connect('journal.db')
@@ -41,7 +43,9 @@ def agent(i):
             if ident is None:
                 ident = out
             assert ident == out
-            print("turn", i, step, round(now() - t, 5), flush=True)
+            latency = round(now() - t, 5)
+            with output_lock:
+                print("turn", i, step, latency, flush=True)
         except Exception:
             observe(name)
             raise

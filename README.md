@@ -108,6 +108,28 @@ Both reads print `original`. The parent pauses once. Each child starts on the sa
 
 Use the same Ortam version, store and key. Budget RAM and local disk for each copy plus a temporary snapshot. Filling this disk can also cost the parent unsaved work. An interrupted fork can leave private plaintext copies in `$ORTAM_HOME/.fork-*`. Check for leftovers after all forks finish. Fork excludes `--internet` guests and guests running on portable RAM blocks. Copies share guest identities, SSH keys, open connections and potentially random generator state. Use a single trust domain, keep secrets out and reconnect clients. Use a fresh boot for independent identities or work that depends on fresh randomness.
 
+## Give each agent a desktop
+
+Skip this for shell tasks. For trusted GUI tests, install the optional tools once in a clean Debian guest. The setup guest needs internet. Stop it and boot its saved disk with networking restricted.
+
+```sh
+ortam up setup --internet
+sh desktop.sh setup install
+ortam stop setup desktop
+
+ortam up work --from desktop --resumable
+sh desktop.sh work start
+sh desktop.sh work screen > before.png
+ortam fork work left right
+sh desktop.sh left mousemove 200 140 click 1 type -- 'echo left' > typed.png
+sh desktop.sh left key Return > left.png
+sh desktop.sh right screen > right.png
+```
+
+Each child inherits the open terminal and gets independent focus, pointer and clipboard. The helper sends [xdotool](https://manpages.debian.org/trixie/xdotool/xdotool.1.en.html) arguments to the guest and returns a 1024 × 768 PNG on standard output. Use the exit status to decide whether to read it. For slow interfaces, take another screenshot after the app updates. A screenshot records what was visible at capture time.
+
+Use `ortam exec left -- env DISPLAY=:99 …` for other GUI programs installed in the image. Keep the driver in trusted code. Anyone who controls this terminal can run commands in the VM. A fork copies the initial clipboard and application state, so start separate VMs for independent users. Stop all three guests when finished.
+
 ## Suspend and resume a process
 
 Start with `--resumable`. For the fastest resume, keep the same host, QEMU version, store, key and private `ORTAM_HOME`.

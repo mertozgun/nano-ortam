@@ -6,7 +6,8 @@ d=$(mktemp -d)
 export ORTAM_HOME="$d/h" ORTAM_STORE="$d/store" ORTAM_KEY_FILE="$d/key"
 cleanup() {
   result=$?
-  for vm in dev a b c one two three result history earlier; do "$bin" stop "$vm" >/dev/null 2>&1 || true; done
+  chmod 700 "$ORTAM_STORE/blocks" 2>/dev/null || true
+  for vm in online dev a b c one two three result history earlier; do "$bin" stop "$vm" >/dev/null 2>&1 || true; done
   if [ "$result" -ne 0 ]; then find "$d" -name '*.log' -exec tail -20 {} \; ; fi
   rm -rf "$d"
 }
@@ -179,12 +180,13 @@ check_clock() {
   test "$diff" -lt 3 && test "$diff" -gt -3 || exit 1
 }
 "$bin" exec dev -- sudo date -u -s '20 seconds ago' >/dev/null
-"$bin" exec dev -- sync
-mv "$ORTAM_STORE/blocks" "$d/held"
-touch "$ORTAM_STORE/blocks"
-if "$bin" suspend dev failed; then exit 1; fi
-unlink "$ORTAM_STORE/blocks"
-mv "$d/held" "$ORTAM_STORE/blocks"
+"$bin" exec dev -- sh -ec 'echo pending > recoverable; sync'
+chmod 500 "$ORTAM_STORE/blocks"
+if "$bin" suspend dev failed 2>"$d/rejection"; then exit 1; fi
+chmod 700 "$ORTAM_STORE/blocks"
+cat "$d/rejection"
+grep -qi 'permission denied' "$d/rejection"
+test "$("$bin" exec dev -- cat recoverable)" = pending
 test ! -e "$ORTAM_STORE/saves/failed"
 check_clock
 "$bin" exec dev -- cmp before /proc/sys/kernel/random/boot_id
@@ -265,4 +267,18 @@ grep -q 'different disk' "$d/error"
 "$bin" resume earlier untouched
 test "$("$bin" exec earlier -- cat sequence)" = 2
 "$bin" stop earlier
+if [ -c /dev/kvm ]; then
+  "$bin" up online --memory 768 --internet --cpus 1
+  "$bin" exec online -- sh -ec 'test -d /sys/bus/virtio/drivers/virtio_balloon/virtio*; cat /proc/sys/kernel/random/boot_id >boot'
+  for save in fresh reclaimed; do
+    "$bin" suspend online "$save" --portable
+    "$bin" resume online "$save"
+    "$bin" exec online -- cmp boot /proc/sys/kernel/random/boot_id
+    "$bin" exec online -- python3 -c 'data=bytearray(192*1024**2); del data'
+    sleep 12
+    test -f "$ORTAM_HOME/online.log"
+    if grep -E 'ram_block_discard_range|Failed to fallocate' "$ORTAM_HOME/online.log"; then exit 1; fi
+  done
+  "$bin" stop online
+fi
 echo PASS

@@ -605,6 +605,31 @@ mod tests {
         Ok((dir, backend, disk))
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn discarded_ranges_stay_zero_after_reopening() -> Result<()> {
+        let (dir, backend, mut disk) = fixture()?;
+        let root = dir.path();
+        disk.write(BLOCK as u64, b"remove")?;
+        disk.capture(root)?;
+        let mut branch = Disk::open(backend.clone(), "base", root, true)?;
+        branch.inherit(root)?;
+        branch.trim(1, 6)?;
+        branch.trim(BLOCK as u64, BLOCK)?;
+        branch.save("trimmed", root)?;
+        let mut reopened = Disk::open(backend, "trimmed", root, false)?;
+        let mut bytes = [1; 8];
+        for copy in [&mut branch, &mut reopened] {
+            copy.read(0, &mut bytes)?;
+            assert_eq!(bytes, *b"o\0\0\0\0\0\0l");
+            copy.read(BLOCK as u64, &mut bytes)?;
+            assert_eq!(bytes, [0; 8]);
+        }
+        disk.read(BLOCK as u64, &mut bytes)?;
+        assert_eq!(&bytes[..6], b"remove");
+        Ok(())
+    }
+
     #[test]
     fn exclusive_disk_publishes_without_a_scratch_copy() -> Result<()> {
         let (dir, backend, mut disk) = fixture()?;

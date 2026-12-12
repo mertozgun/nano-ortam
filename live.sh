@@ -33,8 +33,12 @@ job=$!
 "$bin" ssh dev -- sh -c 'echo changed > note'
 wait "$job"
 test "$(cat "$d/live")" = changed
+revisions() {
+  find "$ORTAM_STORE" -type f -path '*/env-dev/[0-9]*' | wc -l
+}
+target=$(($(revisions) + 2))
 for i in $(seq 1 30); do
-  if [ -d "$ORTAM_STORE/env-dev" ] && [ -n "$(ls "$ORTAM_STORE/env-dev")" ]; then break; fi
+  if [ "$(revisions)" -ge "$target" ]; then break; fi
   test "$i" -lt 30
   sleep 1
 done

@@ -6,7 +6,8 @@ def run(*a,**kw):
 def o(*a,**kw):
     return run('./ortam',*a,**kw)
 def unit(name,*args):
-    run('sudo','systemd-run','--quiet','--service-type=oneshot','--uid='+str(os.getuid()),'--working-directory='+os.getcwd(),'--unit=cost-'+name,'--property=RemainAfterExit=yes',*['--setenv='+k+'='+v for k,v in os.environ.items() if k.startswith('ORTAM_')],os.path.abspath('./ortam'),*args)
+    path=os.path.abspath('report')+':/usr/bin:/bin' if os.getenv('ORTAM_EXPERIMENT') else '/usr/bin:/bin'
+    run('sudo','systemd-run','--quiet','--setenv=PATH='+path,'--service-type=oneshot','--uid='+str(os.getuid()),'--working-directory='+os.getcwd(),'--unit=cost-'+name,'--property=RemainAfterExit=yes',*['--setenv='+k+'='+v for k,v in os.environ.items() if k.startswith('ORTAM_')],os.path.abspath('./ortam'),*args)
 def fields(p):
     return {k:int(v) for k,v in (s.split() for s in p.read_text().splitlines())}
 def mem(label,c):

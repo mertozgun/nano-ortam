@@ -883,7 +883,7 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
                     guest_command(
                         &vm.dir,
                         &vm.port,
-                        &["tmux", "new-session", "-A", "-s", "main"].map(String::from),
+                        &["sh","-c","if command -v tmux >/dev/null; then exec tmux new-session -A -s main; fi; echo 'Temporary shell. Install tmux to reconnect.' >&2; exec bash -l"].map(String::from),
                         true,
                     )
                 }

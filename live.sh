@@ -23,11 +23,25 @@ printf 'binary\000data\377' >"$d/bytes"
 path="a user's file"
 "$bin" write dev "$path" <"$d/bytes"
 "$bin" read dev "$path" | cmp "$d/bytes" -
+"$bin" exec dev -- chmod 750 "$path"
+"$bin" write dev "$path" <"$d/bytes"
+test "$("$bin" exec dev -- stat -c %a "$path")" = 750
 if "$bin" read dev missing; then exit 1; fi
 if "$bin" exec dev -- sh -c 'exit 42'; then exit 1; else test "$?" = 42; fi
-"$bin" exec dev -- sudo systemd-run --quiet python3 -m http.server 8123 --bind 127.0.0.1 --directory /home/debian
+"$bin" exec dev -- sudo systemd-run --quiet python3 -m http.server 8123 --protocol HTTP/1.1 --bind 127.0.0.1 --directory /home/debian
 python3 - "$bin" "$d/bytes" <<'PYTHON'
-import subprocess, sys, urllib.request
+import http.client, subprocess, sys, urllib.request
+subprocess.run([sys.argv[1], 'exec', 'dev', '--', 'python3', '-c', """
+import socket, time
+for _ in range(50):
+    try:
+        socket.create_connection(('127.0.0.1',8123)).close()
+        break
+    except ConnectionRefusedError:
+        time.sleep(.1)
+else:
+    raise RuntimeError('preview fixture did not start')
+"""], check=True)
 with subprocess.Popen([sys.argv[1], 'preview', 'dev', '8123'], stdout=subprocess.PIPE) as preview:
     try:
         url = preview.stdout.readline().decode().strip()
@@ -35,8 +49,17 @@ with subprocess.Popen([sys.argv[1], 'preview', 'dev', '8123'], stdout=subprocess
         for _ in range(3):
             with urllib.request.urlopen(url + "/a%20user%27s%20file", timeout=15) as response:
                 assert response.read() == open(sys.argv[2], 'rb').read()
-    finally:
+        conn = http.client.HTTPConnection(url[7:], timeout=10)
+        conn.request('GET', '/')
+        assert conn.getresponse().read()
+        assert conn.sock
         preview.terminate()
+        preview.wait(timeout=5)
+        assert conn.sock.recv(1) == b''
+        conn.close()
+    finally:
+        if preview.poll() is None:
+            preview.terminate()
 PYTHON
 "$bin" ps | grep -E '^dev[[:space:]]1024[[:space:]]2[[:space:]]running$'
 if [ -c /dev/kvm ] && [ "$(uname -s)" = Linux ]; then

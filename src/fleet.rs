@@ -4,6 +4,7 @@ use rayon::prelude::*;
 use std::{
     env, fs,
     io::{IsTerminal, Write},
+    os::unix::process::CommandExt,
     path::Path,
     process::{Command, ExitCode},
 };
@@ -209,8 +210,8 @@ pub fn route(args: &[String]) -> Result<Option<ExitCode>> {
     } else {
         "ortam"
     };
-    let status = ssh(&host, tty)
+    Err(ssh(&host, tty)
         .arg(format!("{entry} {}", shell_words(remote)))
-        .status()?;
-    Ok(Some(ExitCode::from(status.code().unwrap_or(255) as u8)))
+        .exec()
+        .into())
 }

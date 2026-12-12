@@ -75,6 +75,7 @@ pub fn restore(dir: &Path, source: Source<'_>) -> Result<()> {
     let mut m = Monitor::open(dir)?;
     m.share_memory()?;
     m.migrate("migrate-incoming")?;
+    let branch = matches!(source, Source::Branch);
     match source {
         Source::Branch => {}
         Source::Shared(store, name) => store
@@ -85,8 +86,11 @@ pub fn restore(dir: &Path, source: Source<'_>) -> Result<()> {
             fs::File::open(dir.parent().context("missing home")?)?.sync_all()?;
         }
     }
-    m.call("cont", json!({}))
-        .context("restored execution unconfirmed")?;
+    m.call("cont", json!({})).context(if branch {
+        "branch execution unconfirmed"
+    } else {
+        "snapshot consumed, execution unconfirmed"
+    })?;
     let _ = fs::remove_dir_all(dir.join("consumed"));
     Ok(())
 }

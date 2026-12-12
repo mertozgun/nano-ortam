@@ -104,9 +104,9 @@ ortam exec b -- cat result
 ortam exec dev -- cat result
 ```
 
-Both reads print `original`. The parent pauses once. Each child starts on the same host with a private copy of memory and unsaved disk changes. Fork creates no save. Children are ordinary sessions with autosave. Use `ortam stop a winner` to keep its disk, then stop the other sessions. If any start fails, check `ortam ps` before retrying. Successful siblings keep running.
+Both reads print `original`. The parent pauses once. Each child starts on the same host with a private copy of memory and unsaved disk changes. Fork creates no save. Children are ordinary sessions with autosave. Use `ortam stop a winner` to keep its disk, then stop the other sessions. Each stop saves a disk, even for discarded attempts. If any start fails, check `ortam ps` before retrying. Successful siblings keep running.
 
-Use the same Ortam version, store and key. Budget RAM and local disk for each copy plus a temporary snapshot. Fork excludes `--internet` guests and guests running on portable RAM blocks. Copies share guest identities, SSH keys, open connections and potentially random generator state. Use a single trust domain, keep secrets out and reconnect clients. Use a fresh boot for independent identities or work that depends on fresh randomness.
+Use the same Ortam version, store and key. Budget RAM and local disk for each copy plus a temporary snapshot. Filling this disk can also cost the parent unsaved work. An interrupted fork can leave private plaintext copies in `$ORTAM_HOME/.fork-*`. Check for leftovers after all forks finish. Fork excludes `--internet` guests and guests running on portable RAM blocks. Copies share guest identities, SSH keys, open connections and potentially random generator state. Use a single trust domain, keep secrets out and reconnect clients. Use a fresh boot for independent identities or work that depends on fresh randomness.
 
 ## Suspend and resume a process
 

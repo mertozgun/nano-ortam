@@ -208,7 +208,6 @@ fn request(vm: &Live, action: &str, target: &str, expected: &str) -> Result<()> 
 
 fn fork(home: &Path, name: &str, children: &[String]) -> Result<()> {
     use rayon::prelude::*;
-    ensure!(!children.is_empty(), "{HELP}");
     for (i, child) in children.iter().enumerate() {
         valid(child)?;
         ensure!(
@@ -589,10 +588,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             && !matches!(ready(dir, &live.port, true), Ok(true))
         {
             let msg = "guest login and clock sync unconfirmed";
-            result = match result {
-                Ok(_) => Err(anyhow::anyhow!(msg)),
-                Err(err) => Err(err.context(msg)),
-            };
+            result = result.context(msg);
             live.state = "unconfirmed".into();
             let _ = record(&live);
         }
@@ -601,7 +597,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         }
         let done = stop && result.is_ok();
         let mut response = match result {
-            Ok(_) if action == "fork" => format!("Captured {name}"),
+            Ok(_) if action == "fork" => format!("Captured {name}, parent {}", live.state),
             Ok(n) if suspend => match fs::File::open(home).and_then(|f| f.sync_all()) {
                 Ok(()) => format!("Suspended {save} ({n} changed blocks)"),
                 Err(e) => format!("Error: suspended but local durability unconfirmed: {e}"),
@@ -684,11 +680,18 @@ pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {
             }
         }
         [cmd, name, opts @ ..] if cmd == "__run" => serve(&home()?, name, opts)?,
-        [cmd, name, children @ ..] if cmd == "fork" => fork(&home()?, name, children)?,
+        [cmd, name, children @ ..]
+            if cmd == "fork" && children.first().is_some_and(|s| s != "--") =>
+        {
+            fork(&home()?, name, children)?
+        }
         [cmd, name, save] if cmd == "resume" => {
             start(&home()?, name, &["--resume".into(), save.clone()])?
         }
-        [cmd, name, opts @ ..] if cmd == "up" => start(&home()?, name, opts)?,
+        [cmd, name, opts @ ..] if cmd == "up" => {
+            ensure!(opts.first().is_none_or(|s| s != "--branch"), "{HELP}");
+            start(&home()?, name, opts)?
+        }
         [cmd, name, opts @ ..] if cmd == "exec" || cmd == "ssh" => {
             let vm = current(&home()?, name)?;
             ensure!(

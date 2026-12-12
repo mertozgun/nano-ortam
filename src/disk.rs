@@ -289,12 +289,16 @@ impl Disk {
         overlay.set_len(self.size())?;
         let state = self.state.lock().unwrap();
         copy_blocks(&self.work.file, &overlay, &state.dirty)?;
-        fs::write(dir.join("dirty"), serde_json::to_vec(&state.dirty)?)?;
+        fs::write(
+            dir.join("changes"),
+            serde_json::to_vec(&(&state.dirty, &state.hot))?,
+        )?;
         self.check()
     }
 
     pub fn inherit(&mut self, dir: &Path) -> Result<()> {
-        let dirty: BTreeSet<usize> = serde_json::from_slice(&fs::read(dir.join("dirty"))?)?;
+        let (dirty, hot): (BTreeSet<usize>, BTreeSet<usize>) =
+            serde_json::from_slice(&fs::read(dir.join("changes"))?)?;
         ensure!(
             dirty.last().is_none_or(|&i| i < self.work.base.len()),
             "invalid overlay"
@@ -303,7 +307,9 @@ impl Disk {
         for &i in &dirty {
             *self.work.loaded[i].lock().unwrap() = true;
         }
-        self.state.lock().unwrap().dirty = dirty;
+        let mut state = self.state.lock().unwrap();
+        state.dirty = dirty;
+        state.hot = hot;
         Ok(())
     }
 
@@ -432,6 +438,7 @@ mod tests {
         assert_eq!(backend.store.list_saves()?, ["base"]);
         assert_eq!(branch.save("child", root)?, 2);
         assert_eq!(parent.save("parent", root)?, 2);
+        assert_eq!(branch.saved.lock().unwrap().hot, vec![0, 1]);
         for (name, value) in [("child", b'a'), ("parent", b'b')] {
             let mut disk = Disk::open(backend.clone(), name, root, false)?;
             let mut data = [1; 8];

@@ -61,7 +61,13 @@ for vm in a b c; do
   test "$("$bin" exec "$vm" -- cat branch)" = "$vm"
   "$bin" exec "$vm" -- cmp before /proc/sys/kernel/random/boot_id
 done
-if "$bin" fork dev a; then exit 1; fi
+if "$bin" fork dev a 2>"$d/conflict"; then exit 1; fi
+grep -q 'already in use' "$d/conflict"
+if grep -q Captured "$d/conflict"; then exit 1; fi
+"$bin" suspend b branch-memory
+"$bin" resume b branch-memory
+test "$(ask b)" = "${first% *} 4"
+if "$bin" resume replay branch-memory; then exit 1; fi
 test "$("$bin" exec dev -- cat branch)" = dev
 for vm in a b c; do "$bin" stop "$vm" "branch-$vm"; done
 "$bin" up a --from branch-a
@@ -90,6 +96,7 @@ check_clock
 for n in 2 3 4 5; do
   "$bin" exec dev -- sh -c "echo $n > sequence"
   if [ "$n" = 5 ]; then
+    if "$bin" fork dev refused; then exit 1; fi
     if "$bin" suspend dev implicit; then exit 1; fi
     test ! -e "$ORTAM_STORE/ram/implicit"
   fi

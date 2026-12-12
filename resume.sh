@@ -38,6 +38,7 @@ for i in $(seq 1 10); do
   sleep 1
 done
 test "${first##* }" = 1
+if "$bin" stop dev --portable; then exit 1; fi
 if "$bin" suspend dev --portable; then exit 1; fi
 if "$bin" suspend dev --portable --portable; then exit 1; fi
 if "$bin" suspend dev base; then exit 1; fi
@@ -116,6 +117,7 @@ test -f "$record"
 "$bin" resume dev recover
 test "$(ask)" = "${first% *} 6"
 "$bin" stop dev final
+if "$bin" resume dev recover; then exit 1; fi
 if "$bin" resume dev point4; then exit 1; fi
 export ORTAM_HOME="$d/h"
 if "$bin" resume dev point2; then exit 1; fi

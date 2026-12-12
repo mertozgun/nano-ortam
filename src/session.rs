@@ -246,6 +246,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
     disk.check()?;
     disk.ready();
     if let Some(m) = &memory {
+        m.check()?;
         m.ready();
     }
     record(&live)?;
@@ -268,13 +269,14 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
     let mut last = Instant::now();
     let mut io = Some(io);
     let mut stopped = false;
+    let mut login = Instant::now();
 
     loop {
         let status = vm.0.try_wait()?;
         let exited = !stopped && status.is_some();
         let healthy = disk.check().and_then(|_| {
             if !stopped
-                && !exited
+                && status.is_none_or(|s| !s.success())
                 && let Some(m) = &memory
             {
                 m.check()?;
@@ -296,6 +298,13 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             stopped = true;
             live.state = "unsaved".into();
             let _ = record(&live);
+        }
+        if live.state == "unconfirmed" && login.elapsed() >= Duration::from_secs(5) {
+            if matches!(ready(dir, &live.port, true), Ok(true)) {
+                live.state = "running".into();
+                let _ = record(&live);
+            }
+            login = Instant::now();
         }
         let mut client = if exited {
             None
@@ -514,7 +523,7 @@ pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {
             let portable = matches!(opts,[_,flag] if cmd=="suspend" && flag=="--portable");
             let save = match opts {
                 [s, _] if portable && !s.starts_with("--") => s.clone(),
-                [s] if cmd != "suspend" || !s.starts_with("--") => s.clone(),
+                [s] if !s.starts_with("--") => s.clone(),
                 [] if cmd == "stop" => auto(name),
                 _ => bail!("{HELP}"),
             };

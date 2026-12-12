@@ -66,12 +66,24 @@ impl Monitor {
         }
     }
 }
-pub fn restore(dir: &Path, source: &Path) -> Result<()> {
+#[derive(Clone, Copy)]
+pub enum Source<'a> {
+    Local(&'a Path),
+    Shared(&'a crate::store::Store, &'a str),
+}
+pub fn restore(dir: &Path, source: Source<'_>) -> Result<()> {
     let mut m = Monitor::open(dir)?;
     m.share_memory()?;
     m.migrate("migrate-incoming")?;
-    fs::rename(source, dir.join("consumed"))?;
-    fs::File::open(dir.parent().context("missing home")?)?.sync_all()?;
+    match source {
+        Source::Shared(store, name) => store
+            .put(&format!("claims/{name}"), b"consumed")
+            .context("cannot claim snapshot, already resumed or storage unavailable")?,
+        Source::Local(source) => {
+            fs::rename(source, dir.join("consumed"))?;
+            fs::File::open(dir.parent().context("missing home")?)?.sync_all()?;
+        }
+    }
     m.call("cont", json!({}))
         .context("snapshot consumed, execution unconfirmed")?;
     let _ = fs::remove_dir_all(dir.join("consumed"));

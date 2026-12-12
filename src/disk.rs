@@ -32,7 +32,7 @@ struct Block {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-struct Manifest {
+pub struct Manifest {
     version: u8,
     arch: String,
     blocks: Vec<Option<Block>>,
@@ -46,7 +46,7 @@ fn hash(data: &[u8]) -> String {
 #[derive(Clone)]
 pub struct Backend {
     pub store: Store,
-    cache: PathBuf,
+    cache: Option<PathBuf>,
     fetched: Arc<AtomicU64>,
 }
 impl Backend {
@@ -55,23 +55,36 @@ impl Backend {
         fs::create_dir_all(&cache)?;
         Ok(Self {
             store: Store::open()?,
-            cache,
+            cache: Some(cache),
             fetched: Arc::default(),
         })
+    }
+    pub fn for_memory(&self) -> Self {
+        Self {
+            cache: None,
+            store: self.store.clone(),
+            fetched: Arc::default(),
+        }
     }
     pub fn bytes(&self) -> u64 {
         self.fetched.load(Ordering::Relaxed)
     }
     fn cache(&self, hash: &str, data: &[u8]) -> Result<()> {
-        let mut tmp = tempfile::NamedTempFile::new_in(&self.cache)?;
+        let Some(cache) = &self.cache else {
+            return Ok(());
+        };
+        let mut tmp = tempfile::NamedTempFile::new_in(cache)?;
         tmp.write_all(data)?;
-        tmp.persist(self.cache.join(hash))?;
+        tmp.persist(cache.join(hash))?;
         Ok(())
     }
     fn fetch(&self, block: &Block) -> Result<Vec<u8>> {
-        let path = self.cache.join(&block.hash);
-        let bytes = match fs::read(path) {
-            Ok(data) if hash(&data) == block.hash => data,
+        let bytes = match self
+            .cache
+            .as_ref()
+            .and_then(|c| fs::read(c.join(&block.hash)).ok())
+        {
+            Some(data) if hash(&data) == block.hash => data,
             _ => {
                 let data = self.store.get(&format!("blocks/{}", block.id))?;
                 self.fetched.fetch_add(data.len() as u64, Ordering::Relaxed);
@@ -104,6 +117,9 @@ impl Backend {
             .put(&format!("saves/{name}"), &serde_json::to_vec(m)?)
     }
     pub fn import(&self, name: &str, file: &File) -> Result<()> {
+        self.publish(name, &self.image(file)?)
+    }
+    pub fn image(&self, file: &File) -> Result<Manifest> {
         let len = file.metadata()?.len() as usize;
         ensure!(
             len > 0 && len.is_multiple_of(BLOCK) && len / BLOCK <= MAX_BLOCKS,
@@ -113,15 +129,12 @@ impl Backend {
             .into_par_iter()
             .map(|i| self.upload(file, i))
             .collect::<Result<Vec<_>>>()?;
-        self.publish(
-            name,
-            &Manifest {
-                version: 1,
-                arch: std::env::consts::ARCH.into(),
-                blocks,
-                hot: vec![],
-            },
-        )
+        Ok(Manifest {
+            version: 1,
+            arch: std::env::consts::ARCH.into(),
+            blocks,
+            hot: vec![],
+        })
     }
 }
 
@@ -176,6 +189,9 @@ impl Disk {
             m.version == 1 && m.arch == std::env::consts::ARCH,
             "incompatible checkpoint"
         );
+        Self::mapped(backend, m, dir, resuming)
+    }
+    pub fn mapped(backend: Backend, m: Manifest, dir: &Path, resuming: bool) -> Result<Self> {
         let n = m.blocks.len();
         ensure!(
             (1..=MAX_BLOCKS).contains(&n) && m.hot.iter().all(|&i| i < n),
@@ -220,6 +236,20 @@ impl Disk {
             saved: Arc::new(Mutex::new(m)),
         })
     }
+    #[cfg(target_os = "macos")]
+    pub fn materialize(&self, file: &File) -> Result<()> {
+        file.set_len(self.size())?;
+        let work = &self.work;
+        work.base
+            .par_iter()
+            .enumerate()
+            .try_for_each(|(i, b)| -> Result<()> {
+                if let Some(b) = b {
+                    populate_empty_range(file, (i * BLOCK) as u64, &work.backend.fetch(b)?)?;
+                }
+                Ok(())
+            })
+    }
     pub fn fingerprint(&self) -> Result<String> {
         Ok(hash(&serde_json::to_vec(&*self.saved.lock().unwrap())?))
     }
@@ -237,6 +267,18 @@ impl Disk {
     }
 
     pub fn save(&self, name: &str, dir: &Path) -> Result<usize> {
+        self.update(dir, |backend, next| backend.publish(name, next))
+    }
+    #[cfg(target_os = "linux")]
+    pub fn snapshot(&self, dir: &Path) -> Result<Manifest> {
+        self.update(dir, |_, _| Ok(()))?;
+        Ok(self.saved.lock().unwrap().clone())
+    }
+    fn update(
+        &self,
+        dir: &Path,
+        commit: impl FnOnce(&Backend, &Manifest) -> Result<()>,
+    ) -> Result<usize> {
         let mut saved = self.saved.lock().unwrap();
         self.check()?;
         let copy = tempfile::tempfile_in(dir)?;
@@ -255,7 +297,7 @@ impl Disk {
             std::mem::take(&mut state.dirty)
         };
         let backend = &self.work.backend;
-        let mut publish = || -> Result<()> {
+        let publish = || -> Result<()> {
             let updates = dirty
                 .par_iter()
                 .map(|&i| Ok((i, backend.upload(&copy, i)?)))
@@ -264,7 +306,7 @@ impl Disk {
                 next.blocks[i] = b;
             }
             self.check()?;
-            backend.publish(name, &next)
+            commit(backend, &next)
         };
         match publish() {
             Ok(()) => {
@@ -330,7 +372,7 @@ mod tests {
         let root = dir.path();
         let backend = Backend {
             store: Store::local_test(root),
-            cache: root.join("cache"),
+            cache: Some(root.join("cache")),
             fetched: Arc::default(),
         };
         let file = tempfile::tempfile_in(root)?;

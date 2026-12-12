@@ -1,6 +1,7 @@
 mod disk;
 mod fleet;
 mod nbd;
+mod portable;
 mod resume;
 mod session;
 mod store;
@@ -160,7 +161,7 @@ fn launch(
     internet: bool,
     network_disk: bool,
     boot: Option<&Path>,
-    source: Option<&Path>,
+    source: Option<resume::Source<'_>>,
 ) -> Result<Vm> {
     let port = TcpListener::bind("127.0.0.1:0")?
         .local_addr()?

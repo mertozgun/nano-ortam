@@ -214,6 +214,7 @@ impl S3 {
 
     fn request(&self, key: &str, put: Option<&[u8]>) -> Result<Vec<u8>> {
         let block = key.starts_with("blocks/");
+        let started = std::time::Instant::now();
         let mut attempt = 0;
         loop {
             let result = self.transfer(key, put);
@@ -233,6 +234,7 @@ impl S3 {
                     .is_some_and(|e| matches!(e.code(), 6 | 7 | 18 | 28 | 35 | 52 | 55 | 56 | 92)),
             };
             if !retry
+                || started.elapsed() >= Duration::from_secs(60)
                 || attempt >= if block && put.is_none() { 16 } else { 3 }
                 || (!block && put.is_some())
             {

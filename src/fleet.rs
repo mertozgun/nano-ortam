@@ -16,6 +16,8 @@ fn ssh(host: &str, tty: bool) -> Command {
     cmd.args([
         "-oBatchMode=yes",
         "-oConnectTimeout=5",
+        "-oServerAliveInterval=10",
+        "-oServerAliveCountMax=3",
         if tty { "-t" } else { "-T" },
         "--",
         host,

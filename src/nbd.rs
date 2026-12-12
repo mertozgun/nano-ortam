@@ -6,6 +6,8 @@ pub trait Device {
     fn fault(&self, error: &anyhow::Error);
     fn read(&mut self, offset: u64, buf: &mut [u8]) -> Result<()>;
     fn write(&mut self, offset: u64, buf: &[u8]) -> Result<()>;
+    #[cfg(target_os = "linux")]
+    fn trim(&mut self, offset: u64, len: usize) -> Result<()>;
     fn flush(&mut self) -> Result<()>;
 }
 
@@ -15,6 +17,7 @@ fn negotiate(socket: &mut UnixStream, size: u64) -> Result<()> {
     const UNSUPPORTED: u32 = 0x80000001;
     const ACK: u32 = 1;
     const HAS_FLAGS: u16 = 1;
+    const SEND_TRIM: u16 = if cfg!(target_os = "linux") { 32 } else { 0 };
     const SEND_FLUSH: u16 = 4;
     socket.write_all(b"NBDMAGICIHAVEOPT\x00\x01")?;
     let mut flags = [0; 4];
@@ -32,7 +35,7 @@ fn negotiate(socket: &mut UnixStream, size: u64) -> Result<()> {
         if option == EXPORT_NAME {
             ensure!(len == 0, "expected default NBD export");
             socket.write_all(&size.to_be_bytes())?;
-            socket.write_all(&(HAS_FLAGS | SEND_FLUSH).to_be_bytes())?;
+            socket.write_all(&(HAS_FLAGS | SEND_FLUSH | SEND_TRIM).to_be_bytes())?;
             socket.write_all(&[0; 124])?;
             return Ok(());
         }
@@ -55,6 +58,7 @@ fn transfer(listener: UnixListener, size: u64, disk: &mut impl Device) -> Result
     const READ: u32 = 0;
     const WRITE: u32 = 1;
     const DISC: u32 = 2;
+    const TRIM: u32 = 4;
     const FLUSH: u32 = 3;
     let (mut socket, _) = listener.accept()?;
     drop(listener);
@@ -71,16 +75,20 @@ fn transfer(listener: UnixListener, size: u64, disk: &mut impl Device) -> Result
         let offset = u64::from_be_bytes(request[16..24].try_into()?);
         let len = u32::from_be_bytes(request[24..].try_into()?);
         ensure!(
-            len <= 32 << 20 && offset <= size && u64::from(len) <= size - offset,
+            (op == TRIM || len <= 32 << 20) && offset <= size && u64::from(len) <= size - offset,
             "invalid NBD range"
         );
-        data.resize(len as usize, 0);
+        if matches!(op, READ | WRITE) {
+            data.resize(len as usize, 0);
+        }
         let result = match op {
             READ => disk.read(offset, &mut data),
             WRITE => {
                 socket.read_exact(&mut data)?;
                 disk.write(offset, &data)
             }
+            #[cfg(target_os = "linux")]
+            TRIM if len > 0 => disk.trim(offset, len as usize),
             DISC if offset == 0 && len == 0 => return disk.flush(),
             FLUSH if offset == 0 && len == 0 => disk.flush(),
             _ => bail!("unsupported NBD operation {op}"),

@@ -580,6 +580,25 @@ impl Device for Disk {
             Ok(f.write_all_at(buf, offset)?)
         })
     }
+    #[cfg(target_os = "linux")]
+    fn trim(&mut self, offset: u64, len: usize) -> Result<()> {
+        use rustix::fs::{FallocateFlags, fallocate};
+        use rustix::io::Errno;
+        self.transfer(offset, len, true, |f, _| {
+            let flags = FallocateFlags::PUNCH_HOLE | FallocateFlags::KEEP_SIZE;
+            match fallocate(f, flags, offset, len as u64) {
+                Ok(()) => Ok(()),
+                Err(Errno::OPNOTSUPP | Errno::NOSYS | Errno::INVAL) => {
+                    const ZERO: &[u8] = &[0; 65536];
+                    for i in (0..len).step_by(ZERO.len()) {
+                        f.write_all_at(&ZERO[..ZERO.len().min(len - i)], offset + i as u64)?;
+                    }
+                    Ok(())
+                }
+                Err(error) => Err(error.into()),
+            }
+        })
+    }
     fn flush(&mut self) -> Result<()> {
         self.transfer(0, 0, false, |f, _| Ok(f.sync_data()?))
     }

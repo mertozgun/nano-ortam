@@ -63,18 +63,33 @@ Standard input, output, error and the exit code pass through. Send logs to stder
 
 Each call boots a fresh VM with restricted networking. Use `--boot DIR` before `--` to skip firmware with a matching kernel. For repeated tool calls, use `up` and `exec` instead. Disposable tasks have no session name, autosaves or entry in `ps`. Bound work inside the guest, for example with `ortam run --from base -- timeout 60 python3 tests.py`. A disconnected remote command may keep running until it exits. Killing the runner abruptly can leave temporary keys and logs under `ORTAM_HOME`.
 
-## Keep files between tasks
+## Keep a workspace between visits
 
-Give an offline job a name. Start it from a saved disk once.
+Use one lowercase name for a person and their agent. Keep the computer running while they work.
 
 ```sh
-ortam run --env build --from base -- sh -ec 'echo first > note'
-ortam run --env build -- cat note
+ortam up dev --resumable
+ortam exec dev -- sh -c 'echo draft > note'
+ortam ssh dev
+ortam save dev draft
+ortam suspend dev lunch
+ortam resume dev lunch
+ortam stop dev
+ortam up dev
+ortam exec dev -- cat note
 ```
 
-Each call boots a fresh VM and releases it afterwards. A pool can choose a different runner each time. Use the same architecture, store and key on every runner. Only files persist. Lowercase environment names are separate from live sessions created by `up`.
+Commands share a running VM. A failing command can leave useful edits and logs. Neither success nor failure triggers a save. To keep a terminal session, install tmux in your guest, detach and reconnect with `ortam ssh dev -- tmux attach`. Suspend preserves processes and pauses their work. Stop saves files and ends processes.
 
-Exit zero commits a disk revision after shutdown. Nonzero guest exits discard edits. Two calls can execute on the same revision, but only one can publish its successor. Treat output as provisional until the CLI exits successfully. After a lost reply, check your application state before repeating work. For example, `ortam run --env build -- sh -c 'cat note; exit 1'` inspects the file without committing.
+`up dev` opens the latest committed disk, starting from `base` on first use. Saves, autosaves, suspension and shutdown advance that disk. Explicitly opening an older save leaves the current revision alone. Use a fresh name to branch. Uppercase and ephemeral sessions keep their original behavior.
+
+For an isolated job that should publish only on success, use the same disk after stopping the live VM.
+
+```sh
+ortam run --env dev -- sh -ec 'echo reviewed >> note'
+```
+
+Use `--from SAVE` once to create a new job environment. Jobs boot from committed files. They cannot see unsaved changes. If two runners write from one revision, only one can advance it. A conflicting live save remains recoverable under its printed save name. Check application state after a lost reply before repeating work.
 
 Keep every revision under `env-NAME/`. Revision numbers count down so the newest key sorts first. S3 must support ordered, strongly consistent listing and conditional creates. Failed commits can leave unused blocks. Keep different tenants on separately authorized stores, keys and runners.
 

@@ -7,6 +7,7 @@ export ORTAM_HOME="$d/a" ORTAM_STORE="$d/store" ORTAM_KEY_FILE="$d/key"
 cleanup() {
   result=$?
   for home in "$d/a" "$d/b"; do
+    ORTAM_HOME=$home "$bin" stop build >/dev/null 2>&1 || true
     ORTAM_HOME=$home "$bin" stop dev >/dev/null 2>&1 || true
   done
   if [ "$result" -ne 0 ]; then find "$d" -name '*.log' -exec tail -20 {} \; ; fi
@@ -95,6 +96,15 @@ ORTAM_HOME="$d/a" "$bin" run --env build -- sh -ec 'test "$(cat note)" = one; ec
 test "$code" = 42
 ORTAM_HOME="$d/a" "$bin" run --env build -- sh -ec 'test "$(cat note)" = one; echo two > note'
 test "$(find "$ORTAM_STORE/env-build" -type f | wc -l)" -eq 2
+"$bin" up build
+test "$("$bin" exec build -- cat note)" = two
+code=0
+"$bin" exec build -- sh -ec 'echo partial > note; exit 42' || code=$?
+test "$code" = 42
+test "$("$bin" exec build -- cat note)" = partial
+test "$(find "$ORTAM_STORE/env-build" -type f | wc -l)" -eq 2
+"$bin" stop build
+ORTAM_HOME="$d/a" "$bin" run --env build -- sh -ec 'test "$(cat note)" = partial'
 for home in "$d/a" "$d/b"; do
   test -z "$(ORTAM_HOME="$home" "$bin" ps)"
   test -z "$(find "$home" -name '.vm-*' -print)"

@@ -177,8 +177,8 @@ fn run_once(source: Run<'_>, boot: Option<&Path>, args: &[String]) -> Result<Exi
             if let Some(base) = from {
                 valid(base)?;
             }
-            let (disk, key) = Disk::environment(backend, name, from, dir)?;
-            (disk, Some(key))
+            let (disk, head) = Disk::environment(backend, name, from, dir)?;
+            (disk, Some(head))
         }
     };
     let io = serve_disk(dir, &disk)?;
@@ -193,12 +193,12 @@ fn run_once(source: Run<'_>, boot: Option<&Path>, args: &[String]) -> Result<Exi
         if let Some(status) = child.0.try_wait()? {
             disk.check()?;
             if status.success()
-                && let Some(key) = commit
+                && let Some(head) = commit
             {
                 shutdown(dir, &live, &mut vm)?;
                 io.join()
                     .map_err(|_| anyhow::anyhow!("disk worker failed"))??;
-                disk.commit(&key, &home)?;
+                let key = disk.commit(head, &home)?;
                 let _ = writeln!(std::io::stderr(), "Committed {key}");
             }
             return Ok(ExitCode::from(status.code().unwrap_or(255) as u8));
@@ -344,7 +344,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         fs::remove_file(&registry)?;
     }
     let branch_base: String;
-    let mut base = "base";
+    let mut base = None;
     let mut live = Live::new();
     let mut boot = None;
     let mut internet = false;
@@ -358,7 +358,11 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
     let mut opts = args.iter();
     while let Some(opt) = opts.next() {
         match opt.as_str() {
-            "--from" => base = opts.next().context("expected save name")?,
+            "--from" => {
+                let save = opts.next().context("expected save name")?;
+                valid(save)?;
+                base = Some(save.as_str());
+            }
             "--memory" => live.memory = opts.next().context("expected MiB")?.parse()?,
             "--cpus" => live.cpus = opts.next().context("expected CPU count")?.parse()?,
             "--boot" => boot = Some(Path::new(opts.next().context("expected kernel directory")?)),
@@ -379,15 +383,17 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                 };
                 (live.memory, live.cpus, branch_base) =
                     serde_json::from_slice(&fs::read(saved.join("config"))?)?;
-                base = &branch_base;
+                base = Some(branch_base.as_str());
                 live.ephemeral = opt != "--branch";
                 live.resumable = !live.ephemeral;
                 source = Some(Restore::Branch(saved));
                 break;
             }
             "--resume" if args.len() == 2 => {
-                base = opts.next().context("missing checkpoint")?;
-                valid(base)?;
+                let checkpoint = opts.next().context("missing checkpoint")?;
+                valid(checkpoint)?;
+                base = Some(checkpoint.as_str());
+                let base = checkpoint;
                 let saved = home.join(format!("{base}.sleep"));
                 live.resumable = true;
                 if !saved.try_exists()? {
@@ -406,7 +412,13 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             _ => bail!("unknown option {opt}"),
         }
     }
-    valid(base)?;
+    let mut head = if live.ephemeral || name.bytes().any(|b| b.is_ascii_uppercase()) {
+        None
+    } else {
+        Some(disk::Head::read(&backend.store, name)?)
+    };
+    let latest = head.as_ref().and_then(disk::Head::current);
+    let base = base.or(latest.as_deref()).unwrap_or("base");
     ensure!(
         !live.resumable || boot.is_none(),
         "resumable guests require normal boot"
@@ -440,6 +452,17 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         "live sessions require long-lived S3 credentials"
     );
     let mut disk = Disk::open(backend.clone(), base, home, source.is_some())?;
+    if let Some(key) = latest.as_deref()
+        && base != key
+        && (matches!(source, Some(Restore::Branch(_)))
+            || disk::hash(&backend.store.get(key)?) != disk.fingerprint()?)
+    {
+        head = None;
+        writeln!(
+            std::io::stderr(),
+            "Detached from {name}, use a new name to branch"
+        )?;
+    }
     let ram = backend.for_memory();
     let (memory, snapshot) = match source {
         Some(Restore::Shared(img)) => (
@@ -714,6 +737,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             last = Instant::now();
         }
         let done = stop && result.is_ok();
+        let publish = result.is_ok() && action != "fork";
         let mut response = match result {
             Ok(_) if action == "fork" => format!("Captured {name}, parent {}", live.state),
             Ok(n) if suspend => match fs::File::open(home).and_then(|f| f.sync_all()) {
@@ -722,6 +746,20 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             },
             Ok(n) => format!("Saved {save} ({n} changed blocks)"),
             Err(e) => format!("Error: {e:#}"),
+        };
+        let reply = |mut response: String, release: Option<fs::File>| {
+            if publish
+                && let Some(h) = &mut head
+                && let Err(e) = h.advance(&disk)
+            {
+                response =
+                    format!("Error: {response}. Latest revision of {name} unconfirmed: {e:#}");
+            }
+            drop(release);
+            let _ = writeln!(std::io::stderr(), "{response}");
+            if let Some(mut s) = client {
+                let _ = writeln!(s, "{response}");
+            }
         };
         if done {
             drop(vm);
@@ -733,18 +771,11 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                     ),
                 };
             }
-            let _ = writeln!(std::io::stderr(), "{response}");
             let _ = fs::remove_file(registry);
-            drop(guard);
-            if let Some(mut s) = client {
-                let _ = writeln!(s, "{response}");
-            }
+            reply(response, Some(guard));
             return Ok(());
         }
-        let _ = writeln!(std::io::stderr(), "{response}");
-        if let Some(mut s) = client {
-            let _ = writeln!(s, "{response}");
-        }
+        reply(response, None);
     }
 }
 pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {

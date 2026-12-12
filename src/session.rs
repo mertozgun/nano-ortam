@@ -14,15 +14,15 @@ use std::{
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
-pub const HELP: &str = "ortam import SAVE IMAGE.qcow2 | saves
-ortam run --from SAVE [--boot DIR] -- COMMAND ...
-ortam run --env NAME [--from SAVE] -- COMMAND ...
-ortam up NAME [--ephemeral] [--from SAVE] [--memory MiB] [--cpus N] [--internet] [--boot DIR | --resumable]
-ortam template NAME | fork NAME CHILD [CHILD ...] (put --ephemeral or --from-template before CHILD)
-ortam suspend NAME SAVE [--portable] | resume NAME SAVE
+pub const HELP: &str = "ortam up NAME [--from SAVE] [--memory MiB] [--cpus N] [--internet]
 ortam exec NAME -- COMMAND ... | ssh NAME [-- COMMAND ...] | ps
 ortam save NAME SAVE | stop NAME [SAVE]
-ortam --host HOST COMMAND ... | --pool HOST,HOST COMMAND ...";
+ortam suspend NAME SAVE [--portable] | resume NAME SAVE
+ortam fork NAME [--ephemeral | --from-template] CHILD ...
+ortam template NAME
+ortam run NAME [--from SAVE] -- COMMAND ...
+ortam run --from SAVE -- COMMAND ...
+ortam import SAVE IMAGE.qcow2 | saves";
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Live {
@@ -32,9 +32,6 @@ pub struct Live {
     pub dir: PathBuf,
     pub last: String,
     pub state: String,
-    #[serde(default)]
-    pub resumable: bool,
-    #[serde(default)]
     pub ephemeral: bool,
 }
 
@@ -57,10 +54,10 @@ pub(crate) fn home() -> Result<PathBuf> {
 pub(crate) fn valid(name: &str) -> Result<()> {
     ensure!(
         (1..=128).contains(&name.len())
-            && !name.starts_with('.')
+            && !name.starts_with(['.', '-'])
             && name
                 .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)),
+                .all(|c| (c.is_ascii_lowercase() || c.is_ascii_digit()) || b"._-".contains(&c)),
         "invalid name {name:?}"
     );
     Ok(())
@@ -158,7 +155,7 @@ enum Run<'a> {
     Disposable(&'a str),
     Environment(&'a str, Option<&'a str>),
 }
-fn run_once(source: Run<'_>, boot: Option<&Path>, args: &[String]) -> Result<ExitCode> {
+fn run_once(source: Run<'_>, args: &[String]) -> Result<ExitCode> {
     let home = home()?;
     let tmp = workspace(&home)?;
     let dir = tmp.path();
@@ -170,21 +167,18 @@ fn run_once(source: Run<'_>, boot: Option<&Path>, args: &[String]) -> Result<Exi
         }
         Run::Environment(name, from) => {
             valid(name)?;
-            ensure!(
-                !name.bytes().any(|b| b.is_ascii_uppercase()),
-                "use lowercase environment names"
-            );
             if let Some(base) = from {
                 valid(base)?;
             }
             let (disk, head) = Disk::environment(backend, name, from, dir)?;
-            (disk, Some(head))
+            (disk, Some((name, head)))
         }
     };
     let io = serve_disk(dir, &disk)?;
     seed(dir)?;
     let mut live = Live::new();
-    let mut vm = launch(dir, &mut live, false, true, boot, None)?;
+    live.ephemeral = true;
+    let mut vm = launch(dir, &mut live, false, None)?;
     disk.check()?;
     disk.ready();
     let mut child = ChildGuard(guest_command(dir, &live.port, args, false).spawn()?);
@@ -193,13 +187,13 @@ fn run_once(source: Run<'_>, boot: Option<&Path>, args: &[String]) -> Result<Exi
         if let Some(status) = child.0.try_wait()? {
             disk.check()?;
             if status.success()
-                && let Some(head) = commit
+                && let Some((name, head)) = commit
             {
                 shutdown(dir, &live, &mut vm)?;
                 io.join()
                     .map_err(|_| anyhow::anyhow!("disk worker failed"))??;
-                let key = disk.commit(head, &home)?;
-                let _ = writeln!(std::io::stderr(), "Committed {key}");
+                disk.commit(head, &home)?;
+                let _ = writeln!(std::io::stderr(), "Committed {name}");
             }
             return Ok(ExitCode::from(status.code().unwrap_or(255) as u8));
         }
@@ -264,7 +258,7 @@ pub(crate) fn branches<'a>(
     for (i, child) in children.iter().enumerate() {
         valid(child)?;
         ensure!(
-            child != name && !child.starts_with("--") && !children[..i].contains(child),
+            child != name && !children[..i].contains(child),
             "expected distinct child names"
         );
     }
@@ -274,11 +268,12 @@ pub(crate) fn branches<'a>(
 fn capture(home: &Path, name: &str) -> Result<(tempfile::TempDir, bool)> {
     let parent = current(home, name)?;
     ensure!(
-        parent.resumable && parent.state == "running",
-        "expected a running --resumable guest"
+        !parent.ephemeral && parent.state == "running",
+        "expected a running computer"
     );
     let temp = tempfile::Builder::new()
-        .prefix(".fork-")
+        .prefix(&format!(".fork-{}", disk::id()))
+        .rand_bytes(0)
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(home)?;
     let token = temp.path().file_name().unwrap().to_str().unwrap();
@@ -354,7 +349,6 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
     let branch_base: String;
     let mut base = None;
     let mut live = Live::new();
-    let mut boot = None;
     let mut internet = false;
     let backend = Backend::new(home)?;
     enum Restore {
@@ -373,9 +367,6 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             }
             "--memory" => live.memory = opts.next().context("expected MiB")?.parse()?,
             "--cpus" => live.cpus = opts.next().context("expected CPU count")?.parse()?,
-            "--boot" => boot = Some(Path::new(opts.next().context("expected kernel directory")?)),
-            "--resumable" => live.resumable = true,
-            "--ephemeral" => live.ephemeral = true,
             "--branch" | "--private-branch" | "--template-branch" if args.len() == 2 => {
                 let saved = if opt == "--template-branch" {
                     let name = opts.next().context("missing template name")?;
@@ -393,7 +384,6 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                     serde_json::from_slice(&fs::read(saved.join("config"))?)?;
                 base = Some(branch_base.as_str());
                 live.ephemeral = opt != "--branch";
-                live.resumable = !live.ephemeral;
                 source = Some(Restore::Branch(saved));
                 break;
             }
@@ -403,7 +393,6 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                 base = Some(checkpoint.as_str());
                 let base = checkpoint;
                 let saved = home.join(format!("{base}.sleep"));
-                live.resumable = true;
                 if !saved.try_exists()? {
                     let remote = portable::Image::open(&backend, home, base)?;
                     (live.memory, live.cpus, internet) = remote.config;
@@ -420,24 +409,18 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             _ => bail!("unknown option {opt}"),
         }
     }
-    let mut head = if live.ephemeral || name.bytes().any(|b| b.is_ascii_uppercase()) {
-        None
-    } else {
-        Some(disk::Head::read(&backend.store, name)?)
+    let mut head = (!live.ephemeral)
+        .then(|| disk::Head::read(&backend.store, name))
+        .transpose()?;
+    let resuming = matches!(source, Some(Restore::Local(..) | Restore::Shared(_)));
+    let origin = match &head {
+        Some(head) if !resuming => head.base(base)?,
+        _ => base.context("missing snapshot disk")?.to_owned(),
     };
-    let latest = head.as_ref().and_then(disk::Head::current);
-    let base = base.or(latest.as_deref()).unwrap_or("base");
-    ensure!(
-        !live.resumable || boot.is_none(),
-        "resumable guests require normal boot"
-    );
+    let base = origin.as_str();
     ensure!(
         (512..=65536).contains(&live.memory) && (1..=64).contains(&live.cpus),
         "expected 512–65536 MiB and 1–64 CPUs"
-    );
-    ensure!(
-        !(live.ephemeral && live.resumable),
-        "ephemeral sessions cannot suspend"
     );
     let interval = env::var("ORTAM_AUTOSAVE_SECS")
         .unwrap_or_else(|_| "300".into())
@@ -460,14 +443,11 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         "live sessions require long-lived S3 credentials"
     );
     let mut disk = Disk::open(backend.clone(), base, home, source.is_some())?;
-    let mut notice = "";
-    if let Some(key) = latest.as_deref()
-        && base != key
-        && (matches!(source, Some(Restore::Branch(_)))
-            || disk::hash(&backend.store.get(key)?) != disk.fingerprint()?)
-    {
-        head = None;
-        notice = " (detached, saves will not advance this environment)";
+    if resuming && let Some(key) = head.as_ref().and_then(disk::Head::current) {
+        ensure!(
+            disk::hash(&backend.store.get(&key)?) == disk.fingerprint()?,
+            "{name} has a different disk, resume under a new name"
+        );
     }
     let ram = backend.for_memory();
     let (memory, snapshot) = match source {
@@ -492,20 +472,9 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
     let io = serve_disk(dir, &disk)?;
     let listener = UnixListener::bind(dir.join("control"))?;
     listener.set_nonblocking(true)?;
-    let machine = if live.resumable {
-        portable::machine()?
-    } else {
-        String::new()
-    };
-    let mut vm = launch(dir, &mut live, internet, true, boot, snapshot).with_context(|| {
-        if base.contains('/') {
-            format!("starting {name} from disk revision {base}")
-        } else {
-            format!(
-                "starting guest from {base}, use ortam up {name} --from {base} for disk recovery"
-            )
-        }
-    })?;
+    let machine = portable::machine()?;
+    let mut vm =
+        launch(dir, &mut live, internet, snapshot).with_context(|| format!("starting {name}"))?;
 
     disk.check()?;
     disk.ready();
@@ -521,7 +490,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
     };
     let _ = writeln!(
         std::io::stdout(),
-        "{status} {name} in {:.2}s, {} compressed block bytes fetched{}{notice}",
+        "{status} {name} in {:.2}s, {} compressed block bytes fetched{}",
         started.elapsed().as_secs_f64(),
         backend.bytes(),
         if memory.is_some() {
@@ -558,10 +527,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         if let Err(e) = healthy {
             let _ = fs::remove_file(registry);
             if live.last.contains('/') {
-                bail!(
-                    "session failed: {e:#}. Last disk revision was {}",
-                    live.last
-                )
+                bail!("session failed: {e:#}. Unsaved changes were lost")
             }
             bail!("session failed: {e:#}. Restart from {}", live.last)
         }
@@ -651,8 +617,8 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             }
             if action == "fork" {
                 ensure!(
-                    live.resumable && !stopped && !internet && memory.is_none(),
-                    "fork needs a restricted local --resumable guest"
+                    !live.ephemeral && !stopped && !internet && memory.is_none(),
+                    "fork needs a local computer without internet"
                 );
                 let path = home.join(format!(".fork-{save}"));
                 fs::write(
@@ -668,7 +634,10 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                 });
             }
             if suspend {
-                ensure!(live.resumable && !stopped, "start with --resumable");
+                ensure!(
+                    !live.ephemeral && !stopped,
+                    "temporary workers cannot suspend"
+                );
                 ensure!(
                     memory.is_none() || action == "portable",
                     "this guest uses shared memory blocks, specify --portable or use stop for disk only"
@@ -752,11 +721,11 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             live.state = "unconfirmed".into();
             let _ = record(&live);
         }
-        if (result.is_ok() && action != "fork") || client.is_none() {
+        let publish = result.is_ok() && action != "fork";
+        if publish || client.is_none() {
             last = Instant::now();
         }
         let done = stop && result.is_ok();
-        let publish = result.is_ok() && action != "fork";
         let mut response = match result {
             Ok(_) if action == "fork" => format!("Captured {name}, parent {}", live.state),
             Ok(n) if suspend => match fs::File::open(home).and_then(|f| f.sync_all()) {
@@ -773,9 +742,6 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             {
                 response =
                     format!("Error: {response}. Latest revision of {name} unconfirmed: {e:#}");
-            }
-            if publish {
-                response.push_str(notice);
             }
             drop(release);
             let _ = writeln!(std::io::stderr(), "{response}");
@@ -800,30 +766,23 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         reply(response, None);
     }
 }
-pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {
+pub fn dispatch(args: &[String]) -> Result<ExitCode> {
     match args {
-        [cmd, mode, name, opts @ ..]
-            if cmd == "run" && matches!(mode.as_str(), "--from" | "--env") =>
-        {
-            let (source, boot, args) = match (mode.as_str(), opts) {
-                ("--from", [sep, _, ..]) if sep == "--" => {
-                    (Run::Disposable(name), None, &opts[1..])
+        [cmd, opts @ ..] if cmd == "run" => {
+            let (source, args) = match opts {
+                [flag, save, sep, _, ..] if flag == "--from" && sep == "--" => {
+                    (Run::Disposable(save), &opts[3..])
                 }
-                ("--from", [flag, path, sep, _, ..]) if flag == "--boot" && sep == "--" => {
-                    (Run::Disposable(name), Some(Path::new(path)), &opts[3..])
-                }
-                ("--env", [sep, _, ..]) if sep == "--" => {
-                    (Run::Environment(name, None), None, &opts[1..])
-                }
-                ("--env", [flag, base, sep, _, ..]) if flag == "--from" && sep == "--" => {
-                    (Run::Environment(name, Some(base)), None, &opts[3..])
+                [name, sep, _, ..] if sep == "--" => (Run::Environment(name, None), &opts[2..]),
+                [name, flag, save, sep, _, ..] if flag == "--from" && sep == "--" => {
+                    (Run::Environment(name, Some(save)), &opts[4..])
                 }
                 _ => bail!("{HELP}"),
             };
-            return Ok(Some(run_once(source, boot, args).unwrap_or_else(|e| {
+            return Ok(run_once(source, args).unwrap_or_else(|e| {
                 let _ = writeln!(std::io::stderr(), "ortam run: {e:#}");
                 ExitCode::from(125)
-            })));
+            }));
         }
         [cmd, name, image] if cmd == "import" => {
             valid(name)?;
@@ -854,10 +813,9 @@ pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {
                     && let Ok(vm) = current(&home, name)
                 {
                     println!(
-                        "{name}\t{}\t{}\t{}\t{}{}",
+                        "{name}\t{}\t{}\t{}{}",
                         vm.memory,
                         vm.cpus,
-                        vm.last,
                         vm.state,
                         if vm.ephemeral { "\tephemeral" } else { "" }
                     );
@@ -866,11 +824,7 @@ pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {
         }
         [cmd, name, opts @ ..] if cmd == "__run" => serve(&home()?, name, opts)?,
         [cmd, name] if cmd == "template" => template(&home()?, name)?,
-        [cmd, name, children @ ..]
-            if cmd == "fork" && children.first().is_none_or(|s| s != "--") =>
-        {
-            fork(&home()?, name, children)?
-        }
+        [cmd, name, children @ ..] if cmd == "fork" => fork(&home()?, name, children)?,
         [cmd, name, save] if cmd == "resume" => {
             start(&home()?, name, &["--resume".into(), save.clone()])?
         }
@@ -878,7 +832,7 @@ pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {
             ensure!(
                 opts.first().is_none_or(|s| !matches!(
                     s.as_str(),
-                    "--branch" | "--private-branch" | "--template-branch"
+                    "--branch" | "--private-branch" | "--template-branch" | "--resume"
                 )),
                 "{HELP}"
             );
@@ -903,14 +857,13 @@ pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {
                 cmd == "ssh" && std::io::stdin().is_terminal(),
             )
             .status()?;
-            return Ok(Some(ExitCode::from(status.code().unwrap_or(255) as u8)));
+            return Ok(ExitCode::from(status.code().unwrap_or(255) as u8));
         }
         [cmd, name, opts @ ..] if cmd == "save" || cmd == "stop" || cmd == "suspend" => {
-            valid(name)?;
             let vm = current(&home()?, name)?;
             if cmd == "stop" && opts.is_empty() && vm.ephemeral {
                 request(&vm, "discard", ".ephemeral", "Discarded ")?;
-                return Ok(Some(ExitCode::SUCCESS));
+                return Ok(ExitCode::SUCCESS);
             }
             let portable = matches!(opts,[_,flag] if cmd=="suspend" && flag=="--portable");
             let save = match opts {
@@ -920,7 +873,10 @@ pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {
                 _ => bail!("{HELP}"),
             };
             valid(&save)?;
-            ensure!(cmd != "suspend" || vm.resumable, "start with --resumable");
+            ensure!(
+                cmd != "suspend" || !vm.ephemeral,
+                "temporary workers cannot suspend"
+            );
             let action = if portable { "portable" } else { cmd };
             request(
                 &vm,
@@ -933,9 +889,9 @@ pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {
                 },
             )?;
         }
-        _ => return Ok(None),
+        _ => bail!("{HELP}"),
     }
-    Ok(Some(ExitCode::SUCCESS))
+    Ok(ExitCode::SUCCESS)
 }
 
 #[cfg(all(test, target_os = "linux"))]

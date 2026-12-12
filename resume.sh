@@ -6,14 +6,14 @@ d=$(mktemp -d)
 export ORTAM_HOME="$d/h" ORTAM_STORE="$d/store" ORTAM_KEY_FILE="$d/key"
 cleanup() {
   result=$?
-  for vm in dev a b c; do "$bin" stop "$vm" >/dev/null 2>&1 || true; done
+  for vm in dev a b c result history; do "$bin" stop "$vm" >/dev/null 2>&1 || true; done
   if [ "$result" -ne 0 ]; then find "$d" -name '*.log' -exec tail -20 {} \; ; fi
   rm -rf "$d"
 }
 trap cleanup EXIT
 openssl rand -hex 32 >"$ORTAM_KEY_FILE"
 "$bin" import base "$image"
-"$bin" up dev --resumable
+"$bin" up dev
 "$bin" exec dev -- sh -es <<'GUEST'
 test ! -d /sys/bus/virtio/drivers/virtio_balloon/virtio*
 cat /proc/sys/kernel/random/boot_id > before
@@ -40,7 +40,7 @@ for i in $(seq 1 10); do
 done
 test "${first##* }" = 1
 if "$bin" fork dev </dev/null 2>"$d/usage"; then exit 1; fi
-grep -q 'fork NAME CHILD' "$d/usage"
+grep -q 'fork NAME' "$d/usage"
 if "$bin" fork dev a a; then exit 1; fi
 if "$bin" fork dev dev; then exit 1; fi
 "$bin" exec dev -- sh -c 'echo start > branch; sync'
@@ -73,7 +73,7 @@ test "$(ask b)" = "${first% *} 4"
 if "$bin" resume replay branch-memory; then exit 1; fi
 test "$("$bin" exec dev -- cat branch)" = dev
 for vm in a b c; do "$bin" stop "$vm" "branch-$vm"; done
-"$bin" up a --from branch-a
+"$bin" up a
 test "$("$bin" exec a -- cat branch)" = a
 if "$bin" fork a b; then exit 1; fi
 "$bin" stop a
@@ -134,11 +134,11 @@ done
 "$bin" ps | grep '^c[[:space:]].*unsaved'
 "$bin" saves | cmp "$d/files-before-stop" -
 "$bin" stop c winner
-"$bin" up c --ephemeral --from winner
-test "$("$bin" exec c -- cat branch)" = c
-"$bin" stop c
+"$bin" up result --from winner
+test "$("$bin" exec result -- cat branch)" = c
+"$bin" stop result
 if "$bin" up a --ephemeral --template-branch 2>"$d/error"; then exit 1; fi
-grep -q 'missing template name' "$d/error"
+grep -q "unknown option" "$d/error"
 if "$bin" fork dev --from-template a; then exit 1; fi
 "$bin" template dev
 if "$bin" template dev; then exit 1; fi
@@ -249,8 +249,15 @@ if "$bin" resume dev recover; then exit 1; fi
 if "$bin" resume dev point4; then exit 1; fi
 export ORTAM_HOME="$d/h"
 if "$bin" resume dev point2; then exit 1; fi
-"$bin" up dev --from point2
-test "$("$bin" exec dev -- cat sequence)" = 2
-if "$bin" exec dev -- cmp before /proc/sys/kernel/random/boot_id; then exit 1; fi
-"$bin" stop dev
+if "$bin" up dev --from point2; then exit 1; fi
+"$bin" up history --from point2
+test "$("$bin" exec history -- cat sequence)" = 2
+if "$bin" exec history -- cmp before /proc/sys/kernel/random/boot_id; then exit 1; fi
+"$bin" suspend history untouched
+"$bin" run history -- sh -c 'echo changed >sequence'
+if "$bin" resume history untouched >"$d/error" 2>&1; then exit 1; fi
+grep -q 'different disk' "$d/error"
+"$bin" resume earlier untouched
+test "$("$bin" exec earlier -- cat sequence)" = 2
+"$bin" stop earlier
 echo PASS

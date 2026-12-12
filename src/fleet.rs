@@ -63,15 +63,6 @@ fn choose(hosts: &[&str]) -> Result<String> {
     anyhow::bail!("no reachable runners")
 }
 
-fn pooled_name(name: &str) -> Result<()> {
-    session::valid(name)?;
-    ensure!(
-        !name.bytes().any(|b| b.is_ascii_uppercase()),
-        "use lowercase environment names in a pool"
-    );
-    Ok(())
-}
-
 fn bind(path: &Path, name: &str, host: &str) -> Result<String> {
     let target = path.join(name);
     let mut tmp = tempfile::NamedTempFile::new_in(path)?;
@@ -88,10 +79,7 @@ fn bind(path: &Path, name: &str, host: &str) -> Result<String> {
 
 fn owner(hosts: &[&str], args: &[String]) -> Result<String> {
     let cmd = args[0].as_str();
-    ensure!(
-        cmd != "import",
-        "import the image on an explicit runner with --host"
-    );
+    ensure!(cmd != "import", "import the image on a runner");
     if matches!(cmd, "run" | "saves") {
         return choose(hosts);
     }
@@ -104,7 +92,7 @@ fn owner(hosts: &[&str], args: &[String]) -> Result<String> {
         session::HELP
     );
     let name = args.get(1).context(session::HELP)?;
-    pooled_name(name)?;
+    session::valid(name)?;
     let path = session::home()?.join("owners");
     let start = matches!(cmd, "up" | "resume");
     let host = match fs::read_to_string(path.join(name)) {
@@ -121,7 +109,6 @@ fn owner(hosts: &[&str], args: &[String]) -> Result<String> {
     if cmd == "fork" {
         let (_, children) = session::branches(name, &args[2..])?;
         for child in children {
-            pooled_name(child)?;
             if let Ok(owner) = fs::read_to_string(path.join(child)) {
                 ensure!(owner == host, "{child} belongs to another runner");
             }
@@ -140,47 +127,29 @@ fn owner(hosts: &[&str], args: &[String]) -> Result<String> {
 }
 
 pub fn route(args: &[String]) -> Result<Option<ExitCode>> {
-    #[derive(PartialEq)]
-    enum Target {
-        Runner,
-        Controller,
-        Pool,
-    }
-    if args.is_empty() || matches!(args, [flag] if flag=="--help" || flag=="-h") {
+    let (pooled, targets, remote) = if let Some(host) = env::var_os("ORTAM_CONTROLLER") {
+        ensure!(!args[0].starts_with('-'), "expected a command");
+        (
+            false,
+            host.into_string()
+                .map_err(|_| anyhow::anyhow!("invalid controller"))?,
+            args,
+        )
+    } else if let Some(pool) = env::var_os("ORTAM_POOL") {
+        let remote = match args {
+            [flag, rest @ ..] if flag == "--controller" => rest,
+            _ => args,
+        };
+        ensure!(!remote.is_empty(), "{}", session::HELP);
+        (
+            true,
+            pool.into_string()
+                .map_err(|_| anyhow::anyhow!("invalid pool"))?,
+            remote,
+        )
+    } else {
         return Ok(None);
-    }
-    let (target, targets, remote) = match args {
-        _ if env::var_os("ORTAM_CONTROLLER").is_some() => {
-            ensure!(
-                !args[0].starts_with("--"),
-                "unset ORTAM_CONTROLLER for direct administration"
-            );
-            (Target::Controller, env::var("ORTAM_CONTROLLER")?, args)
-        }
-        [flag, rest @ ..] if flag == "--controller" => {
-            ensure!(!rest.is_empty(), "{}", session::HELP);
-            (
-                Target::Pool,
-                env::var("ORTAM_POOL").context("configure the controller pool")?,
-                rest,
-            )
-        }
-        [flag, ..] if flag == "--pool" || flag == "--host" => {
-            ensure!(args.len() >= 3, "{}", session::HELP);
-            (
-                if flag == "--pool" {
-                    Target::Pool
-                } else {
-                    Target::Runner
-                },
-                args[1].clone(),
-                &args[2..],
-            )
-        }
-        _ if env::var_os("ORTAM_POOL").is_some() => (Target::Pool, env::var("ORTAM_POOL")?, args),
-        _ => return Ok(None),
     };
-    let pooled = target == Target::Pool;
     if pooled {
         let home = env::var_os("ORTAM_HOME").context("set ORTAM_HOME on the controller")?;
         let root = Path::new(&home);
@@ -190,7 +159,7 @@ pub fn route(args: &[String]) -> Result<Option<ExitCode>> {
         );
     }
     let hosts: Vec<_> = targets.split(',').collect();
-    ensure!(pooled || hosts.len() == 1, "--host expects one runner");
+    ensure!(pooled || hosts.len() == 1, "expected one controller");
     for host in &hosts {
         ensure!(
             !host.is_empty()
@@ -226,7 +195,7 @@ pub fn route(args: &[String]) -> Result<Option<ExitCode>> {
         targets
     };
     let tty = remote[0] == "ssh" && std::io::stdin().is_terminal();
-    let entry = if target == Target::Controller {
+    let entry = if !pooled {
         "ortam --controller"
     } else {
         "ortam"

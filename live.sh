@@ -88,4 +88,11 @@ GUEST
 result=$("$bin" exec dev -- cat note)
 test "$result" = later
 "$bin" stop dev
+"$bin" run --env build --from point -- sh -ec 'test "$(cat note)" = changed; echo one > note'
+if "$bin" run --env build --from point -- true; then exit 1; fi
+code=0
+ORTAM_HOME="$d/a" "$bin" run --env build -- sh -ec 'test "$(cat note)" = one; echo bad > note; exit 42' || code=$?
+test "$code" = 42
+ORTAM_HOME="$d/a" "$bin" run --env build -- sh -ec 'test "$(cat note)" = one; echo two > note'
+test -z "$("$bin" ps)"
 echo PASS

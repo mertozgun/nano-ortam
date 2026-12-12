@@ -1,86 +1,102 @@
 # nano Ortam
 
-Give two people or agents the same Linux computer. Keep both results.
+Run a Linux computer, save its disk, and start independent copies on any compatible runner.
 
 ```sh
-ortam debian.qcow2 project -- sh -c 'echo hello > note'
-ortam project alice -- sh -c 'echo Alice >> note'
-ortam project bob -- sh -c 'echo Bob >> note'
-ortam alice review
+ortam up dev
+ortam exec dev -- sh -c 'echo hello > note'
+ortam save dev project
+ortam up alice --from project
+ortam exec alice -- cat note
 ```
 
-In the shell, run `cat note`. You'll see `hello` and `Alice`. Type `exit` to save as `review`. The original project and Bob's copy stay unchanged.
+Both computers stay running. Use `ortam ssh dev` for a shell. An agent can run commands while you work. Exiting the shell leaves the computer running. Use `ortam stop dev final` and `ortam stop alice` to shut them down and save.
 
-## Install
+## First run
 
-On **Ubuntu 24.04 x86-64**, install the runtime tools. If `/dev/kvm` exists, your account needs read and write access, usually through the `kvm` group. Without the device, Ortam uses slower software emulation.
+Use trusted workloads, images and runners. The guest has sudo. Allow several GiB of free space.
+
+**Ubuntu 24.04 x86-64** needs access to `/dev/kvm` for fast boots. Software emulation can take minutes.
 
 ```sh
-sudo apt install qemu-system-x86 qemu-utils genisoimage openssh-client curl libdigest-sha-perl util-linux
+sudo apt install qemu-system-x86 qemu-utils genisoimage openssh-client curl libdigest-sha-perl util-linux libcurl4-openssl-dev pkg-config
 ```
 
-On **Apple Silicon**, install QEMU with `brew install qemu`. Use QEMU 11.1 or later. Build from source with stable Rust. The optional Apple Silicon binary has an ad hoc signature and no Apple notarization, so macOS may block it.
+**Apple Silicon** needs QEMU 11.1 or later. Run `brew install qemu`. Prefer a source build on macOS because the release binary has an ad hoc signature and lacks notarization.
 
-To build on either platform, clone the repo and run `cargo install --locked --path .` with stable Rust. Keep the checkout open for the next step.
+Build from this checkout with stable Rust using `cargo install --locked --path .`. Alternatively, download the matching binary and `image.sh` from [Releases](https://github.com/mertozgun/nano-ortam/releases). Install the binary as `ortam` in your PATH.
 
-For a **Linux binary install**, download `image.sh` and `ortam-linux-x86_64` from [Releases](https://github.com/mertozgun/nano-ortam/releases). From the download directory, run
+Choose a new private directory. Generate a key once and back it up separately. Losing this key makes the saves unreadable.
 
 ```sh
-mkdir -p "$HOME/.local/bin"
-install -m 755 ortam-linux-x86_64 "$HOME/.local/bin/ortam"
-export PATH="$HOME/.local/bin:$PATH"
+export ORTAM_STORE="$HOME/.nano-ortam/store"
+export ORTAM_KEY_FILE="$HOME/.nano-ortam/key"
+mkdir -p -m 700 "$HOME/.nano-ortam"
+(umask 077 && set -C && openssl rand -hex 32 > "$ORTAM_KEY_FILE")
+sh image.sh
+ortam import base debian.qcow2
 ```
 
-## Create the store
+The script verifies a pinned Debian 13 image. Import it once per store and CPU architecture. Keep the two exports in your shell. Now run the example above.
 
-From the directory containing `image.sh`, run
+## Storage and runners
+
+| Layout | Setup |
+| --- | --- |
+| One machine | Use the directory above or an independent mounted volume. |
+| One disposable runner | Set the S3 variables below before import. Keep the key outside the runner too. |
+| Two or more runners | Install Ortam on each. Give them the same store and key. Use separate local caches. |
+
+For S3, use a private bucket with path-style access, HTTPS, and conditional writes (`If-None-Match: *`). Set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in the runner's environment. Use long-lived credentials scoped to this store with read, write and list permissions. Live sessions cannot refresh temporary credentials.
 
 ```sh
-export ORTAM_STORE="$HOME/.local/share/ortam"
-mkdir -p -m 700 "$ORTAM_STORE"
-script="$PWD/image.sh"
-(cd "$ORTAM_STORE" && sh "$script")
+export ORTAM_STORE=s3://YOUR-BUCKET/amd64
+export AWS_ENDPOINT_URL_S3=https://nbg1.your-objectstorage.com
+export AWS_REGION=nbg1
 ```
 
-The script verifies the Debian 13 cloud image against a pinned SHA-512 checksum. The examples above now work from any directory in this terminal.
-
-## Bring a project
+Remote commands use your SSH config. Verify that `ssh a ortam saves` and `ssh b ortam saves` see the same checkpoints from a noninteractive shell. Configure storage on the runners. The client sends command arguments over SSH.
 
 ```sh
-git archive HEAD | ortam debian.qcow2 source -- tar xf -
-ortam source tests -- python3 -m unittest discover
-ortam tests inspect
+ortam --host a up dev --memory 2048 --cpus 2
+ortam --host a save dev project
+ortam --pool a,b up review --from project
+ortam --pool a,b ps
+ortam --host b exec review -- pwd
 ```
 
-Standard input, output and error go through SSH. Run a whole task per boot. Normal exits from 0 to 254 save the disk and return the command's status. SSH cannot distinguish exit 255, a signal and a lost connection. These leave the disk unpublished. Ortam errors return 1, so check the `Saved` message even if the command fails.
+Use the printed runner for subsequent commands. Names belong to a runner. A pool chooses the reachable runner with the least guest RAM assigned among those where the name is free. It doesn't check physical capacity or coordinate concurrent placements. If SSH drops, check `ps` and `saves` before retrying. After losing A, run `ortam --host b up replacement --from project`.
 
-If publication fails after shutdown, Ortam prints a private temporary directory. Before it expires, keep the parent mounted at the same path and copy the result to a fresh destination with `qemu-img convert -f qcow2 -O qcow2 /path/to/temporary/disk rescued.qcow2`. Set `umask 077` first. Interrupted runs can leave incomplete disks.
+## Speed
 
-## Separate storage from compute
+Keep a session running for repeated commands. Defaults are 2 CPUs, 1 GiB RAM and the image's 3 GiB disk. Networking is restricted by default. Adding `--internet` also permits access to networks and services reachable from the host, potentially including metadata services. Use it only with trusted code.
 
-`ortam BASE NEW [-- COMMAND ...]` takes two names in one directory. Set `ORTAM_STORE` on each runner. It defaults to the current directory.
-
-- **One laptop** — use a local directory.
-- **Replace a server** — put the directory on an independent volume. Unmount it after shutdown and attach it to the next server. The mount path can change.
-- **Several runners** — mount the same trusted filesystem on each. It must support hard links, file and directory sync and consistent reads. Use the same filesystem user ID on all runners. Disks are owner-readable only. Give every output a new name. Concurrent saves to one name can have only one winner.
-
-The VM reads unchanged blocks from the store on demand. It writes changes to local temporary space. After shutdown, Ortam copies only the new layer into the store, records its parent by name and publishes it without overwriting an existing file. A lost runner loses unfinished work. Only a store outside the runner protects completed saves against runner loss.
-
-Keep parents unchanged and in place. Copy the whole directory between compatible machines of the same CPU architecture. To export a single result without its parents, use a fresh destination.
+To skip firmware and the bootloader, extract a matching kernel once from a trusted running guest on the same host.
 
 ```sh
-umask 077
-qemu-img convert -f qcow2 -O qcow2 "$ORTAM_STORE/alice" standalone.qcow2
+mkdir -m 700 boot
+kernel=$(ortam exec dev -- uname -r)
+for f in vmlinuz initrd.img; do
+  ortam exec dev -- sudo cat "/boot/$f-$kernel" > "boot/$f"
+done
+ortam up fast --from project --boot boot
 ```
 
-Use trusted disks, runners and workloads. Disks are unencrypted. Anyone who can read the store can read their contents. Guests have sudo, 2 virtual CPUs, 1 GiB RAM, a 3 GiB disk including Debian, and no outbound internet. Bring dependencies with your project. Files survive, processes end. Interrupting the CLI can leave private scratch files in the system temporary directory. There is no automatic backup.
+This pins the kernel and assumes the Debian root partition is `/dev/vda1`. After a kernel upgrade, boot normally and repeat with a fresh directory. An incompatible kernel can fail to boot or load modules.
 
-## Check
+## What survives
 
-Run this from the checkout or download `check.sh` from the same release.
+- `save` syncs the guest, freezes a copy of changed blocks and uploads while the guest continues. Treat the result like a disk after power loss. Stop applications first for a consistent application backup. `stop` waits for shutdown before saving.
+- `saves` lists immutable names. Each encrypted disk map references compressed 2 MiB blocks. The runner fetches missing blocks on demand and preloads blocks used during the previous boot. Only completed saves survive runner loss. RAM, processes and open connections end.
+- `ps` shows name, MiB, CPUs, last checkpoint and state. Automatic saves run every 300 seconds by default. Set `ORTAM_AUTOSAVE_SECS=0` before starting to disable them. Check `$ORTAM_HOME/NAME.log` for failures. If the state is `unsaved`, fix storage and retry `ortam stop NAME NEW_NAME`.
+- A terminal disk error or VM crash loses unsaved work. Restart from the last confirmed name. The local working disk and cache are plaintext under `ORTAM_HOME` (default `~/.nano-ortam`, mode 700). Protect runner storage. Cache and store usage grow over time. You can clear the local cache when all sessions are stopped. Never expire individual store blocks. Multiple saves can share them.
+
+The [v0.1 command](https://github.com/mertozgun/nano-ortam/tree/v0.1.0) still works with a separate local directory of unencrypted qcow2 files. To bring one forward, import the image with its parent files in place.
+
+## Verify
 
 ```sh
-BIN=ortam sh check.sh "$ORTAM_STORE/debian.qcow2"
+cargo test --locked --release
+BIN=ortam sh live.sh debian.qcow2
+BIN=ortam sh check.sh debian.qcow2
 ```
-
-The check boots real VMs, moves a three-layer store, boots a standalone export, and races two writers. Allow several GiB of temporary space.

@@ -7,4 +7,7 @@ sh image.sh
 cargo build --release --locked
 cp target/release/ortam .
 ./ortam import base debian.qcow2
-bash gentle.sh
+mkdir report
+printf '%s\n' '#!/bin/sh' 'exec /usr/bin/qemu-system-x86_64 "$@" -device virtio-balloon-pci,free-page-reporting=on' > report/qemu-system-x86_64
+chmod +x report/qemu-system-x86_64
+python3 -u released.py

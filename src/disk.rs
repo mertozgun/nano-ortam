@@ -246,10 +246,11 @@ impl Head {
     pub fn load(&self, backend: &Backend, home: &Path, recover: bool) -> Result<(Manifest, Phase)> {
         let key = self.current().context("no computer to recover")?;
         let (disk, state): (Manifest, Phase) = serde_json::from_slice(&backend.store.get(&key)?)?;
+        if recover {
+            ensure!(!matches!(state, Phase::Stopped), "computer already stopped");
+            return Ok((disk, Phase::Stopped));
+        }
         if let Phase::Running(token) = state {
-            if recover {
-                return Ok((disk, Phase::Stopped));
-            }
             let pending = format!("pending/{token}");
             if home.join(&pending).try_exists()? {
                 return Ok(serde_json::from_slice(
@@ -258,7 +259,6 @@ impl Head {
             }
             anyhow::bail!("computer already claimed; fence the runner before disk recovery")
         }
-        ensure!(!recover, "recovery requires an outstanding claim");
         Ok((disk, state))
     }
     fn publish(&mut self, backend: &Backend, manifest: &Manifest) -> Result<()> {
@@ -288,30 +288,29 @@ impl Head {
         })?;
         Ok((count, target, conflict))
     }
-    pub fn suspend(
-        &mut self,
-        disk: &Disk,
+    pub fn prepare_suspend(
+        &self,
+        disk: &mut Disk,
         home: &Path,
         image: crate::portable::Image,
-    ) -> Result<()> {
+    ) -> Result<(String, String, Vec<u8>)> {
         let Phase::Running(token) = &self.phase else {
             anyhow::bail!("missing claim")
         };
-        let store = &disk.work.backend.store;
-        let data = serde_json::to_vec(&(
-            &*disk.saved.lock().unwrap(),
-            Phase::Suspended(Box::new(image)),
-        ))?;
-        if let Err(e) = store.put(&self.next()?, &data) {
-            store
-                .pending(home)
-                .put(&format!("pending/{token}"), &data)
-                .with_context(|| {
-                    format!("publication failed ({e}), local recovery record failed")
-                })?;
-            return Err(e).context("VM stopped; retry up on this runner");
-        }
-        Ok(())
+        let next = self.next()?;
+        let key = format!("pending/{token}");
+        let mut data = Vec::new();
+        disk.update(home, |backend, manifest| {
+            data = serde_json::to_vec(&(manifest, Phase::Suspended(Box::new(image))))?;
+            let local = backend.store.pending(home);
+            if let Err(e) = local.put(&key, &data)
+                && !local.get(&key).is_ok_and(|bytes| bytes == data)
+            {
+                return Err(e);
+            }
+            Ok(())
+        })?;
+        Ok((next, key, data))
     }
     pub fn advance(&mut self, disk: &Disk) -> Result<()> {
         self.publish(&disk.work.backend, &disk.saved.lock().unwrap())

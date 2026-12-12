@@ -74,24 +74,26 @@ impl Monitor {
         }
     }
 }
-pub enum Source<'a> {
+pub enum Source {
+    Boot,
     Branch,
-    Wake(&'a mut dyn FnMut() -> Result<()>),
+    Wake,
 }
-pub fn restore(dir: &Path, source: Source<'_>) -> Result<()> {
+pub fn start(dir: &Path, source: Source, claim: impl FnOnce() -> Result<()>) -> Result<()> {
     let mut m = Monitor::open(dir)?;
-    m.share_memory()?;
-    m.migrate("migrate-incoming")?;
-    m.require_paused()?;
-    let branch = matches!(source, Source::Branch);
-    if let Source::Wake(claim) = source {
-        claim().context("cannot claim computer")?;
-    }
-    m.call("cont", json!({})).context(if branch {
-        "branch execution unconfirmed"
+    if matches!(source, Source::Boot) {
+        let state = m.call("query-status", json!({}))?;
+        ensure!(
+            state["status"] == "prelaunch",
+            "expected fresh VM, got {state}"
+        );
     } else {
-        "snapshot consumed, execution unconfirmed"
-    })?;
+        m.share_memory()?;
+        m.migrate("migrate-incoming")?;
+        m.require_paused()?;
+    }
+    claim().context("cannot claim computer")?;
+    m.call("cont", json!({})).context("execution unconfirmed")?;
     Ok(())
 }
 pub fn freeze(dir: &Path, restart: bool, save: impl FnOnce() -> Result<usize>) -> Result<usize> {
@@ -178,10 +180,9 @@ fn failed_vm_cannot_publish_or_consume_a_checkpoint() -> Result<()> {
             let saved = dir.join("saved");
             let err = if incoming {
                 fs::create_dir(&saved)?;
-                restore(
-                    dir,
-                    Source::Wake(&mut || fs::remove_dir(&saved).map_err(Into::into)),
-                )
+                start(dir, Source::Wake, || {
+                    fs::remove_dir(&saved).map_err(Into::into)
+                })
                 .unwrap_err()
             } else {
                 freeze(dir, true, || panic!("published failed VM")).unwrap_err()

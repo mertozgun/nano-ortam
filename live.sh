@@ -6,6 +6,7 @@ d=$(mktemp -d)
 export ORTAM_HOME="$d/a" ORTAM_STORE="$d/store" ORTAM_KEY_FILE="$d/key"
 cleanup() {
   result=$?
+  ORTAM_STORE="$d/isolate" ORTAM_HOME="$d/recovery" "$bin" stop dev >/dev/null 2>&1 || true
   for home in "$d/a" "$d/b"; do
     ORTAM_HOME=$home "$bin" stop build >/dev/null 2>&1 || true
     ORTAM_HOME=$home "$bin" stop earlier >/dev/null 2>&1 || true
@@ -87,6 +88,15 @@ done
 test "$("$bin" saves)" = base
 status=0
 if ORTAM_HOME="$d/read" "$bin" run dev -- true; then exit 1; fi
+mkdir "$d/isolate"
+ln -s "$ORTAM_STORE/blocks" "$d/isolate/blocks"
+cp -R "$ORTAM_STORE/env-dev" "$d/isolate/"
+recovery() {
+  ORTAM_STORE="$d/isolate" ORTAM_HOME="$d/recovery" "$bin" "$@"
+}
+recovery up dev --recover
+test "$(recovery exec dev -- cat /opt/proof)" = original
+recovery stop dev
 "$bin" save dev point
 marker=$(ORTAM_HOME="$d/read" "$bin" run --from point -- sh -ec 'cat /opt/proof; exit 42') || status=$?
 test "$status" = 42

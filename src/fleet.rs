@@ -96,7 +96,9 @@ fn owner(hosts: &[&str], args: &[String]) -> Result<String> {
     session::valid(name)?;
     let path = session::home()?.join("owners");
     let start = cmd == "up";
-    let host = match fs::read_to_string(path.join(name)) {
+    let template = format!(".template-{name}");
+    let from_template = cmd == "fork" && args.get(2).is_some_and(|s| s == "--from-template");
+    let host = match fs::read_to_string(path.join(if from_template { &template } else { name })) {
         Ok(host) => host,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && start => {
             bind(&path, name, &choose(hosts)?)?
@@ -121,7 +123,13 @@ fn owner(hosts: &[&str], args: &[String]) -> Result<String> {
             );
         }
     }
-    if start || cmd == "fork" {
+    if cmd == "template" {
+        ensure!(
+            bind(&path, &template, &host)? == host,
+            "template belongs to another runner"
+        );
+    }
+    if start || cmd == "fork" || cmd == "template" {
         fs::File::open(path)?.sync_all()?;
     }
     Ok(host)
@@ -173,7 +181,10 @@ pub fn route(args: &[String]) -> Result<ExitCode> {
             return Ok(ExitCode::SUCCESS);
         }
         if let [cmd, name, rest @ ..] = remote
-            && matches!(cmd.as_str(), "up" | "suspend" | "fork")
+            && matches!(
+                cmd.as_str(),
+                "up" | "suspend" | "fork" | "template" | "stop"
+            )
         {
             let mut names = vec![name];
             if cmd == "fork" {
@@ -189,7 +200,7 @@ pub fn route(args: &[String]) -> Result<ExitCode> {
             let status = ssh(&owner(&hosts, remote)?, false)
                 .arg(format!("ortam {}", shell_words(remote)))
                 .status()?;
-            if status.success() && cmd == "suspend" {
+            if status.success() && matches!(cmd.as_str(), "suspend" | "stop") {
                 let path = root.join("owners");
                 fs::remove_file(path.join(name))?;
                 fs::File::open(path)?.sync_all()?;

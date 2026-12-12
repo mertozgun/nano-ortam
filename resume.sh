@@ -6,8 +6,9 @@ d=$(mktemp -d)
 export ORTAM_HOME="$d/h" ORTAM_STORE="$d/store" ORTAM_KEY_FILE="$d/key"
 cleanup() {
   result=$?
+  ORTAM_STORE="$d/isolate" ORTAM_HOME="$d/recovery" "$bin" stop three >/dev/null 2>&1 || true
   chmod 700 "$ORTAM_STORE/blocks" 2>/dev/null || true
-  for vm in online dev a b c one two three result history earlier; do "$bin" stop "$vm" >/dev/null 2>&1 || true; done
+  for vm in afterwake online dev a b c one two three result history earlier; do "$bin" stop "$vm" >/dev/null 2>&1 || true; done
   if [ "$result" -ne 0 ]; then find "$d" -name '*.log' -exec tail -20 {} \; ; fi
   rm -rf "$d"
 }
@@ -74,6 +75,15 @@ done
 if "$bin" fork dev one 2>"$d/conflict"; then exit 1; fi
 grep -q 'already in use' "$d/conflict"
 if grep -q Captured "$d/conflict"; then exit 1; fi
+mkdir "$d/isolate"
+ln -s "$ORTAM_STORE/blocks" "$d/isolate/blocks"
+cp -R "$ORTAM_STORE/env-three" "$d/isolate/"
+recovery() {
+  ORTAM_STORE="$d/isolate" ORTAM_HOME="$d/recovery" "$bin" "$@"
+}
+recovery up three --recover
+test "$(recovery exec three -- cat branch)" = start
+recovery stop three
 "$bin" suspend two
 "$bin" up two
 test "$(ask two)" = "${first% *} 4"
@@ -199,7 +209,10 @@ check_clock
 for n in 2 3 4 5; do
   "$bin" exec dev -- sh -c "echo $n > sequence"
   if [ "$n" = 5 ]; then
-    if "$bin" fork dev refused; then exit 1; fi
+    "$bin" fork dev --ephemeral afterwake
+    test "$("$bin" exec afterwake -- cat sequence)" = 5
+    test "$(ask afterwake)" = "${first% *} 5"
+    "$bin" stop afterwake
     if "$bin" suspend dev implicit; then exit 1; fi
     test ! -e "$ORTAM_STORE/ram/implicit"
   fi
@@ -245,6 +258,11 @@ for n in 2 3 4 5; do
   "$bin" exec dev -- cmp before /proc/sys/kernel/random/boot_id
   check_clock
 done
+mkdir -p "$ORTAM_HOME/pending"
+chmod 500 "$ORTAM_HOME/pending"
+if "$bin" suspend dev; then exit 1; fi
+chmod 700 "$ORTAM_HOME/pending"
+test "$("$bin" exec dev -- cat sequence)" = 5
 mv "$ORTAM_STORE/env-dev" "$d/held"
 touch "$ORTAM_STORE/env-dev"
 if "$bin" suspend dev; then exit 1; fi
@@ -271,9 +289,11 @@ if "$bin" run history -- sh -c 'echo changed >sequence'; then exit 1; fi
 "$bin" up earlier --from untouched
 test "$("$bin" exec earlier -- cat sequence)" = 2
 "$bin" stop earlier
-"$bin" up history
+"$bin" up history --recover
+if "$bin" exec history -- cmp before /proc/sys/kernel/random/boot_id; then exit 1; fi
 test "$("$bin" exec history -- cat sequence)" = 2
 "$bin" stop history
+if "$bin" up history --recover; then exit 1; fi
 if [ -c /dev/kvm ]; then
   "$bin" up online --memory 768 --internet --cpus 1
   "$bin" exec online -- sh -ec 'test -d /sys/bus/virtio/drivers/virtio_balloon/virtio*'

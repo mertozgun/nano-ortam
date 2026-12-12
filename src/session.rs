@@ -167,7 +167,7 @@ fn run_once(source: Run<'_>, args: &[String]) -> Result<ExitCode> {
     seed(dir)?;
     let mut live = Live::new();
     live.ephemeral = true;
-    let mut vm = launch(dir, &mut live, false, None)?;
+    let mut vm = launch(dir, &mut live, false, None, || Ok(()))?;
     disk.check()?;
     disk.ready();
     let mut child = ChildGuard(guest_command(dir, &live.port, args, false).spawn()?);
@@ -437,6 +437,9 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
     if let Some(saved) = &branch {
         stage_local(saved, dir, &live, &disk)?;
         disk.inherit(saved)?;
+        if !live.ephemeral {
+            disk.snapshot(home)?;
+        }
     } else if memory.is_none() {
         seed(dir)?;
     }
@@ -444,21 +447,23 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
     let listener = UnixListener::bind(dir.join("control"))?;
     listener.set_nonblocking(true)?;
     let machine = portable::machine()?;
-    let mut claim = || -> Result<()> {
+    let claim = || -> Result<()> {
         if let Some(h) = head.as_mut() {
             h.phase = Phase::Running(disk::id());
-            h.advance(&disk).context("could not claim computer")?;
+            h.advance(&disk)?;
+            checkpoint = h.current().unwrap();
         }
         Ok(())
     };
-    let snapshot = if memory.is_some() {
-        Some(resume::Source::Wake(&mut claim))
+    let source = if memory.is_some() {
+        resume::Source::Wake
+    } else if branch.is_some() {
+        resume::Source::Branch
     } else {
-        claim()?;
-        branch.map(|_| resume::Source::Branch)
+        resume::Source::Boot
     };
-    let mut vm =
-        launch(dir, &mut live, internet, snapshot).with_context(|| format!("starting {name}"))?;
+    let mut vm = launch(dir, &mut live, internet, Some(source), claim)
+        .with_context(|| format!("starting {name}"))?;
 
     disk.check()?;
     disk.ready();
@@ -613,8 +618,8 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             }
             if action == "fork" {
                 ensure!(
-                    !live.ephemeral && !stopped && !internet && memory.is_none(),
-                    "fork needs a local computer without internet"
+                    !live.ephemeral && !stopped && !internet,
+                    "fork needs a persistent computer without internet"
                 );
                 let path = home.join(format!(".fork-{save}"));
                 fs::write(
@@ -649,8 +654,11 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                         memory.as_mut(),
                         &machine,
                     )?;
-                    disk.snapshot(home)?;
-                    prepared = Some(img);
+                    prepared = Some(
+                        head.as_ref()
+                            .context("missing computer")?
+                            .prepare_suspend(&mut disk, home, img)?,
+                    );
                     Ok(0)
                 });
             }
@@ -741,13 +749,16 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         };
         if done {
             drop(vm);
-            if let Some(img) = prepared
-                && let Err(e) = head
-                    .as_mut()
-                    .context("missing computer")?
-                    .suspend(&disk, home, img)
-            {
-                response = format!("Error: suspension unconfirmed: {e:#}");
+            if let Some((next, key, data)) = prepared {
+                match backend.store.put(&next, &data) {
+                    Ok(()) => {
+                        let _ = fs::remove_file(home.join(key));
+                    }
+                    Err(e) => {
+                        response =
+                            format!("Error: suspension unconfirmed, retry up on this runner: {e:#}")
+                    }
+                }
             }
             let _ = fs::remove_file(registry);
 

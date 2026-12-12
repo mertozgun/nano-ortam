@@ -253,13 +253,14 @@ fn launch(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .spawn()?);
+    let resuming = source.is_some();
     if let Some(source) = source {
         resume::restore(dir, source)?;
     }
     let deadline = Instant::now() + Duration::from_secs(if accel == "tcg" { 420 } else { 120 });
     loop {
         ensure!(vm.0.try_wait()?.is_none(), "VM exited before login");
-        if ready(dir, &port, source.is_some())? {
+        if ready(dir, &port, resuming)? {
             break;
         }
         if Instant::now() > deadline {

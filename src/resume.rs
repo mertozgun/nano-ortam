@@ -66,9 +66,8 @@ impl Monitor {
         }
     }
 }
-#[derive(Clone, Copy)]
 pub enum Source<'a> {
-    Local(&'a Path),
+    Local(std::path::PathBuf, fs::File),
     Shared(&'a crate::store::Store, &'a str),
 }
 pub fn restore(dir: &Path, source: Source<'_>) -> Result<()> {
@@ -79,7 +78,7 @@ pub fn restore(dir: &Path, source: Source<'_>) -> Result<()> {
         Source::Shared(store, name) => store
             .put(&format!("claims/{name}"), b"consumed")
             .context("cannot claim snapshot, already resumed or storage unavailable")?,
-        Source::Local(source) => {
+        Source::Local(source, _lock) => {
             fs::rename(source, dir.join("consumed"))?;
             fs::File::open(dir.parent().context("missing home")?)?.sync_all()?;
         }

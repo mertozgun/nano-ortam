@@ -78,6 +78,14 @@ impl Backend {
         tmp.persist(cache.join(hash))?;
         Ok(())
     }
+    fn key(&self, block: &Block) -> String {
+        let prefix = if self.cache.is_some() {
+            "blocks"
+        } else {
+            "pages"
+        };
+        format!("{prefix}/{}", block.id)
+    }
     fn fetch(&self, block: &Block) -> Result<Vec<u8>> {
         let bytes = match self
             .cache
@@ -86,7 +94,7 @@ impl Backend {
         {
             Some(data) if hash(&data) == block.hash => data,
             _ => {
-                let data = self.store.get(&format!("blocks/{}", block.id))?;
+                let data = self.store.get(&self.key(block))?;
                 self.fetched.fetch_add(data.len() as u64, Ordering::Relaxed);
                 ensure!(hash(&data) == block.hash, "wrong block contents");
                 let _ = self.cache(&block.hash, &data);
@@ -108,7 +116,7 @@ impl Backend {
             id: id(),
             hash: hash(&data),
         };
-        self.store.put(&format!("blocks/{}", block.id), &data)?;
+        self.store.put(&self.key(&block), &data)?;
         let _ = self.cache(&block.hash, &data);
         Ok(Some(block))
     }
@@ -185,13 +193,13 @@ pub struct Disk {
 impl Disk {
     pub fn open(backend: Backend, name: &str, dir: &Path, resuming: bool) -> Result<Self> {
         let m: Manifest = serde_json::from_slice(&backend.store.get(&format!("saves/{name}"))?)?;
+        Self::mapped(backend, m, dir, resuming)
+    }
+    pub fn mapped(backend: Backend, m: Manifest, dir: &Path, resuming: bool) -> Result<Self> {
         ensure!(
             m.version == 1 && m.arch == std::env::consts::ARCH,
             "incompatible checkpoint"
         );
-        Self::mapped(backend, m, dir, resuming)
-    }
-    pub fn mapped(backend: Backend, m: Manifest, dir: &Path, resuming: bool) -> Result<Self> {
         let n = m.blocks.len();
         ensure!(
             (1..=MAX_BLOCKS).contains(&n) && m.hot.iter().all(|&i| i < n),

@@ -8,6 +8,7 @@ const FILES: [&str; 4] = ["client", "known", "seed.iso", "devices"];
 
 #[derive(Serialize, Deserialize)]
 pub struct Image {
+    version: u8,
     pub config: (u32, u32, bool),
     machine: String,
     disk: String,
@@ -19,17 +20,44 @@ pub fn machine() -> Result<String> {
     let out = clean(Command::new(format!("qemu-system-{}", env::consts::ARCH)).arg("--version"))
         .output()?;
     ensure!(out.status.success(), "cannot identify QEMU");
+    #[cfg(target_os = "linux")]
+    let cpu = if Path::new("/dev/kvm").exists() {
+        fs::read_to_string("/proc/cpuinfo")?
+            .lines()
+            .take_while(|l| !l.is_empty())
+            .filter(|l| {
+                l.starts_with("model name")
+                    || l.starts_with("flags")
+                    || l.starts_with("Features")
+                    || l.starts_with("CPU part")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        "tcg".into()
+    };
+    #[cfg(target_os = "macos")]
+    let cpu = String::from_utf8(
+        clean(Command::new("sysctl").args(["-n", "machdep.cpu.brand_string"]))
+            .output()?
+            .stdout,
+    )?;
+    ensure!(!cpu.is_empty(), "cannot identify CPU");
     Ok(format!(
         "{}:{}:{}:{}",
         env::consts::OS,
         env::consts::ARCH,
-        Path::new("/dev/kvm").exists(),
+        cpu,
         String::from_utf8(out.stdout)?
     ))
 }
 
 impl Image {
     pub fn open(backend: &Backend, name: &str) -> Result<Self> {
+        backend
+            .store
+            .absent(&format!("claims/{name}"))
+            .context("snapshot consumed or claim unavailable")?;
         let image: Self = serde_json::from_slice(
             &backend
                 .store
@@ -37,8 +65,8 @@ impl Image {
                 .context("no usable portable snapshot")?,
         )?;
         ensure!(
-            image.machine == machine()?,
-            "incompatible QEMU or accelerator"
+            image.version == 1 && image.machine == machine()?,
+            "incompatible snapshot, QEMU or CPU"
         );
         Ok(image)
     }
@@ -54,7 +82,7 @@ impl Image {
             )?;
             ensure!(len <= LIMIT, "oversized {file}");
         }
-        let ram = Disk::mapped(backend.clone(), self.memory, dir, true)?;
+        let ram = Disk::mapped(backend.clone(), self.memory, dir, false)?;
         ensure!(
             ram.size() == u64::from(self.config.0) << 20,
             "wrong RAM size"
@@ -73,7 +101,7 @@ impl Image {
             Some(m) => m.snapshot(dir, backend)?,
             None => backend.image(&fs::File::open(dir.join("memory"))?)?,
         };
-        let files = FILES.map(|_| format!("blocks/{}", disk::id()));
+        let files = FILES.map(|_| format!("pages/{}", disk::id()));
         for (file, key) in FILES.into_iter().zip(&files) {
             let input = fs::File::open(dir.join(file))?;
             ensure!(input.metadata()?.len() <= LIMIT, "oversized {file}");
@@ -81,6 +109,7 @@ impl Image {
             backend.store.put(key, &data)?;
         }
         Ok(Self {
+            version: 1,
             config: (live.memory, live.cpus, internet),
             machine: machine.into(),
             disk: String::new(),
@@ -107,6 +136,7 @@ impl Memory {
     fn snapshot(&self, dir: &Path, backend: &Backend) -> Result<Manifest> {
         backend.image(&fs::File::open(dir.join("memory"))?)
     }
+    pub fn ready(&self) {}
     pub fn check(&self) -> Result<()> {
         Ok(())
     }
@@ -164,8 +194,11 @@ impl Memory {
             .sync_all()?;
         self.disk.snapshot(dir)
     }
+    pub fn ready(&self) {
+        self.disk.ready()
+    }
     pub fn check(&self) -> Result<()> {
-        self.disk.check()
+        self.disk.check().context("RAM fault")
     }
 }
 #[cfg(target_os = "linux")]

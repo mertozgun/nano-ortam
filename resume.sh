@@ -75,10 +75,27 @@ for n in 2 3 4 5; do
   if [ "$n" -ge 4 ]; then
     export ORTAM_HOME="$d/host$n"
   fi
-  "$bin" resume dev "point$n" >"$d/ready" 2>&1 || { cat "$d/ready"; exit 1; }
-  cat "$d/ready"
+  log="$d/ready"
+  if [ "$n" = 4 ]; then
+    ORTAM_HOME="$d/race" "$bin" resume dev point4 >"$d/other" 2>&1 &
+    rival=$!
+    if "$bin" resume dev point4 >"$d/ready" 2>&1; then
+      if wait "$rival"; then
+        ORTAM_HOME="$d/race" "$bin" stop dev
+        exit 1
+      fi
+    else
+      wait "$rival" || { cat "$d/ready" "$d/other"; exit 1; }
+      export ORTAM_HOME="$d/race"
+      log="$d/other"
+    fi
+    grep -q claim "$d/other" "$d/ready"
+  else
+    "$bin" resume dev "point$n" >"$d/ready" 2>&1 || { cat "$d/ready"; exit 1; }
+  fi
+  cat "$log"
   if [ "$n" -ge 4 ] && [ "$(uname)" = Linux ]; then
-    bytes=$(sed -n 's/.*[,] \([0-9]*\) compressed RAM bytes fetched/\1/p' "$d/ready")
+    bytes=$(sed -n 's/.*[,] \([0-9]*\) compressed RAM bytes fetched/\1/p' "$log")
     test "$bytes" -lt 167772160
   fi
   test "$(ask)" = "${first% *} $n"

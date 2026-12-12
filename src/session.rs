@@ -135,7 +135,10 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
     let mut boot = None;
     let mut internet = false;
     let backend = Backend::new(home)?;
-    let mut image = None;
+    enum Restore {
+        Local(PathBuf, fs::File),
+        Shared(Box<portable::Image>),
+    }
     let mut source = None;
     let mut opts = args.iter();
     while let Some(opt) = opts.next() {
@@ -153,14 +156,14 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                 if !saved.try_exists()? {
                     let remote = portable::Image::open(&backend, base)?;
                     (live.memory, live.cpus, internet) = remote.config;
-                    image = Some(remote);
+                    source = Some(Restore::Shared(Box::new(remote)));
                     continue;
                 }
                 let claim =
                     fs::File::open(saved.join("config")).context("no local memory snapshot")?;
                 claim.try_lock().context("resume already in progress")?;
                 (live.memory, live.cpus, internet) = serde_json::from_reader(&claim)?;
-                source = Some((saved, claim));
+                source = Some(Restore::Local(saved, claim));
             }
             "--internet" => internet = true,
             _ => bail!("unknown option {opt}"),
@@ -202,44 +205,38 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             || !env::var("ORTAM_STORE")?.starts_with("s3://"),
         "live sessions require long-lived S3 credentials"
     );
-    let disk = Disk::open(
-        backend.clone(),
-        base,
-        home,
-        source.is_some() || image.is_some(),
-    )?;
+    let disk = Disk::open(backend.clone(), base, home, source.is_some())?;
     let socket = UnixListener::bind(dir.join("disk.sock"))
         .context("binding disk socket, use a short ORTAM_HOME path")?;
     let device = disk.clone();
     let io = std::thread::spawn(move || nbd::serve(socket, device.size(), device));
     let ram = backend.for_memory();
-    let mut memory = None;
-    if let Some(img) = image {
-        memory = Some(img.stage(&ram, dir, &disk)?);
-    } else if let Some((saved, _)) = &source {
-        ensure!(
-            fs::read_to_string(saved.join("disk"))? == disk.fingerprint()?,
-            "disk checkpoint mismatch"
-        );
-        ensure!(
-            fs::metadata(saved.join("memory"))?.len() == u64::from(live.memory) << 20,
-            "invalid memory size"
-        );
-        for file in ["memory", "devices", "client", "known", "seed.iso"] {
-            fs::copy(saved.join(file), dir.join(file))?;
+    let (memory, snapshot) = match source {
+        Some(Restore::Shared(img)) => (
+            Some(img.stage(&ram, dir, &disk)?),
+            Some(resume::Source::Shared(&backend.store, base)),
+        ),
+        Some(Restore::Local(saved, lock)) => {
+            ensure!(
+                fs::read_to_string(saved.join("disk"))? == disk.fingerprint()?,
+                "disk checkpoint mismatch"
+            );
+            ensure!(
+                fs::metadata(saved.join("memory"))?.len() == u64::from(live.memory) << 20,
+                "invalid memory size"
+            );
+            for file in ["memory", "devices", "client", "known", "seed.iso"] {
+                fs::copy(saved.join(file), dir.join(file))?;
+            }
+            (None, Some(resume::Source::Local(saved, lock)))
         }
-    } else {
-        seed(dir)?;
-    }
+        None => {
+            seed(dir)?;
+            (None, None)
+        }
+    };
     let listener = UnixListener::bind(dir.join("control"))?;
     listener.set_nonblocking(true)?;
-    let snapshot = if memory.is_some() {
-        Some(resume::Source::Shared(&backend.store, base))
-    } else {
-        source
-            .as_ref()
-            .map(|(p, _)| resume::Source::Local(p.as_path()))
-    };
     let machine = if live.resumable {
         portable::machine()?
     } else {
@@ -248,9 +245,12 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
     let mut vm = launch(dir, &mut live, internet, true, boot, snapshot).with_context(|| {
         format!("starting guest from {base}, use up --from {base} for disk recovery")
     })?;
-    drop(source);
+
     disk.check()?;
     disk.ready();
+    if let Some(m) = &memory {
+        m.ready();
+    }
     live.state = "running".into();
     record(&live)?;
     let _ = writeln!(

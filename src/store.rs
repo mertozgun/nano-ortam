@@ -57,16 +57,18 @@ impl Store {
     }
 
     pub fn available(&self, name: &str) -> Result<()> {
-        let key = format!("saves/{name}");
+        self.absent(&format!("saves/{name}"))
+    }
+    pub fn absent(&self, key: &str) -> Result<()> {
         let exists = match &*self.backend {
             Backend::Local(dir) => dir.join(key).try_exists()?,
-            Backend::Remote(s3) => match s3.transfer(&key, None)?.0 {
+            Backend::Remote(s3) => match s3.transfer(key, None)?.0 {
                 404 => false,
                 200 => true,
                 status => anyhow::bail!("checking {key}: HTTP {status}"),
             },
         };
-        ensure!(!exists, "save {name} already exists");
+        ensure!(!exists, "{key} already exists");
         Ok(())
     }
 
@@ -213,13 +215,14 @@ impl S3 {
     }
 
     fn request(&self, key: &str, put: Option<&[u8]>) -> Result<Vec<u8>> {
-        let block = key.starts_with("blocks/");
+        let block = key.starts_with("blocks/") || key.starts_with("pages/");
+        let confirm = block || key.starts_with("ram/") || key.starts_with("claims/");
         let started = std::time::Instant::now();
         let mut attempt = 0;
         loop {
             let result = self.transfer(key, put);
             let retry = match &result {
-                Ok((412, _)) if block && attempt > 0 && put.is_some() => {
+                Ok((412, _)) if confirm && attempt > 0 && put.is_some() => {
                     let (status, body) = self.transfer(key, None)?;
                     ensure!(
                         status == 200 && Some(body.as_slice()) == put,
@@ -236,7 +239,7 @@ impl S3 {
             if !retry
                 || started.elapsed() >= Duration::from_secs(60)
                 || attempt >= if block && put.is_none() { 16 } else { 3 }
-                || (!block && put.is_some())
+                || (!confirm && put.is_some())
             {
                 let (status, body) = result?;
                 ensure!(status == 200, "S3 {key}: HTTP {status}");
@@ -385,6 +388,12 @@ mod tests {
                 ("PUT", 412, ""),
                 ("GET", 200, "data"),
                 ("PUT", 503, ""),
+                ("PUT", 503, ""),
+                ("PUT", 412, ""),
+                ("GET", 200, "data"),
+                ("PUT", 503, ""),
+                ("PUT", 412, ""),
+                ("GET", 200, "else"),
             ] {
                 let (mut socket, _) = listener.accept()?;
                 let mut reader = std::io::BufReader::new(&socket);
@@ -411,6 +420,8 @@ mod tests {
         assert_eq!(s3.request("blocks/test", None)?, b"data");
         s3.request("blocks/test", Some(b"data"))?;
         assert!(s3.request("saves/name", Some(b"data")).is_err());
+        s3.request("ram/a", Some(b"data"))?;
+        assert!(s3.request("claims/a", Some(b"data")).is_err());
         server.join().unwrap()
     }
 }

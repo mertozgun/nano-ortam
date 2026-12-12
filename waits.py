@@ -22,6 +22,8 @@ def agent(i):
             ident, t = probe((name, 1000 * i + step))
         except Exception:
             print("failed", name, step, stat(), flush=True)
+            from observe import observe
+            observe(name)
             raise
         with lock:
             active -= 1

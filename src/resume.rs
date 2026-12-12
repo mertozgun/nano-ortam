@@ -86,6 +86,7 @@ pub fn restore(dir: &Path, source: Source<'_>) -> Result<()> {
             fs::File::open(dir.parent().context("missing home")?)?.sync_all()?;
         }
     }
+    eprintln!("incoming {}", m.call("query-status", json!({}))?);
     m.call("cont", json!({})).context(if branch {
         "branch execution unconfirmed"
     } else {

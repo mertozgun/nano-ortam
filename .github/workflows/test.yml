@@ -4,6 +4,10 @@ permissions:
   contents: read
 jobs:
   kvm:
+    strategy:
+      fail-fast: false
+      matrix:
+        trial: [waits, compare]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -38,10 +42,12 @@ jobs:
           ortam import base debian.qcow2
           ortam up seed --resumable --memory 768 --cpus 1
           python3 -u pilot.py
-          python3 -u compare.py
+          lscpu | head -23
+          python3 -u ${{ matrix.trial }}.py
       - if: failure()
         run: |
           free -m
           uptime
+          grep -hE "incoming |qemu-system-|KVM |error" "$RUNNER_TEMP"/h/*.log | sort | uniq -c | head -60
           ps -C qemu-system-x86 -o stat,pcpu,rss,etime | head -30
           find "$RUNNER_TEMP/h" -name boot.log -exec grep -iEh 'panic|watchdog|stall|locked up|clocksource|oom-kill|bug:' {} + | sort | uniq -c | head -40

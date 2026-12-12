@@ -16,7 +16,14 @@ trap cleanup EXIT
 mkdir "$ORTAM_STORE"
 openssl rand -hex 32 >"$ORTAM_KEY_FILE"
 "$bin" import base "$image"
-"$bin" up dev --from base
+ORTAM_AUTOSAVE_SECS=4 "$bin" up dev --from base
+"$bin" ps | grep -E '^dev[[:space:]]1024[[:space:]]2[[:space:]]base[[:space:]]running$'
+mkdir "$d/boot"
+kernel=$("$bin" exec dev -- uname -r)
+for f in vmlinuz initrd.img; do
+  "$bin" exec dev -- sudo cat "/boot/$f-$kernel" >"$d/boot/$f"
+  test -s "$d/boot/$f"
+done
 "$bin" exec dev -- sh -es <<'GUEST'
 echo original > note
 sudo cp note /opt/proof
@@ -27,9 +34,15 @@ job=$!
 "$bin" ssh dev -- sh -c 'echo changed > note'
 wait "$job"
 test "$(cat "$d/live")" = changed
+for i in $(seq 1 30); do
+  if "$bin" saves | grep -E '^dev-[0-9]+-[0-9a-f]+$'; then break; fi
+  test "$i" -lt 30
+  sleep 1
+done
 "$bin" save dev point
 "$bin" saves | grep -Fx point
 if "$bin" save dev point; then exit 1; fi
+if "$bin" stop dev point; then exit 1; fi
 "$bin" exec dev -- sh -c 'echo later > note'
 "$bin" stop dev final
 export ORTAM_HOME="$d/b"
@@ -40,7 +53,7 @@ test "$(cat /opt/proof)" = original
 test "$(cat boot)" != "$(cat /proc/sys/kernel/random/boot_id)"
 GUEST
 "$bin" stop dev fork
-"$bin" up dev --from final
+"$bin" up dev --from final --boot "$d/boot"
 result=$("$bin" exec dev -- cat note)
 test "$result" = later
 "$bin" stop dev

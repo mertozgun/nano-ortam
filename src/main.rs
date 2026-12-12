@@ -137,7 +137,13 @@ fn ssh(dir: &Path, port: &str) -> Command {
     clean(&mut c);
     c
 }
-fn launch(dir: &Path, live: &mut Live, internet: bool, network_disk: bool) -> Result<Vm> {
+fn launch(
+    dir: &Path,
+    live: &mut Live,
+    internet: bool,
+    network_disk: bool,
+    boot: Option<&Path>,
+) -> Result<Vm> {
     let port = TcpListener::bind("127.0.0.1:0")?
         .local_addr()?
         .port()
@@ -161,7 +167,18 @@ fn launch(dir: &Path, live: &mut Live, internet: bool, network_disk: bool) -> Re
         }
     };
     #[cfg(target_arch = "aarch64")]
-    qemu.args(["-machine", "virt", "-bios", "edk2-aarch64-code.fd"]);
+    qemu.args(["-machine", "virt"]);
+    if let Some(dir) = boot {
+        let dir = fs::canonicalize(dir)?;
+        qemu.arg("-kernel")
+            .arg(dir.join("vmlinuz"))
+            .arg("-initrd")
+            .arg(dir.join("initrd.img"))
+            .args(["-append", "root=/dev/vda1 ro"]);
+    } else {
+        #[cfg(target_arch = "aarch64")]
+        qemu.args(["-bios", "edk2-aarch64-code.fd"]);
+    }
     live.port = port.clone();
     let restrict = if internet { "off" } else { "on" };
     let disk = if network_disk {
@@ -182,6 +199,8 @@ fn launch(dir: &Path, live: &mut Live, internet: bool, network_disk: bool) -> Re
             &live.cpus.to_string(),
             "-display",
             "none",
+            "-device",
+            "virtio-rng-pci",
             "-boot",
             "order=c,strict=on",
             "-no-reboot",
@@ -219,7 +238,7 @@ fn launch(dir: &Path, live: &mut Live, internet: bool, network_disk: bool) -> Re
     Ok(vm)
 }
 fn shutdown(dir: &Path, live: &Live, vm: &mut Vm) -> Result<()> {
-    checked(ssh(dir,&live.port).arg("sync && sudo -n systemd-run --quiet --on-active=1s --timer-property=AccuracySec=100ms systemctl poweroff").stdin(Stdio::null())).context("guest did not confirm sync and shutdown request")?;
+    checked(ssh(dir,&live.port).arg("sync && sudo -n systemd-run --quiet --on-active=250ms --timer-property=AccuracySec=100ms systemctl poweroff").stdin(Stdio::null())).context("guest did not confirm sync and shutdown request")?;
     let deadline = Instant::now() + Duration::from_secs(300);
     loop {
         if let Some(status) = vm.0.try_wait()? {
@@ -237,7 +256,7 @@ fn run(dir: &Path, args: &[String]) -> Result<ExitCode> {
         memory: 1024,
         ..Live::default()
     };
-    let mut vm = launch(dir, &mut live, false, false)?;
+    let mut vm = launch(dir, &mut live, false, false, None)?;
     let _ = writeln!(std::io::stderr(), "Ready");
     let mut cmd = ssh(dir, &live.port);
     if !args.is_empty() {

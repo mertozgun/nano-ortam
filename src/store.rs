@@ -57,10 +57,16 @@ impl Store {
     }
 
     pub fn available(&self, name: &str) -> Result<()> {
-        ensure!(
-            !self.list_saves()?.iter().any(|key| key == name),
-            "save {name} already exists"
-        );
+        let key = format!("saves/{name}");
+        let exists = match &*self.backend {
+            Backend::Local(dir) => dir.join(key).try_exists()?,
+            Backend::Remote(s3) => match s3.transfer(&key, None)?.0 {
+                404 => false,
+                200 => true,
+                status => anyhow::bail!("checking {key}: HTTP {status}"),
+            },
+        };
+        ensure!(!exists, "save {name} already exists");
         Ok(())
     }
 

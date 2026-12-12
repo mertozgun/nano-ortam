@@ -15,7 +15,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 pub const HELP: &str = "ortam import SAVE IMAGE.qcow2 | saves
-ortam up NAME [--from SAVE] [--memory MiB] [--cpus N] [--internet]
+ortam up NAME [--from SAVE] [--memory MiB] [--cpus N] [--internet] [--boot DIR]
 ortam exec NAME -- COMMAND ... | ssh NAME | ps
 ortam save NAME SAVE | stop NAME [SAVE]
 ortam --host HOST COMMAND ... | --pool HOST,HOST up NAME | --pool HOST,HOST ps";
@@ -126,6 +126,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         memory: 1024,
         ..Live::default()
     };
+    let mut boot = None;
     let mut internet = false;
     let mut opts = args.iter();
     while let Some(opt) = opts.next() {
@@ -133,6 +134,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             "--from" => base = opts.next().context("expected save name")?,
             "--memory" => live.memory = opts.next().context("expected MiB")?.parse()?,
             "--cpus" => live.cpus = opts.next().context("expected CPU count")?.parse()?,
+            "--boot" => boot = Some(Path::new(opts.next().context("expected kernel directory")?)),
             "--internet" => internet = true,
             _ => bail!("unknown option {opt}"),
         }
@@ -166,7 +168,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
     let device = disk.clone();
     let io = std::thread::spawn(move || nbd::serve(socket, device.size(), device));
     seed(dir)?;
-    let mut vm = launch(dir, &mut live, internet, true)?;
+    let mut vm = launch(dir, &mut live, internet, true, boot)?;
     disk.check()?;
     disk.ready();
     live.state = "running".into();
@@ -182,9 +184,24 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
     let mut last = Instant::now();
     let mut io = Some(io);
     let mut stopped = false;
-    let mut shutting_down = false;
+
     loop {
-        let exited = !stopped && vm.0.try_wait()?.is_some();
+        let status = vm.0.try_wait()?;
+        let exited = !stopped && status.is_some();
+        let healthy = disk.check().and_then(|_| {
+            ensure!(status.is_none_or(|s| s.success()), "VM failed");
+            if io.as_ref().is_some_and(|thread| thread.is_finished()) {
+                io.take()
+                    .unwrap()
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("disk worker failed"))??;
+            }
+            Ok(())
+        });
+        if let Err(e) = healthy {
+            let _ = fs::remove_file(registry);
+            bail!("session failed: {e:#}. Restart from {}", live.last)
+        }
         if exited {
             stopped = true;
             live.state = "unsaved".into();
@@ -221,12 +238,11 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         };
         let result = (|| -> Result<usize> {
             disk.check()?;
-            if client.is_some() {
+            if client.is_some() && stop {
                 backend.store.available(&save)?;
             }
             if stop {
                 if !stopped {
-                    shutting_down = true;
                     shutdown(dir, &live, &mut vm)?;
                     stopped = true;
                     live.state = "unsaved".into();
@@ -239,17 +255,25 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                         .map_err(|_| anyhow::anyhow!("disk worker failed"))??;
                 }
             } else {
-                ensure!(!stopped && !shutting_down, "use stop to retry checkpoint");
+                ensure!(!stopped, "use stop to retry checkpoint");
                 checked(ssh(dir, &live.port).arg("sync").stdin(Stdio::null()))?;
             }
-            let count = disk.save(&save, dir)?;
+            let count = disk.save(&save, dir).with_context(|| {
+                if stopped {
+                    format!("guest stopped, retry with ortam stop {name} NEW_NAME")
+                } else {
+                    "checkpoint failed".to_owned()
+                }
+            })?;
             live.last = save.clone();
             if !stop {
                 record(&live)?;
             }
             Ok(count)
         })();
-        last = Instant::now();
+        if result.is_ok() || client.is_none() {
+            last = Instant::now();
+        }
         let done = stop && result.is_ok();
         let response = match result {
             Ok(n) => format!("Saved {save} ({n} changed blocks)"),

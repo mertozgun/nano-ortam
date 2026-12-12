@@ -15,7 +15,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 pub const HELP: &str = "ortam import SAVE IMAGE.qcow2 | saves
-ortam up NAME [--from SAVE] [--memory MiB] [--cpus N] [--internet] [--boot DIR]
+ortam up NAME [--from SAVE] [--memory MiB] [--cpus N] [--internet] [--boot DIR | --resumable]
+ortam suspend NAME SAVE | resume NAME SAVE
 ortam exec NAME -- COMMAND ... | ssh NAME | ps
 ortam save NAME SAVE | stop NAME [SAVE]
 ortam --host HOST COMMAND ... | --pool HOST,HOST up NAME | --pool HOST,HOST ps";
@@ -28,6 +29,8 @@ pub struct Live {
     pub dir: PathBuf,
     pub last: String,
     pub state: String,
+    #[serde(default)]
+    pub resumable: bool,
 }
 
 fn home() -> Result<PathBuf> {
@@ -131,6 +134,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
     };
     let mut boot = None;
     let mut internet = false;
+    let mut source = None;
     let mut opts = args.iter();
     while let Some(opt) = opts.next() {
         match opt.as_str() {
@@ -138,11 +142,27 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             "--memory" => live.memory = opts.next().context("expected MiB")?.parse()?,
             "--cpus" => live.cpus = opts.next().context("expected CPU count")?.parse()?,
             "--boot" => boot = Some(Path::new(opts.next().context("expected kernel directory")?)),
+            "--resumable" => live.resumable = true,
+            "--resume" if args.len() == 2 => {
+                base = opts.next().context("missing checkpoint")?;
+                valid(base)?;
+                let saved = home.join(format!("{base}.sleep"));
+                let claim =
+                    fs::File::open(saved.join("config")).context("no local memory snapshot")?;
+                claim.try_lock().context("resume already in progress")?;
+                (live.memory, live.cpus, internet) = serde_json::from_reader(&claim)?;
+                live.resumable = true;
+                source = Some((saved, claim));
+            }
             "--internet" => internet = true,
             _ => bail!("unknown option {opt}"),
         }
     }
     valid(base)?;
+    ensure!(
+        !live.resumable || boot.is_none(),
+        "resumable guests require normal boot"
+    );
     ensure!(
         (512..=65536).contains(&live.memory) && (1..=64).contains(&live.cpus),
         "expected 512–65536 MiB and 1–64 CPUs"
@@ -176,20 +196,38 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         .context("binding disk socket, use a short ORTAM_HOME path")?;
     let device = disk.clone();
     let io = std::thread::spawn(move || nbd::serve(socket, device.size(), device));
-    seed(dir)?;
-    let mut vm = launch(dir, &mut live, internet, true, boot)?;
+    if let Some((saved, _)) = &source {
+        ensure!(
+            fs::read_to_string(saved.join("disk"))? == disk.fingerprint()?,
+            "disk checkpoint mismatch"
+        );
+        ensure!(
+            fs::metadata(saved.join("memory"))?.len() == u64::from(live.memory) << 20,
+            "invalid memory size"
+        );
+        for file in ["memory", "devices", "client", "known", "seed.iso"] {
+            fs::copy(saved.join(file), dir.join(file))?;
+        }
+    } else {
+        seed(dir)?;
+    }
+    let listener = UnixListener::bind(dir.join("control"))?;
+    listener.set_nonblocking(true)?;
+    let snapshot = source.as_ref().map(|(p, _)| p.as_path());
+    let mut vm = launch(dir, &mut live, internet, true, boot, snapshot).with_context(|| {
+        format!("starting guest from {base}, use up --from {base} for disk recovery")
+    })?;
+    drop(source);
     disk.check()?;
     disk.ready();
     live.state = "running".into();
-    let listener = UnixListener::bind(dir.join("control"))?;
-    listener.set_nonblocking(true)?;
     record(&live)?;
-    writeln!(
+    let _ = writeln!(
         std::io::stdout(),
         "Ready {name} in {:.2}s, {} compressed block bytes fetched",
         started.elapsed().as_secs_f64(),
         backend.bytes()
-    )?;
+    );
     let mut last = Instant::now();
     let mut io = Some(io);
     let mut stopped = false;
@@ -229,7 +267,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                 }
             }
         };
-        let (stop, save) = if let Some(s) = client.as_mut() {
+        let (action, save) = if let Some(s) = client.as_mut() {
             let mut line = String::new();
             if s.set_nonblocking(false).is_err()
                 || s.set_read_timeout(Some(Duration::from_secs(3))).is_err()
@@ -243,17 +281,44 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             if valid(target).is_err() {
                 continue;
             }
-            (action == "stop", target.to_owned())
+            (action.to_owned(), target.to_owned())
         } else if exited || (!stopped && interval != 0 && last.elapsed().as_secs() >= interval) {
-            (stopped, auto(name))
+            (
+                (if stopped { "stop" } else { "save" }).to_owned(),
+                auto(name),
+            )
         } else {
             sleep(Duration::from_millis(25));
             continue;
         };
+        let suspend = action == "suspend";
+        let stop = action == "stop" || suspend;
         let result = (|| -> Result<usize> {
             disk.check()?;
             if client.is_some() && stop {
                 backend.store.available(&save)?;
+            }
+            if suspend {
+                ensure!(live.resumable && !stopped, "start with --resumable");
+                let path = home.join(format!("{save}.sleep"));
+                ensure!(!path.try_exists()?, "local snapshot exists");
+                checked(ssh(dir, &live.port).arg("sync").stdin(Stdio::null()))?;
+                return resume::freeze(dir, || {
+                    fs::write(
+                        dir.join("config"),
+                        serde_json::to_vec(&(live.memory, live.cpus, internet))?,
+                    )?;
+                    let n = disk.save(&save, home)?;
+                    fs::write(dir.join("disk"), disk.fingerprint()?)?;
+                    for file in [
+                        "config", "memory", "devices", "client", "known", "seed.iso", "disk",
+                    ] {
+                        fs::File::open(dir.join(file))?.sync_all()?;
+                    }
+                    fs::File::open(dir)?.sync_all()?;
+                    fs::rename(dir, &path)?;
+                    Ok(n)
+                });
             }
             if stop {
                 if !stopped {
@@ -290,11 +355,16 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         }
         let done = stop && result.is_ok();
         let response = match result {
+            Ok(n) if suspend => match fs::File::open(home).and_then(|f| f.sync_all()) {
+                Ok(()) => format!("Suspended {save} ({n} changed blocks)"),
+                Err(e) => format!("Error: suspended but local durability unconfirmed: {e}"),
+            },
             Ok(n) => format!("Saved {save} ({n} changed blocks)"),
             Err(e) => format!("Error: {e:#}"),
         };
         let _ = writeln!(std::io::stderr(), "{response}");
         if done {
+            drop(vm);
             let _ = fs::remove_file(registry);
             drop(guard);
             if let Some(mut s) = client {
@@ -345,6 +415,9 @@ pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {
             }
         }
         [cmd, name, opts @ ..] if cmd == "__run" => serve(&home()?, name, opts)?,
+        [cmd, name, save] if cmd == "resume" => {
+            start(&home()?, name, &["--resume".into(), save.clone()])?
+        }
         [cmd, name, opts @ ..] if cmd == "up" => start(&home()?, name, opts)?,
         [cmd, name, opts @ ..] if cmd == "exec" || cmd == "ssh" => {
             let vm = current(&home()?, name)?;
@@ -360,7 +433,7 @@ pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {
             let status = c.status()?;
             return Ok(Some(ExitCode::from(status.code().unwrap_or(255) as u8)));
         }
-        [cmd, name, opts @ ..] if cmd == "save" || cmd == "stop" => {
+        [cmd, name, opts @ ..] if cmd == "save" || cmd == "stop" || cmd == "suspend" => {
             valid(name)?;
             let save = match opts {
                 [s] => s.clone(),
@@ -369,12 +442,20 @@ pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {
             };
             valid(&save)?;
             let vm = current(&home()?, name)?;
+            ensure!(cmd != "suspend" || vm.resumable, "start with --resumable");
             let mut socket = UnixStream::connect(vm.dir.join("control"))?;
             write!(socket, "{cmd} {save}")?;
             socket.shutdown(std::net::Shutdown::Write)?;
             let mut msg = String::new();
             socket.read_to_string(&mut msg)?;
-            ensure!(msg.starts_with("Saved "), "save unconfirmed: {msg}");
+            ensure!(
+                msg.starts_with(if cmd == "suspend" {
+                    "Suspended "
+                } else {
+                    "Saved "
+                }),
+                "save unconfirmed: {msg}"
+            );
             eprint!("{msg}");
         }
         _ => return Ok(None),

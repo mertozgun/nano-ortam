@@ -29,3 +29,4 @@ jobs:
           sh image.sh
           BIN=target/release/ortam sh check.sh debian.qcow2
           BIN=target/release/ortam sh live.sh debian.qcow2
+          BIN=target/release/ortam sh resume.sh debian.qcow2

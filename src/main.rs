@@ -1,6 +1,7 @@
 mod disk;
 mod fleet;
 mod nbd;
+mod resume;
 mod session;
 mod store;
 use session::Live;
@@ -143,6 +144,7 @@ fn launch(
     internet: bool,
     network_disk: bool,
     boot: Option<&Path>,
+    source: Option<&Path>,
 ) -> Result<Vm> {
     let port = TcpListener::bind("127.0.0.1:0")?
         .local_addr()?
@@ -178,6 +180,22 @@ fn launch(
     } else {
         #[cfg(target_arch = "aarch64")]
         qemu.args(["-bios", "edk2-aarch64-code.fd"]);
+    }
+    if live.resumable {
+        qemu.args([
+            "-object",
+            &format!(
+                "memory-backend-file,id=mem,size={}M,mem-path=memory,share=on",
+                live.memory
+            ),
+            "-machine",
+            "memory-backend=mem",
+            "-qmp",
+            "unix:qmp,server=on,wait=off",
+        ]);
+        if source.is_some() {
+            qemu.args(["-incoming", "defer", "-S"]);
+        }
     }
     live.port = port.clone();
     let restrict = if internet { "off" } else { "on" };
@@ -218,11 +236,23 @@ fn launch(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .spawn()?);
+    if let Some(source) = source {
+        resume::restore(dir, source)?;
+    }
     let deadline = Instant::now() + Duration::from_secs(if accel == "tcg" { 420 } else { 120 });
     loop {
         ensure!(vm.0.try_wait()?.is_none(), "VM exited before login");
-        if ssh(dir, &port)
-            .arg("test -e /run/ortam-ready")
+        let mut probe = ssh(dir, &port);
+        probe.arg(if source.is_some() {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+            format!(
+                "test -e /run/ortam-ready && sudo -n date -u -s @{} >/dev/null",
+                now.as_secs_f64()
+            )
+        } else {
+            "test -e /run/ortam-ready".into()
+        });
+        if probe
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .status()?
@@ -256,7 +286,7 @@ fn run(dir: &Path, args: &[String]) -> Result<ExitCode> {
         memory: 1024,
         ..Live::default()
     };
-    let mut vm = launch(dir, &mut live, false, false, None)?;
+    let mut vm = launch(dir, &mut live, false, false, None, None)?;
     let _ = writeln!(std::io::stderr(), "Ready");
     let mut cmd = ssh(dir, &live.port);
     if !args.is_empty() {

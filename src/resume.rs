@@ -1,0 +1,93 @@
+use super::*;
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader};
+use std::os::unix::net::UnixStream;
+
+struct Monitor(BufReader<UnixStream>);
+impl Monitor {
+    fn open(dir: &Path) -> Result<Self> {
+        let start = Instant::now();
+        let s = loop {
+            match UnixStream::connect(dir.join("qmp")) {
+                Ok(s) => break s,
+                Err(_) if start.elapsed() < Duration::from_secs(3) => {
+                    sleep(Duration::from_millis(5))
+                }
+                Err(e) => return Err(e.into()),
+            }
+        };
+        s.set_read_timeout(Some(Duration::from_secs(10)))?;
+        let mut m = Self(BufReader::new(s));
+        m.call("qmp_capabilities", json!({}))?;
+        m.call(
+            "migrate-set-capabilities",
+            json!({"capabilities":[{"capability":"x-ignore-shared","state":true}]}),
+        )?;
+        Ok(m)
+    }
+    fn call(&mut self, cmd: &str, args: Value) -> Result<Value> {
+        writeln!(
+            self.0.get_mut(),
+            "{}",
+            json!({"execute":cmd,"arguments":args})
+        )?;
+        loop {
+            let mut line = String::new();
+            ensure!(
+                self.0.read_line(&mut line)? != 0,
+                "QEMU closed monitor during {cmd}"
+            );
+            let mut v: Value = serde_json::from_str(&line)?;
+            if let Some(err) = v.get("error") {
+                bail!("{cmd}: {err}")
+            }
+            if let Some(r) = v.get_mut("return") {
+                return Ok(r.take());
+            }
+        }
+    }
+    fn migrate(&mut self, cmd: &str) -> Result<()> {
+        self.call(cmd, json!({"uri":"file:devices"}))?;
+        let start = Instant::now();
+        loop {
+            let v = self.call("query-migrate", json!({}))?;
+            match v["status"].as_str() {
+                Some("completed") => return Ok(()),
+                Some("failed" | "cancelled") => bail!("migration failed: {v}"),
+                _ => ensure!(
+                    start.elapsed() < Duration::from_secs(30),
+                    "migration timeout: {v}"
+                ),
+            }
+            sleep(Duration::from_millis(5));
+        }
+    }
+}
+pub fn restore(dir: &Path, source: &Path) -> Result<()> {
+    let mut m = Monitor::open(dir)?;
+    m.migrate("migrate-incoming")?;
+    fs::rename(source, dir.join("consumed"))?;
+    fs::File::open(dir.parent().context("missing home")?)?.sync_all()?;
+    m.call("cont", json!({}))
+        .context("snapshot consumed, execution unconfirmed")?;
+    let _ = fs::remove_dir_all(dir.join("consumed"));
+    Ok(())
+}
+pub fn freeze(dir: &Path, save: impl FnOnce() -> Result<usize>) -> Result<usize> {
+    let mut m = Monitor::open(dir)?;
+    let result = m
+        .call("stop", json!({}))
+        .and_then(|_| m.migrate("migrate"))
+        .and_then(|_| save());
+    if result.is_err() {
+        drop(m);
+        let mut m = Monitor::open(dir).context("could not reconnect to paused guest")?;
+        let _ = m.call("migrate_cancel", json!({}));
+        m.call("cont", json!({}))?;
+        ensure!(
+            m.call("query-status", json!({}))?["running"] == true,
+            "guest remained paused"
+        );
+    }
+    result
+}

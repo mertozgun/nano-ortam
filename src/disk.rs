@@ -216,6 +216,9 @@ impl Disk {
             saved: Arc::new(Mutex::new(m)),
         })
     }
+    pub fn fingerprint(&self) -> Result<String> {
+        Ok(hash(&serde_json::to_vec(&*self.saved.lock().unwrap())?))
+    }
     pub fn size(&self) -> u64 {
         (self.work.base.len() * BLOCK) as u64
     }

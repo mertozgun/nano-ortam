@@ -183,6 +183,18 @@ fn copy_machine(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+fn stage_local(saved: &Path, dir: &Path, live: &Live, disk: &Disk) -> Result<()> {
+    ensure!(
+        fs::read_to_string(saved.join("disk"))? == disk.fingerprint()?,
+        "disk checkpoint mismatch"
+    );
+    ensure!(
+        fs::metadata(saved.join("memory"))?.len() == u64::from(live.memory) << 20,
+        "invalid memory size"
+    );
+    copy_machine(saved, dir)
+}
+
 fn request(vm: &Live, action: &str, target: &str, expected: &str) -> Result<()> {
     let mut socket = UnixStream::connect(vm.dir.join("control"))?;
     write!(socket, "{action} {target}")?;
@@ -203,6 +215,11 @@ fn fork(home: &Path, name: &str, children: &[String]) -> Result<()> {
             child != name && !child.starts_with("--") && !children[..i].contains(child),
             "expected distinct child names"
         );
+    }
+    for child in children {
+        lock(home, child)?
+            .try_lock()
+            .with_context(|| format!("{child} already in use"))?;
     }
     let parent = current(home, name)?;
     ensure!(
@@ -249,7 +266,8 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
     let mut internet = false;
     let backend = Backend::new(home)?;
     enum Restore {
-        Local(PathBuf, Option<fs::File>),
+        Local(PathBuf, fs::File),
+        Branch(PathBuf),
         Shared(Box<portable::Image>),
     }
     let mut source = None;
@@ -272,7 +290,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                     serde_json::from_slice(&fs::read(saved.join("config"))?)?;
                 base = &branch_base;
                 live.resumable = true;
-                source = Some(Restore::Local(saved, None));
+                source = Some(Restore::Branch(saved));
                 break;
             }
             "--resume" if args.len() == 2 => {
@@ -290,7 +308,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                     fs::File::open(saved.join("config")).context("no local memory snapshot")?;
                 claim.try_lock().context("resume already in progress")?;
                 (live.memory, live.cpus, internet) = serde_json::from_reader(&claim)?;
-                source = Some(Restore::Local(saved, Some(claim)));
+                source = Some(Restore::Local(saved, claim));
             }
             "--internet" => internet = true,
             _ => bail!("unknown option {opt}"),
@@ -333,25 +351,13 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             Some(resume::Source::Shared(&backend.store, base)),
         ),
         Some(Restore::Local(saved, lock)) => {
-            ensure!(
-                fs::read_to_string(saved.join("disk"))? == disk.fingerprint()?,
-                "disk checkpoint mismatch"
-            );
-            ensure!(
-                fs::metadata(saved.join("memory"))?.len() == u64::from(live.memory) << 20,
-                "invalid memory size"
-            );
-            if lock.is_none() {
-                disk.inherit(&saved)?;
-            }
-            copy_machine(&saved, dir)?;
-            (
-                None,
-                Some(match lock {
-                    Some(lock) => resume::Source::Local(saved, lock),
-                    None => resume::Source::Branch,
-                }),
-            )
+            stage_local(&saved, dir, &live, &disk)?;
+            (None, Some(resume::Source::Local(saved, lock)))
+        }
+        Some(Restore::Branch(saved)) => {
+            stage_local(&saved, dir, &live, &disk)?;
+            disk.inherit(&saved)?;
+            (None, Some(resume::Source::Branch))
         }
         None => {
             seed(dir)?;
@@ -481,7 +487,8 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         let suspend = action == "suspend" || action == "portable";
         let mut prepared = None;
         let stop = action == "stop" || suspend;
-        let result = (|| -> Result<usize> {
+        let mut freezing = false;
+        let mut result = (|| -> Result<usize> {
             disk.check()?;
             if client.is_some() && stop {
                 backend.store.available(&save)?;
@@ -497,7 +504,8 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                     serde_json::to_vec(&(live.memory, live.cpus, &live.last))?,
                 )?;
                 fs::write(path.join("disk"), disk.fingerprint()?)?;
-                return resume::freeze(dir, &live.port, true, || {
+                freezing = true;
+                return resume::freeze(dir, true, || {
                     disk.capture(&path)?;
                     copy_machine(dir, &path)?;
                     Ok(0)
@@ -516,7 +524,8 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                 let path = home.join(format!("{save}.sleep"));
                 ensure!(!path.try_exists()?, "local snapshot exists");
                 checked(ssh(dir, &live.port).arg("sync").stdin(Stdio::null()))?;
-                return resume::freeze(dir, &live.port.clone(), false, || {
+                freezing = true;
+                return resume::freeze(dir, false, || {
                     if action == "portable" {
                         prepared = Some(portable::Image::prepare(
                             &ram,
@@ -575,6 +584,18 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             }
             Ok(count)
         })();
+        if freezing
+            && (result.is_err() || !suspend)
+            && !matches!(ready(dir, &live.port, true), Ok(true))
+        {
+            let msg = "guest login and clock sync unconfirmed";
+            result = match result {
+                Ok(_) => Err(anyhow::anyhow!(msg)),
+                Err(err) => Err(err.context(msg)),
+            };
+            live.state = "unconfirmed".into();
+            let _ = record(&live);
+        }
         if (result.is_ok() && action != "fork") || client.is_none() {
             last = Instant::now();
         }

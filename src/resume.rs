@@ -90,24 +90,23 @@ pub fn restore(dir: &Path, source: Source<'_>) -> Result<()> {
     let _ = fs::remove_dir_all(dir.join("consumed"));
     Ok(())
 }
-pub fn freeze(
-    dir: &Path,
-    port: &str,
-    restart: bool,
-    save: impl FnOnce() -> Result<usize>,
-) -> Result<usize> {
+pub fn freeze(dir: &Path, restart: bool, save: impl FnOnce() -> Result<usize>) -> Result<usize> {
     let mut m = Monitor::open(dir)?;
     m.share_memory()?;
     let result = m
         .call("stop", json!({}))
         .and_then(|_| m.migrate("migrate"))
-        .and_then(|_| save());
-    if restart || result.is_err() {
+        .and_then(|_| save())
+        .and_then(|n| {
+            if restart {
+                m.call("cont", json!({}))?;
+            }
+            Ok(n)
+        });
+    if result.is_err() {
         drop(m);
         let mut m = Monitor::open(dir).context("could not reconnect to paused guest")?;
-        if result.is_err() {
-            let _ = m.call("migrate_cancel", json!({}));
-        }
+        let _ = m.call("migrate_cancel", json!({}));
         let started = Instant::now();
         loop {
             let status = m.call("query-migrate", json!({}))?;
@@ -130,10 +129,6 @@ pub fn freeze(
             m.call("query-status", json!({}))?["running"] == true,
             "guest remained paused"
         );
-        if !matches!(ready(dir, port, true), Ok(true)) {
-            result?;
-            bail!("guest resumed but clock sync unconfirmed");
-        }
     }
     result
 }

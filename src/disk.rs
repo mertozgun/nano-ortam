@@ -5,7 +5,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::Write,
     os::unix::fs::FileExt,
@@ -164,14 +164,11 @@ fn populate_empty_range(file: &File, offset: u64, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn copy_blocks(from: &File, to: &File, blocks: &BTreeSet<usize>) -> Result<()> {
-    let mut data = vec![0; BLOCK];
-    for &i in blocks {
-        let pos = (i * BLOCK) as u64;
-        from.read_exact_at(&mut data, pos)?;
-        populate_empty_range(to, pos, &data)?;
-    }
-    Ok(())
+fn copy_block(from: &File, to: &File, i: usize, data: &mut Vec<u8>) -> Result<()> {
+    data.resize(BLOCK, 0);
+    let pos = (i * BLOCK) as u64;
+    from.read_exact_at(data, pos)?;
+    populate_empty_range(to, pos, data)
 }
 
 impl Working {
@@ -190,9 +187,15 @@ impl Working {
 }
 #[derive(Default)]
 struct State {
+    inherited: BTreeMap<usize, Arc<File>>,
     dirty: BTreeSet<usize>,
     hot: BTreeSet<usize>,
     ready: bool,
+}
+impl State {
+    fn source<'a>(&'a self, local: &'a File, i: usize) -> &'a File {
+        self.inherited.get(&i).map_or(local, Arc::as_ref)
+    }
 }
 #[derive(Clone)]
 pub struct Disk {
@@ -297,7 +300,10 @@ impl Disk {
         let overlay = File::create_new(dir.join("overlay"))?;
         overlay.set_len(self.size())?;
         let state = self.state.lock().unwrap();
-        copy_blocks(&self.work.file, &overlay, &state.dirty)?;
+        let mut data = vec![0; BLOCK];
+        for &i in &state.dirty {
+            copy_block(state.source(&self.work.file, i), &overlay, i, &mut data)?;
+        }
         fs::write(
             dir.join("changes"),
             serde_json::to_vec(&(&state.dirty, &state.hot))?,
@@ -312,11 +318,16 @@ impl Disk {
             dirty.iter().chain(&hot).all(|&i| i < self.work.base.len()),
             "invalid overlay"
         );
-        copy_blocks(&File::open(dir.join("overlay"))?, &self.work.file, &dirty)?;
+        let overlay = Arc::new(File::open(dir.join("overlay"))?);
+        ensure!(
+            overlay.metadata()?.len() == self.size(),
+            "invalid overlay size"
+        );
         for &i in &dirty {
             *self.work.loaded[i].lock().unwrap() = true;
         }
         let mut state = self.state.lock().unwrap();
+        state.inherited = dirty.iter().map(|&i| (i, overlay.clone())).collect();
         state.dirty = dirty;
         state.hot = hot;
         Ok(())
@@ -337,21 +348,30 @@ impl Disk {
     ) -> Result<usize> {
         let mut saved = self.saved.lock().unwrap();
         self.check()?;
-        let copy = tempfile::tempfile_in(dir)?;
-        copy.set_len(self.size())?;
         let mut next = saved.clone();
-        let dirty = {
+        let copy = Arc::new(tempfile::tempfile_in(dir)?);
+        copy.set_len(self.size())?;
+        let mut frozen = Vec::new();
+        {
             let mut state = self.state.lock().unwrap();
             self.check()?;
-            copy_blocks(&self.work.file, &copy, &state.dirty)?;
+            let mut data = Vec::new();
+            for &i in &state.dirty {
+                if let Some(source) = state.inherited.get(&i) {
+                    frozen.push((i, source.clone()));
+                } else {
+                    copy_block(&self.work.file, &copy, i, &mut data)?;
+                    frozen.push((i, copy.clone()));
+                }
+            }
             next.hot = state.hot.iter().copied().collect();
-            std::mem::take(&mut state.dirty)
-        };
+            state.dirty.clear();
+        }
         let backend = &self.work.backend;
         let publish = || -> Result<()> {
-            let updates = dirty
+            let updates = frozen
                 .par_iter()
-                .map(|&i| Ok((i, backend.upload(&copy, i)?)))
+                .map(|(i, file)| Ok((*i, backend.upload(file, *i)?)))
                 .collect::<Result<Vec<_>>>()?;
             for (i, b) in updates {
                 next.blocks[i] = b;
@@ -362,10 +382,14 @@ impl Disk {
         match publish() {
             Ok(()) => {
                 *saved = next;
-                Ok(dirty.len())
+                Ok(frozen.len())
             }
             Err(e) => {
-                self.state.lock().unwrap().dirty.extend(dirty);
+                self.state
+                    .lock()
+                    .unwrap()
+                    .dirty
+                    .extend(frozen.into_iter().map(|(i, _)| i));
                 Err(e)
             }
         }
@@ -375,11 +399,13 @@ impl Disk {
         offset: u64,
         len: usize,
         write: bool,
-        operation: impl FnOnce(&File) -> std::io::Result<()>,
+        operation: impl FnOnce(&File, &State) -> Result<()>,
     ) -> Result<()> {
         self.check()?;
-        let low = offset as usize / BLOCK;
-        let high = (offset as usize + len).div_ceil(BLOCK);
+        let start = offset as usize;
+        let end = start + len;
+        let low = start / BLOCK;
+        let high = if len == 0 { low } else { end.div_ceil(BLOCK) };
         for i in low..high {
             self.work
                 .load(i)
@@ -390,9 +416,17 @@ impl Disk {
         if !state.ready {
             state.hot.extend(low..high);
         }
-        operation(&self.work.file)
-            .map_err(anyhow::Error::from)
-            .inspect_err(|error| self.fault(error))?;
+        if write {
+            for i in low..high {
+                if let Some(source) = state.inherited.remove(&i)
+                    && (start > i * BLOCK || end < (i + 1) * BLOCK)
+                {
+                    copy_block(&source, &self.work.file, i, &mut Vec::new())
+                        .inspect_err(|error| self.fault(error))?;
+                }
+            }
+        }
+        operation(&self.work.file, &state).inspect_err(|error| self.fault(error))?;
         if write {
             state.dirty.extend(low..high);
         }
@@ -404,13 +438,30 @@ impl Device for Disk {
         self.work.fault.get_or_init(|| format!("{error:#}"));
     }
     fn read(&mut self, offset: u64, buf: &mut [u8]) -> Result<()> {
-        self.transfer(offset, buf.len(), false, |f| f.read_exact_at(buf, offset))
+        self.transfer(offset, buf.len(), false, |f, state| {
+            if state.inherited.is_empty() {
+                return Ok(f.read_exact_at(buf, offset)?);
+            }
+            let mut pos = offset as usize;
+            let mut rest = buf;
+            while !rest.is_empty() {
+                let (part, tail) = rest.split_at_mut(rest.len().min(BLOCK - pos % BLOCK));
+                state
+                    .source(f, pos / BLOCK)
+                    .read_exact_at(part, pos as u64)?;
+                pos += part.len();
+                rest = tail;
+            }
+            Ok(())
+        })
     }
     fn write(&mut self, offset: u64, buf: &[u8]) -> Result<()> {
-        self.transfer(offset, buf.len(), true, |f| f.write_all_at(buf, offset))
+        self.transfer(offset, buf.len(), true, |f, _| {
+            Ok(f.write_all_at(buf, offset)?)
+        })
     }
     fn flush(&mut self) -> Result<()> {
-        self.transfer(0, 0, false, File::sync_data)
+        self.transfer(0, 0, false, |f, _| Ok(f.sync_data()?))
     }
 }
 
@@ -565,6 +616,87 @@ mod tests {
             assert!(disk.check().is_err());
             assert!(disk.save("broken", dir.path()).is_err());
             assert_eq!(backend.store.list_saves()?, ["base"]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn fork_shares_reads_and_preserves_partial_edits_after_unlink() -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let (dir, backend, mut parent) = fixture()?;
+        let root = dir.path();
+        let at = BLOCK as u64 - 2;
+        parent.write(at, b"abcd")?;
+        parent.capture(root)?;
+        let fork = || -> Result<Disk> {
+            let mut child = Disk::open(backend.clone(), "base", root, true)?;
+            child.inherit(root)?;
+            Ok(child)
+        };
+        let mut child = fork()?;
+        let mut other = fork()?;
+        fs::remove_file(root.join("overlay"))?;
+        let mut data = [0; 4];
+        child.read(at, &mut data)?;
+        assert_eq!(&data, b"abcd");
+        assert_eq!(child.work.file.metadata()?.blocks(), 0);
+        child.write(512, &[])?;
+        assert_eq!(child.work.file.metadata()?.blocks(), 0);
+        child.write(at, b"z")?;
+        child.read(at, &mut data)?;
+        assert_eq!(&data, b"zbcd");
+        child.capture(root)?;
+        let mut mixed = fork()?;
+        mixed.read(at, &mut data)?;
+        assert_eq!(&data, b"zbcd");
+        fs::remove_file(root.join("overlay"))?;
+        child.write(at, b"a")?;
+        child.write(at + 1, b"XY")?;
+        child.read(at, &mut data)?;
+        assert_eq!(&data, b"aXYd");
+        other.capture(root)?;
+        other.save("still-shared", root)?;
+        other.write(512, &[])?;
+        assert_eq!(other.save("unchanged", root)?, 0);
+        other.read(at, &mut data)?;
+        assert_eq!(&data, b"abcd");
+        let mut nested = fork()?;
+        nested.read(at, &mut data)?;
+        assert_eq!(&data, b"abcd");
+        Ok(())
+    }
+
+    #[test]
+    fn saving_a_fork_preserves_writes_during_publication() -> Result<()> {
+        let (dir, backend, mut parent) = fixture()?;
+        let root = dir.path();
+        let at = BLOCK as u64 - 2;
+        parent.write(at, b"abcd")?;
+        parent.capture(root)?;
+        let mut child = Disk::open(backend.clone(), "base", root, true)?;
+        child.inherit(root)?;
+        child.write(at, b"x")?;
+        let mut writer = child.clone();
+        let rejected = child.update(root, |_, _| {
+            writer.write(at + 1, b"y")?;
+            anyhow::bail!("publication rejected")
+        });
+        assert!(rejected.is_err());
+        assert_eq!(
+            child.update(root, |store, next| {
+                std::thread::spawn(move || writer.write(at + 2, b"z"))
+                    .join()
+                    .unwrap()?;
+                store.publish("before", next)
+            })?,
+            2
+        );
+        assert_eq!(child.save("after", root)?, 1);
+        for (name, expected) in [("before", b"xycd"), ("after", b"xyzd")] {
+            let mut reopened = Disk::open(backend.clone(), name, root, false)?;
+            let mut bytes = [0; 4];
+            reopened.read(at, &mut bytes)?;
+            assert_eq!(&bytes, expected);
         }
         Ok(())
     }

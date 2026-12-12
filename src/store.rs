@@ -48,6 +48,22 @@ fn setting(name: &str) -> Result<String> {
 }
 
 impl Store {
+    #[cfg(test)]
+    pub fn local_test(path: &std::path::Path) -> Self {
+        Self {
+            cipher: Arc::new(Aes256Gcm::new(&[1; 32].into())),
+            backend: Arc::new(Backend::Local(path.into())),
+        }
+    }
+
+    pub fn available(&self, name: &str) -> Result<()> {
+        ensure!(
+            !self.list_saves()?.iter().any(|key| key == name),
+            "save {name} already exists"
+        );
+        Ok(())
+    }
+
     pub fn open() -> Result<Self> {
         let path = setting("ORTAM_STORE")?;
         let root = match path.strip_prefix("s3://") {
@@ -191,6 +207,27 @@ impl S3 {
     }
 
     fn request(&self, key: &str, put: Option<&[u8]>) -> Result<Vec<u8>> {
+        for attempt in 0.. {
+            let result = self.transfer(key, put);
+            let retry = match &result {
+                Ok((200, _)) => false,
+                Ok((429 | 500..=599, _)) => true,
+                Ok(_) => false,
+                Err(e) => e
+                    .downcast_ref::<curl::Error>()
+                    .is_some_and(|e| matches!(e.code(), 6 | 7 | 18 | 28 | 52 | 55 | 56)),
+            };
+            if !retry || attempt == 2 || put.is_some() {
+                let (status, body) = result?;
+                ensure!(status == 200, "S3 {key}: HTTP {status}");
+                return Ok(body);
+            }
+            std::thread::sleep(Duration::from_millis(100 << attempt));
+        }
+        unreachable!()
+    }
+
+    fn transfer(&self, key: &str, put: Option<&[u8]>) -> Result<(u32, Vec<u8>)> {
         thread_local! { static CLIENT: RefCell<Easy> = RefCell::new(Easy::new()); }
         CLIENT.with_borrow_mut(|client| {
             client.reset();
@@ -210,6 +247,9 @@ impl S3 {
                 "x-amz-content-sha256: {:x}",
                 Sha256::digest(put.unwrap_or_default())
             ))?;
+            if let Ok(token) = env::var("AWS_SESSION_TOKEN") {
+                headers.append(&format!("x-amz-security-token: {token}"))?;
+            }
             if let Some(data) = put {
                 headers.append("If-None-Match: *")?;
                 headers.append("Expect:")?;
@@ -232,8 +272,7 @@ impl S3 {
                 req.perform().context("S3 transfer")?;
             }
             let status = client.response_code()?;
-            ensure!(status == 200, "S3 {key}: HTTP {status}");
-            Ok(body)
+            Ok((status, body))
         })
     }
 
@@ -285,10 +324,7 @@ mod tests {
     #[test]
     fn published_objects_are_immutable_and_bound_to_key_and_name() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let mut store = Store {
-            cipher: Arc::new(Aes256Gcm::new(&[1; 32].into())),
-            backend: Arc::new(Backend::Local(dir.path().into())),
-        };
+        let mut store = Store::local_test(dir.path());
         let name = "saves/a";
         store.put(name, b"original")?;
         ensure!(store.put(name, b"replacement").is_err());

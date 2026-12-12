@@ -128,21 +128,33 @@ impl Backend {
 struct Working {
     file: File,
     base: Vec<Option<Block>>,
-    loaded: Vec<OnceLock<Result<(), String>>>,
+    loaded: Vec<Mutex<bool>>,
+    fault: OnceLock<String>,
     backend: Backend,
 }
+fn populate_empty_range(file: &File, offset: u64, bytes: &[u8]) -> Result<()> {
+    const RUN: usize = 64 * 1024;
+    static ZERO: [u8; RUN] = [0; RUN];
+    for (i, chunk) in bytes.chunks(RUN).enumerate() {
+        if chunk != &ZERO[..chunk.len()] {
+            file.write_all_at(chunk, offset + (i * RUN) as u64)?;
+        }
+    }
+    Ok(())
+}
+
 impl Working {
     fn load(&self, i: usize) -> Result<()> {
-        let result = self.loaded[i].get_or_init(|| {
-            let Some(b) = &self.base[i] else {
-                return Ok(());
-            };
-            self.backend
-                .fetch(b)
-                .and_then(|bytes| Ok(self.file.write_all_at(&bytes, (i * BLOCK) as u64)?))
-                .map_err(|e| format!("{e:#}"))
-        });
-        result.clone().map_err(anyhow::Error::msg)
+        let Some(block) = &self.base[i] else {
+            return Ok(());
+        };
+        let mut loaded = self.loaded[i].lock().unwrap();
+        if !*loaded {
+            let bytes = self.backend.fetch(block)?;
+            populate_empty_range(&self.file, (i * BLOCK) as u64, &bytes)?;
+            *loaded = true;
+        }
+        Ok(())
     }
 }
 #[derive(Default)]
@@ -185,16 +197,19 @@ impl Disk {
         let work = Arc::new(Working {
             file,
             base: m.blocks.clone(),
-            loaded: (0..n).map(|_| OnceLock::new()).collect(),
+            loaded: (0..n).map(|_| Mutex::new(false)).collect(),
+            fault: OnceLock::new(),
             backend,
         });
-        let warm = work.clone();
-        let hot = m.hot.clone();
-        rayon::spawn(move || {
-            hot.into_par_iter().for_each(|i| {
-                let _ = warm.load(i);
-            })
-        });
+        if !m.hot.is_empty() {
+            let warm = work.clone();
+            let hot = m.hot.clone();
+            rayon::spawn(move || {
+                hot.into_par_iter().for_each(|i| {
+                    let _ = warm.load(i);
+                })
+            });
+        }
         Ok(Self {
             work,
             state: Arc::default(),
@@ -207,17 +222,27 @@ impl Disk {
     pub fn ready(&self) {
         self.state.lock().unwrap().ready = true;
     }
+    pub fn check(&self) -> Result<()> {
+        if let Some(reason) = self.work.fault.get() {
+            anyhow::bail!("disk I/O failed: {reason}");
+        }
+        Ok(())
+    }
+
     pub fn save(&self, name: &str, dir: &Path) -> Result<usize> {
         let mut saved = self.saved.lock().unwrap();
+        self.check()?;
         let copy = tempfile::tempfile_in(dir)?;
+        copy.set_len(self.size())?;
         let mut next = saved.clone();
         let dirty = {
             let mut state = self.state.lock().unwrap();
+            self.check()?;
             let mut data = vec![0; BLOCK];
             for &i in &state.dirty {
                 let pos = (i * BLOCK) as u64;
                 self.work.file.read_exact_at(&mut data, pos)?;
-                copy.write_all_at(&data, pos)?;
+                populate_empty_range(&copy, pos, &data)?;
             }
             next.hot = state.hot.iter().copied().collect();
             std::mem::take(&mut state.dirty)
@@ -231,6 +256,7 @@ impl Disk {
             for (i, b) in updates {
                 next.blocks[i] = b;
             }
+            self.check()?;
             backend.publish(name, &next)
         };
         match publish() {
@@ -249,37 +275,129 @@ impl Disk {
         offset: u64,
         len: usize,
         write: bool,
-    ) -> Result<std::sync::MutexGuard<'_, State>> {
-        if len == 0 {
-            return Ok(self.state.lock().unwrap());
-        }
+        operation: impl FnOnce(&File) -> std::io::Result<()>,
+    ) -> Result<()> {
+        self.check()?;
         let low = offset as usize / BLOCK;
-        let high = (offset as usize + len - 1) / BLOCK;
-        for i in low..=high {
+        let high = (offset as usize + len).div_ceil(BLOCK);
+        for i in low..high {
             self.work
                 .load(i)
-                .with_context(|| format!("loading block {i}"))?;
+                .with_context(|| format!("loading block {i}"))
+                .inspect_err(|error| self.fault(error))?;
         }
         let mut state = self.state.lock().unwrap();
         if !state.ready {
-            state.hot.extend(low..=high);
+            state.hot.extend(low..high);
         }
+        operation(&self.work.file)
+            .map_err(anyhow::Error::from)
+            .inspect_err(|error| self.fault(error))?;
         if write {
-            state.dirty.extend(low..=high);
+            state.dirty.extend(low..high);
         }
-        Ok(state)
+        Ok(())
     }
 }
 impl Device for Disk {
+    fn fault(&self, error: &anyhow::Error) {
+        self.work.fault.get_or_init(|| format!("{error:#}"));
+    }
     fn read(&mut self, offset: u64, buf: &mut [u8]) -> Result<()> {
-        let _guard = self.transfer(offset, buf.len(), false)?;
-        Ok(self.work.file.read_exact_at(buf, offset)?)
+        self.transfer(offset, buf.len(), false, |f| f.read_exact_at(buf, offset))
     }
     fn write(&mut self, offset: u64, buf: &[u8]) -> Result<()> {
-        let _guard = self.transfer(offset, buf.len(), true)?;
-        Ok(self.work.file.write_all_at(buf, offset)?)
+        self.transfer(offset, buf.len(), true, |f| f.write_all_at(buf, offset))
     }
     fn flush(&mut self) -> Result<()> {
-        Ok(self.work.file.sync_data()?)
+        self.transfer(0, 0, false, File::sync_data)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> Result<(tempfile::TempDir, Backend, Disk)> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let backend = Backend {
+            store: Store::local_test(root),
+            cache: root.join("cache"),
+            fetched: Arc::default(),
+        };
+        let file = tempfile::tempfile_in(root)?;
+        file.set_len((2 * BLOCK) as u64)?;
+        file.write_all_at(b"original", 0)?;
+        backend.import("base", &file)?;
+        let disk = Disk::open(backend.clone(), "base", root)?;
+        Ok((dir, backend, disk))
+    }
+
+    #[test]
+    fn failed_prefetch_does_not_poison_demand_reads() -> Result<()> {
+        let (dir, _, mut disk) = fixture()?;
+        let path = dir
+            .path()
+            .join("blocks")
+            .join(&disk.work.base[0].as_ref().unwrap().id);
+        let wire = fs::read(&path)?;
+        fs::write(&path, b"incomplete")?;
+        assert!(disk.work.load(0).is_err());
+        fs::write(path, wire)?;
+        let mut data = [0; 8];
+        disk.read(0, &mut data)?;
+        assert_eq!(&data, b"original");
+        Ok(())
+    }
+
+    #[test]
+    fn rejected_checkpoint_preserves_changes_without_altering_prior_save() -> Result<()> {
+        let (dir, backend, mut disk) = fixture()?;
+        let root = dir.path();
+        let offset = BLOCK as u64 - 2;
+        disk.write(offset, b"aaaa")?;
+        assert_eq!(disk.save("first", root)?, 2);
+        disk.write(offset, b"bbbb")?;
+        assert!(disk.save("first", root).is_err());
+        assert_eq!(disk.save("next", root)?, 2);
+        for (name, expected) in [("first", b"aaaa"), ("next", b"bbbb")] {
+            let mut reopened = Disk::open(backend.clone(), name, root)?;
+            let mut bytes = [0; 4];
+            reopened.read(offset, &mut bytes)?;
+            assert_eq!(&bytes, expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn lost_device_connection_blocks_checkpoint() -> Result<()> {
+        use std::os::unix::net::{UnixListener, UnixStream};
+        let (dir, _, disk) = fixture()?;
+        let path = dir.path().join("socket");
+        let listener = UnixListener::bind(&path)?;
+        drop(UnixStream::connect(&path)?);
+        assert!(crate::nbd::serve(listener, disk.size(), disk.clone()).is_err());
+        assert!(disk.save("lost", dir.path()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn write_and_flush_errors_prevent_publication() -> Result<()> {
+        for write in [true, false] {
+            let (dir, backend, mut disk) = fixture()?;
+            let work = Arc::get_mut(&mut disk.work).unwrap();
+            work.file = File::open(if write { "/" } else { "/dev/null" })?;
+            let result = if write {
+                disk.write(BLOCK as u64, b"x")
+            } else {
+                disk.flush()
+            };
+            assert!(result.is_err());
+            assert!(disk.check().is_err());
+            assert!(disk.save("broken", dir.path()).is_err());
+            assert_eq!(backend.store.list_saves()?, ["base"]);
+        }
+        Ok(())
     }
 }

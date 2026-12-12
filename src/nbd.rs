@@ -3,6 +3,7 @@ use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 
 pub trait Device {
+    fn fault(&self, error: &anyhow::Error);
     fn read(&mut self, offset: u64, buf: &mut [u8]) -> Result<()>;
     fn write(&mut self, offset: u64, buf: &[u8]) -> Result<()>;
     fn flush(&mut self) -> Result<()>;
@@ -47,6 +48,10 @@ fn negotiate(socket: &mut UnixStream, size: u64) -> Result<()> {
 }
 
 pub fn serve(listener: UnixListener, size: u64, mut disk: impl Device) -> Result<()> {
+    transfer(listener, size, &mut disk).inspect_err(|error| disk.fault(error))
+}
+
+fn transfer(listener: UnixListener, size: u64, disk: &mut impl Device) -> Result<()> {
     const READ: u32 = 0;
     const WRITE: u32 = 1;
     const DISC: u32 = 2;

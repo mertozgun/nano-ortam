@@ -23,7 +23,7 @@ fn ssh(host: &str, tty: bool) -> Command {
     cmd
 }
 
-fn probe(host: &str) -> Result<(u64, String)> {
+fn probe(host: &str, requested: Option<&str>) -> Result<(u64, String)> {
     let output = ssh(host, false).arg("ortam ps").output()?;
     ensure!(
         output.status.success(),
@@ -34,11 +34,10 @@ fn probe(host: &str) -> Result<(u64, String)> {
     let rows = String::from_utf8(output.stdout)?;
     let mut memory = 0u64;
     for row in rows.lines() {
-        let mib = row
-            .split('\t')
-            .nth(1)
-            .context("missing memory column")?
-            .parse()?;
+        let mut fields = row.split('\t');
+        let name = fields.next().context("missing name")?;
+        ensure!(Some(name) != requested, "{name} already exists");
+        let mib = fields.next().context("missing memory column")?.parse()?;
         memory = memory.checked_add(mib).context("invalid memory total")?;
     }
     Ok((memory, rows))
@@ -75,7 +74,7 @@ pub fn route(args: &[String]) -> Result<Option<ExitCode>> {
         let mut best = None;
         let mut failed = false;
         for host in hosts.split(',') {
-            match probe(host) {
+            match probe(host, remote.get(1).map(String::as_str)) {
                 Ok((_, rows)) if list => {
                     for row in rows.lines() {
                         writeln!(std::io::stdout(), "{host}\t{row}")?;
@@ -96,7 +95,7 @@ pub fn route(args: &[String]) -> Result<Option<ExitCode>> {
             ensure!(!failed, "incomplete pool listing");
             return Ok(Some(ExitCode::SUCCESS));
         }
-        let (_, host) = best.context("no reachable runners")?;
+        let (_, host) = best.context("no eligible runners")?;
         writeln!(std::io::stderr(), "Runner: {host}")?;
         host
     } else {

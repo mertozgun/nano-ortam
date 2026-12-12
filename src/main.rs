@@ -118,6 +118,9 @@ fn ssh(dir: &Path, port: &str) -> Command {
         "-F",
         "/dev/null",
         "-oBatchMode=yes",
+        "-oControlMaster=auto",
+        "-oControlPersist=60",
+        "-oControlPath=./master",
         "-oIdentitiesOnly=yes",
         "-oIdentityAgent=none",
         "-oConnectTimeout=3",
@@ -179,6 +182,8 @@ fn launch(dir: &Path, live: &mut Live, internet: bool, network_disk: bool) -> Re
             &live.cpus.to_string(),
             "-display",
             "none",
+            "-boot",
+            "order=c,strict=on",
             "-no-reboot",
             "-serial",
             "file:boot.log",
@@ -209,7 +214,7 @@ fn launch(dir: &Path, live: &mut Live, internet: bool, network_disk: bool) -> Re
         if Instant::now() > deadline {
             bail!("guest login timed out")
         }
-        sleep(Duration::from_millis(300));
+        sleep(Duration::from_millis(100));
     }
     Ok(vm)
 }

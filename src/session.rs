@@ -27,6 +27,7 @@ pub struct Live {
     pub port: String,
     pub dir: PathBuf,
     pub last: String,
+    pub state: String,
 }
 
 fn home() -> Result<PathBuf> {
@@ -151,6 +152,14 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
     let dir = tmp.path();
     live.dir = dir.into();
     live.last = base.into();
+    let record = |live: &Live| -> Result<()> {
+        let mut temp = tempfile::NamedTempFile::new_in(home)?;
+        serde_json::to_writer(temp.as_file_mut(), live)?;
+        temp.persist(&registry)?;
+        Ok(())
+    };
+    live.state = "starting".into();
+    record(&live)?;
     let backend = Backend::new(home)?;
     let disk = Disk::open(backend.clone(), base, dir)?;
     let socket = UnixListener::bind(dir.join("disk.sock"))?;
@@ -158,15 +167,11 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
     let io = std::thread::spawn(move || nbd::serve(socket, device.size(), device));
     seed(dir)?;
     let mut vm = launch(dir, &mut live, internet, true)?;
+    disk.check()?;
     disk.ready();
+    live.state = "running".into();
     let listener = UnixListener::bind(dir.join("control"))?;
     listener.set_nonblocking(true)?;
-    let record = |live: &Live| -> Result<()> {
-        let mut temp = tempfile::NamedTempFile::new_in(home)?;
-        serde_json::to_writer(temp.as_file_mut(), live)?;
-        temp.persist(&registry)?;
-        Ok(())
-    };
     record(&live)?;
     writeln!(
         std::io::stdout(),
@@ -175,23 +180,30 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         backend.bytes()
     )?;
     let mut last = Instant::now();
+    let mut io = Some(io);
     let mut stopped = false;
+    let mut shutting_down = false;
     loop {
-        if !stopped {
-            ensure!(vm.0.try_wait()?.is_none(), "guest exited unexpectedly");
-            ensure!(!io.is_finished(), "disk disconnected");
+        let exited = !stopped && vm.0.try_wait()?.is_some();
+        if exited {
+            stopped = true;
+            live.state = "unsaved".into();
+            let _ = record(&live);
         }
         let mut client = match listener.accept() {
             Ok((s, _)) => Some(s),
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => None,
-            Err(e) => return Err(e.into()),
+            Err(e) => {
+                if e.kind() != std::io::ErrorKind::WouldBlock {
+                    eprintln!("control: {e}");
+                }
+                None
+            }
         };
-        let mut stop = stopped;
-        let mut save = auto(name);
-        if let Some(s) = client.as_mut() {
-            s.set_read_timeout(Some(Duration::from_secs(3)))?;
+        let (stop, save) = if let Some(s) = client.as_mut() {
             let mut line = String::new();
-            if s.take(256).read_to_string(&mut line).is_err() {
+            if s.set_read_timeout(Some(Duration::from_secs(3))).is_err()
+                || s.take(256).read_to_string(&mut line).is_err()
+            {
                 continue;
             }
             let Some((action, target)) = line.split_once(' ') else {
@@ -200,48 +212,72 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             if valid(target).is_err() {
                 continue;
             }
-            stop |= action == "stop";
-            save = target.into();
-        } else if interval == 0 || last.elapsed().as_secs() < interval {
-            sleep(Duration::from_millis(100));
+            (action == "stop", target.to_owned())
+        } else if exited || (!stopped && interval != 0 && last.elapsed().as_secs() >= interval) {
+            (stopped, auto(name))
+        } else {
+            sleep(Duration::from_millis(25));
             continue;
-        }
+        };
         let result = (|| -> Result<usize> {
-            if !stopped {
-                if stop {
+            disk.check()?;
+            if client.is_some() {
+                backend.store.available(&save)?;
+            }
+            if stop {
+                if !stopped {
+                    shutting_down = true;
                     shutdown(dir, &live, &mut vm)?;
                     stopped = true;
-                } else {
-                    checked(ssh(dir, &live.port).arg("sync").stdin(Stdio::null()))?;
+                    live.state = "unsaved".into();
+                    let _ = record(&live);
                 }
+                ensure!(vm.0.wait()?.success(), "guest failed");
+                if let Some(thread) = io.take() {
+                    thread
+                        .join()
+                        .map_err(|_| anyhow::anyhow!("disk worker failed"))??;
+                }
+            } else {
+                ensure!(!stopped && !shutting_down, "use stop to retry checkpoint");
+                checked(ssh(dir, &live.port).arg("sync").stdin(Stdio::null()))?;
             }
             let count = disk.save(&save, dir)?;
             live.last = save.clone();
-            record(&live)?;
+            if !stop {
+                record(&live)?;
+            }
             Ok(count)
         })();
         last = Instant::now();
+        let done = stop && result.is_ok();
         let response = match result {
             Ok(n) => format!("Saved {save} ({n} changed blocks)"),
             Err(e) => format!("Error: {e:#}"),
         };
-        let done = stop && response.starts_with("Saved ");
         let _ = writeln!(std::io::stderr(), "{response}");
+        if done {
+            let _ = fs::remove_file(registry);
+            drop(guard);
+            if let Some(mut s) = client {
+                let _ = writeln!(s, "{response}");
+            }
+            return Ok(());
+        }
         if let Some(mut s) = client {
             let _ = writeln!(s, "{response}");
         }
-        if done {
-            break;
-        }
     }
-    fs::remove_file(registry)?;
-    Ok(())
 }
 pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {
     match args {
         [cmd, name, image] if cmd == "import" => {
             valid(name)?;
-            let dir = tempfile::tempdir()?;
+            let backend = Backend::new(&home()?)?;
+            backend.store.available(name)?;
+            let dir = tempfile::Builder::new()
+                .permissions(fs::Permissions::from_mode(0o700))
+                .tempdir()?;
             let raw = dir.path().join("raw");
             checked(
                 Command::new("qemu-img")
@@ -249,7 +285,7 @@ pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {
                     .arg(fs::canonicalize(image)?)
                     .arg(&raw),
             )?;
-            Backend::new(&home()?)?.import(name, &fs::File::open(raw)?)?;
+            backend.import(name, &fs::File::open(raw)?)?;
         }
         [cmd] if cmd == "saves" => {
             for name in Store::open()?.list_saves()? {
@@ -263,7 +299,10 @@ pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {
                 if let Some(name) = file.to_str().and_then(|v| v.strip_suffix(".live"))
                     && let Ok(vm) = current(&home, name)
                 {
-                    println!("{name}\t{}\t{}\t{}", vm.memory, vm.cpus, vm.last);
+                    println!(
+                        "{name}\t{}\t{}\t{}\t{}",
+                        vm.memory, vm.cpus, vm.last, vm.state
+                    );
                 }
             }
         }
@@ -271,6 +310,7 @@ pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {
         [cmd, name, opts @ ..] if cmd == "up" => start(&home()?, name, opts)?,
         [cmd, name, opts @ ..] if cmd == "exec" || cmd == "ssh" => {
             let vm = current(&home()?, name)?;
+            ensure!(vm.state == "running", "{name} is {}", vm.state);
             let mut c = ssh(&vm.dir, &vm.port);
             match opts {
                 [] if cmd == "ssh" => {}
@@ -283,6 +323,7 @@ pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {
             return Ok(Some(ExitCode::from(status.code().unwrap_or(255) as u8)));
         }
         [cmd, name, opts @ ..] if cmd == "save" || cmd == "stop" => {
+            valid(name)?;
             let save = match opts {
                 [s] => s.clone(),
                 [] if cmd == "stop" => auto(name),

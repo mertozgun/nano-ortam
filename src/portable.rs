@@ -62,7 +62,14 @@ impl Image {
         let data = backend
             .store
             .get(&key)
-            .or_else(|e| backend.store.pending(home).get(&key).map_err(|_| e))
+            .or_else(|e| {
+                let disk = backend.store.get(&format!("saves/{name}"))?;
+                backend
+                    .store
+                    .pending(home, &disk::hash(&disk))
+                    .get(&key)
+                    .map_err(|_| e)
+            })
             .context("no usable portable snapshot")?;
         let image: Self = serde_json::from_slice(&data)?;
         ensure!(
@@ -131,7 +138,7 @@ impl Image {
         if let Err(e) = backend.store.put(&key, &data) {
             backend
                 .store
-                .pending(home)
+                .pending(home, &self.disk)
                 .put(&key, &data)
                 .with_context(|| {
                     format!("remote publication failed ({e}), local recovery record failed")

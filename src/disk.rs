@@ -39,7 +39,7 @@ pub struct Manifest {
     hot: Vec<usize>,
 }
 
-fn hash(data: &[u8]) -> String {
+pub fn hash(data: &[u8]) -> String {
     hex::encode(Sha256::digest(data))
 }
 

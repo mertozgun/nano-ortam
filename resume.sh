@@ -39,6 +39,7 @@ for i in $(seq 1 10); do
 done
 test "${first##* }" = 1
 if "$bin" suspend dev --portable; then exit 1; fi
+if "$bin" suspend dev --portable --portable; then exit 1; fi
 if "$bin" suspend dev base; then exit 1; fi
 check_clock() {
   guest=$("$bin" exec dev -- date +%s)
@@ -110,7 +111,8 @@ if "$bin" suspend dev recover --portable; then exit 1; fi
 unlink "$ORTAM_STORE/ram"
 mv "$d/held" "$ORTAM_STORE/ram"
 test -z "$("$bin" ps)"
-test -f "$ORTAM_HOME/pending/ram/recover"
+record=$(find "$ORTAM_HOME/pending" -path '*/ram/recover')
+test -f "$record"
 "$bin" resume dev recover
 test "$(ask)" = "${first% *} 6"
 "$bin" stop dev final

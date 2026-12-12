@@ -114,6 +114,7 @@ fn start(home: &Path, name: &str, args: &[String]) -> Result<()> {
                 .map_or(log_text.trim(), |(_, cause)| cause.trim())
         )
     }
+    ensure!(msg.starts_with("Ready "), "{}", msg.trim());
     eprint!("{msg}");
     Ok(())
 }
@@ -512,7 +513,7 @@ pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {
             valid(name)?;
             let portable = matches!(opts,[_,flag] if cmd=="suspend" && flag=="--portable");
             let save = match opts {
-                [s, _] if portable => s.clone(),
+                [s, _] if portable && !s.starts_with("--") => s.clone(),
                 [s] if cmd != "suspend" || !s.starts_with("--") => s.clone(),
                 [] if cmd == "stop" => auto(name),
                 _ => bail!("{HELP}"),

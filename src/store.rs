@@ -56,10 +56,10 @@ impl Store {
         }
     }
 
-    pub fn pending(&self, home: &std::path::Path) -> Self {
+    pub fn pending(&self, home: &std::path::Path, disk: &str) -> Self {
         Self {
             cipher: self.cipher.clone(),
-            backend: Arc::new(Backend::Local(home.join("pending"))),
+            backend: Arc::new(Backend::Local(home.join("pending").join(disk))),
         }
     }
     pub fn available(&self, name: &str) -> Result<()> {

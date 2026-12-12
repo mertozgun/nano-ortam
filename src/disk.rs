@@ -568,4 +568,37 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn fork_shares_reads_and_preserves_partial_edits_after_unlink() -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let (dir, backend, mut parent) = fixture()?;
+        let root = dir.path();
+        let at = BLOCK as u64 - 2;
+        parent.write(at, b"abcd")?;
+        parent.capture(root)?;
+        let fork = || -> Result<Disk> {
+            let mut child = Disk::open(backend.clone(), "base", root, true)?;
+            child.inherit(root)?;
+            Ok(child)
+        };
+        let mut child = fork()?;
+        let mut other = fork()?;
+        fs::remove_file(root.join("overlay"))?;
+        let mut data = [0; 4];
+        child.read(at, &mut data)?;
+        assert_eq!(&data, b"abcd");
+        assert_eq!(child.work.file.metadata()?.blocks(), 0);
+        child.write(at + 1, b"XY")?;
+        child.read(at, &mut data)?;
+        assert_eq!(&data, b"aXYd");
+        other.capture(root)?;
+        other.save("still-shared", root)?;
+        other.read(at, &mut data)?;
+        assert_eq!(&data, b"abcd");
+        let mut nested = fork()?;
+        nested.read(at, &mut data)?;
+        assert_eq!(&data, b"abcd");
+        Ok(())
+    }
 }

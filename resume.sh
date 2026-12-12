@@ -74,10 +74,10 @@ done
 if "$bin" fork dev one 2>"$d/conflict"; then exit 1; fi
 grep -q 'already in use' "$d/conflict"
 if grep -q Captured "$d/conflict"; then exit 1; fi
-"$bin" suspend two branch-memory
-"$bin" up two --resume branch-memory
+"$bin" suspend two
+"$bin" up two
 test "$(ask two)" = "${first% *} 4"
-if "$bin" up replay --resume branch-memory; then exit 1; fi
+if ORTAM_HOME="$d/rival" "$bin" up two; then exit 1; fi
 test "$("$bin" exec dev -- cat branch)" = dev
 for vm in one two three; do "$bin" stop "$vm" "branch-$vm"; done
 "$bin" up one
@@ -122,7 +122,7 @@ for vm in a b c; do
   "$bin" exec "$vm" -- sh -c "echo $vm > branch"
   test "$(ask "$vm")" = "${first% *} 3"
 done
-if "$bin" suspend a invalid; then exit 1; fi
+if "$bin" suspend a; then exit 1; fi
 if "$bin" fork a invalid; then exit 1; fi
 "$bin" stop a
 "$bin" exec b -- sudo systemd-run --quiet --on-active=1s --timer-property=AccuracySec=100ms systemctl poweroff
@@ -153,7 +153,7 @@ if "$bin" fork dev --from-template a; then exit 1; fi
 "$bin" template dev
 if "$bin" template dev; then exit 1; fi
 "$bin" exec dev -- sh -c 'echo changed > branch'
-"$bin" suspend dev parked
+"$bin" suspend dev
 test -z "$("$bin" ps)"
 find "$ORTAM_STORE" -type f | sort >"$d/files"
 if "$bin" fork dev --from-template two 2>"$d/conflict"; then exit 1; fi
@@ -174,7 +174,7 @@ PYTHON
 "$bin" stop a
 "$bin" stop b
 find "$ORTAM_STORE" -type f | sort | cmp "$d/files" -
-"$bin" up dev --resume parked
+"$bin" up dev
 test "$("$bin" exec dev -- cat branch)" = changed
 if "$bin" stop dev --portable; then exit 1; fi
 if "$bin" suspend dev --portable; then exit 1; fi
@@ -188,7 +188,7 @@ check_clock() {
 "$bin" exec dev -- sudo date -u -s '20 seconds ago' >/dev/null
 "$bin" exec dev -- sh -ec 'echo pending > recoverable; sync'
 chmod 500 "$ORTAM_STORE/blocks"
-if "$bin" suspend dev failed 2>"$d/rejection"; then exit 1; fi
+if "$bin" suspend dev 2>"$d/rejection"; then exit 1; fi
 chmod 700 "$ORTAM_STORE/blocks"
 cat "$d/rejection"
 grep -qi 'permission denied' "$d/rejection"
@@ -203,16 +203,15 @@ for n in 2 3 4 5; do
     if "$bin" suspend dev implicit; then exit 1; fi
     test ! -e "$ORTAM_STORE/ram/implicit"
   fi
-  if [ "$n" -ge 4 ]; then
-    "$bin" suspend dev "point$n" --portable
-  else
-    "$bin" suspend dev "point$n"
-  fi
+  if [ "$n" = 2 ]; then "$bin" save dev point2; fi
+  "$bin" suspend dev
+  if "$bin" run dev -- true; then exit 1; fi
+  if "$bin" up dev --memory 768; then exit 1; fi
   test -z "$("$bin" ps)"
   if "$bin" exec dev -- true; then exit 1; fi
   if [ "$n" = 2 ]; then
     openssl rand -hex 32 >"$d/wrong"
-    if ORTAM_KEY_FILE="$d/wrong" "$bin" up dev --resume point2; then exit 1; fi
+    if ORTAM_KEY_FILE="$d/wrong" "$bin" up dev; then exit 1; fi
     sleep 4
   fi
   if [ "$n" -ge 4 ]; then
@@ -220,9 +219,9 @@ for n in 2 3 4 5; do
   fi
   log="$d/ready"
   if [ "$n" = 4 ]; then
-    ORTAM_HOME="$d/race" "$bin" up dev --resume point4 >"$d/other" 2>&1 &
+    ORTAM_HOME="$d/race" "$bin" up dev >"$d/other" 2>&1 &
     rival=$!
-    if "$bin" up dev --resume point4 >"$d/ready" 2>&1; then
+    if "$bin" up dev >"$d/ready" 2>&1; then
       if wait "$rival"; then
         ORTAM_HOME="$d/race" "$bin" stop dev
         exit 1
@@ -234,7 +233,7 @@ for n in 2 3 4 5; do
     fi
     grep -q claim "$d/other" "$d/ready"
   else
-    "$bin" up dev --resume "point$n" >"$d/ready" 2>&1 || { cat "$d/ready"; exit 1; }
+    "$bin" up dev >"$d/ready" 2>&1 || { cat "$d/ready"; exit 1; }
   fi
   cat "$log"
   if [ "$n" -ge 4 ] && [ "$(uname)" = Linux ]; then
@@ -246,16 +245,16 @@ for n in 2 3 4 5; do
   "$bin" exec dev -- cmp before /proc/sys/kernel/random/boot_id
   check_clock
 done
-mv "$ORTAM_STORE/ram" "$d/held"
-touch "$ORTAM_STORE/ram"
-if "$bin" suspend dev recover --portable; then exit 1; fi
-unlink "$ORTAM_STORE/ram"
-mv "$d/held" "$ORTAM_STORE/ram"
+mv "$ORTAM_STORE/env-dev" "$d/held"
+touch "$ORTAM_STORE/env-dev"
+if "$bin" suspend dev; then exit 1; fi
+unlink "$ORTAM_STORE/env-dev"
+mv "$d/held" "$ORTAM_STORE/env-dev"
 test -z "$("$bin" ps)"
-record=$(find "$ORTAM_HOME/pending" -name '*-recover')
+record=$(find "$ORTAM_HOME/pending" -type f)
 test -f "$record"
-basename "$record" | grep -Eq '^[0-9a-f]{64}-recover$'
-"$bin" up dev --resume recover
+if ORTAM_HOME="$d/rival" "$bin" up dev; then exit 1; fi
+"$bin" up dev
 test "$(ask)" = "${first% *} 6"
 "$bin" stop dev final
 if "$bin" up dev --resume recover; then exit 1; fi
@@ -266,21 +265,23 @@ if "$bin" up dev --from point2; then exit 1; fi
 "$bin" up history --from point2
 test "$("$bin" exec history -- cat sequence)" = 2
 if "$bin" exec history -- cmp before /proc/sys/kernel/random/boot_id; then exit 1; fi
-"$bin" suspend history untouched
-"$bin" run history -- sh -c 'echo changed >sequence'
-if "$bin" up history --resume untouched >"$d/error" 2>&1; then exit 1; fi
-grep -q 'different disk' "$d/error"
-"$bin" up earlier --resume untouched
+"$bin" save history untouched
+"$bin" suspend history
+if "$bin" run history -- sh -c 'echo changed >sequence'; then exit 1; fi
+"$bin" up earlier --from untouched
 test "$("$bin" exec earlier -- cat sequence)" = 2
 "$bin" stop earlier
+"$bin" up history
+test "$("$bin" exec history -- cat sequence)" = 2
+"$bin" stop history
 if [ -c /dev/kvm ]; then
   "$bin" up online --memory 768 --internet --cpus 1
   "$bin" exec online -- sh -ec 'test -d /sys/bus/virtio/drivers/virtio_balloon/virtio*'
   proof online
   count=1
   for save in fresh reclaimed; do
-    "$bin" suspend online "$save" --portable
-    "$bin" up online --resume "$save"
+    "$bin" suspend online
+    "$bin" up online
     "$bin" exec online -- cmp before /proc/sys/kernel/random/boot_id
     "$bin" exec online -- python3 -c 'data=bytearray(192*1024**2); del data'
     sleep 12

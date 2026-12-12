@@ -76,8 +76,7 @@ impl Monitor {
 }
 pub enum Source<'a> {
     Branch,
-    Local(std::path::PathBuf, fs::File),
-    Shared(&'a crate::store::Store, &'a str),
+    Wake(&'a mut dyn FnMut() -> Result<()>),
 }
 pub fn restore(dir: &Path, source: Source<'_>) -> Result<()> {
     let mut m = Monitor::open(dir)?;
@@ -85,22 +84,14 @@ pub fn restore(dir: &Path, source: Source<'_>) -> Result<()> {
     m.migrate("migrate-incoming")?;
     m.require_paused()?;
     let branch = matches!(source, Source::Branch);
-    match source {
-        Source::Branch => {}
-        Source::Shared(store, name) => store
-            .put(&format!("claims/{name}"), crate::disk::id().as_bytes())
-            .context("cannot claim snapshot, already resumed or storage unavailable")?,
-        Source::Local(source, _lock) => {
-            fs::rename(source, dir.join("consumed"))?;
-            fs::File::open(dir.parent().context("missing home")?)?.sync_all()?;
-        }
+    if let Source::Wake(claim) = source {
+        claim().context("cannot claim computer")?;
     }
     m.call("cont", json!({})).context(if branch {
         "branch execution unconfirmed"
     } else {
         "snapshot consumed, execution unconfirmed"
     })?;
-    let _ = fs::remove_dir_all(dir.join("consumed"));
     Ok(())
 }
 pub fn freeze(dir: &Path, restart: bool, save: impl FnOnce() -> Result<usize>) -> Result<usize> {
@@ -187,7 +178,11 @@ fn failed_vm_cannot_publish_or_consume_a_checkpoint() -> Result<()> {
             let saved = dir.join("saved");
             let err = if incoming {
                 fs::create_dir(&saved)?;
-                restore(dir, Source::Local(saved.clone(), fs::File::open(&saved)?)).unwrap_err()
+                restore(
+                    dir,
+                    Source::Wake(&mut || fs::remove_dir(&saved).map_err(Into::into)),
+                )
+                .unwrap_err()
             } else {
                 freeze(dir, true, || panic!("published failed VM")).unwrap_err()
             };

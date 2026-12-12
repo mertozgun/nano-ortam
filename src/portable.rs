@@ -1,5 +1,6 @@
 use super::*;
 use crate::disk::{self, Backend, Disk, Manifest};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 
@@ -11,7 +12,6 @@ pub struct Image {
     version: u8,
     pub config: (u32, u32, bool),
     machine: String,
-    disk: String,
     memory: Manifest,
     files: [String; 4],
 }
@@ -53,43 +53,25 @@ pub fn machine() -> Result<String> {
 }
 
 impl Image {
-    pub fn open(backend: &Backend, home: &Path, name: &str) -> Result<Self> {
-        backend
-            .store
-            .absent(&format!("claims/{name}"))
-            .context("snapshot consumed or claim unavailable")?;
-        let key = format!("ram/{name}");
-        let data = backend
-            .store
-            .get(&key)
-            .or_else(|e| {
-                let disk = backend.store.get(&format!("saves/{name}"))?;
-                backend
-                    .store
-                    .pending(home)
-                    .get(&format!("pending/{}-{name}", disk::hash(&disk)))
-                    .map_err(|_| e)
-            })
-            .context("no usable portable snapshot")?;
-        let image: Self = serde_json::from_slice(&data)?;
+    pub fn stage(self, backend: &Backend, dir: &Path) -> Result<Memory> {
         ensure!(
-            image.version == 1 && image.machine == machine()?,
+            self.version == 1 && self.machine == machine()?,
             "incompatible snapshot, QEMU or CPU"
         );
-        Ok(image)
-    }
-    pub fn stage(self, backend: &Backend, dir: &Path, disk: &Disk) -> Result<Memory> {
-        ensure!(self.disk == disk.fingerprint()?, "disk checkpoint mismatch");
-        for (file, key) in FILES.into_iter().zip(self.files) {
-            let data = backend.store.get(&key)?;
-            let mut out = fs::File::create(dir.join(file))?;
-            out.set_permissions(fs::Permissions::from_mode(0o600))?;
-            let len = std::io::copy(
-                &mut zstd::stream::read::Decoder::new(data.as_slice())?.take(LIMIT + 1),
-                &mut out,
-            )?;
-            ensure!(len <= LIMIT, "oversized {file}");
-        }
+        FILES
+            .into_par_iter()
+            .zip(self.files)
+            .try_for_each(|(file, key)| -> Result<()> {
+                let data = backend.store.get(&key)?;
+                let mut out = fs::File::create(dir.join(file))?;
+                out.set_permissions(fs::Permissions::from_mode(0o600))?;
+                let len = std::io::copy(
+                    &mut zstd::stream::read::Decoder::new(data.as_slice())?.take(LIMIT + 1),
+                    &mut out,
+                )?;
+                ensure!(len <= LIMIT, "oversized {file}");
+                Ok(())
+            })?;
         let ram = Disk::mapped(backend.clone(), self.memory, dir, disk::Load::Memory)?;
         ensure!(
             ram.size() == u64::from(self.config.0) << 20,
@@ -110,42 +92,23 @@ impl Image {
             None => backend.image(&fs::File::open(dir.join("memory"))?)?,
         };
         let files = FILES.map(|_| format!("pages/{}", disk::id()));
-        for (file, key) in FILES.into_iter().zip(&files) {
-            let input = fs::File::open(dir.join(file))?;
-            ensure!(input.metadata()?.len() <= LIMIT, "oversized {file}");
-            let data = zstd::stream::encode_all(input, 1)?;
-            backend.store.put(key, &data)?;
-        }
+        FILES
+            .into_par_iter()
+            .zip(&files)
+            .try_for_each(|(file, key)| -> Result<()> {
+                let input = fs::File::open(dir.join(file))?;
+                ensure!(input.metadata()?.len() <= LIMIT, "oversized {file}");
+                let data = zstd::stream::encode_all(input, 1)?;
+                backend.store.put(key, &data)
+            })?;
         Ok(Self {
             version: 1,
             config: (live.memory, live.cpus, internet),
             machine: machine.into(),
-            disk: String::new(),
+
             memory,
             files,
         })
-    }
-    pub fn publish(
-        mut self,
-        backend: &Backend,
-        disk: &Disk,
-        home: &Path,
-        name: &str,
-    ) -> Result<()> {
-        self.disk = disk.fingerprint()?;
-        let key = format!("ram/{name}");
-        let data = serde_json::to_vec(&self)?;
-        if let Err(e) = backend.store.put(&key, &data) {
-            backend
-                .store
-                .pending(home)
-                .put(&format!("pending/{}-{name}", self.disk), &data)
-                .with_context(|| {
-                    format!("remote publication failed ({e}), local recovery record failed")
-                })?;
-            return Err(e).context("retry resume on this runner with the same store");
-        }
-        Ok(())
     }
 }
 

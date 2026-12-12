@@ -172,6 +172,30 @@ pub fn route(args: &[String]) -> Result<ExitCode> {
             ensure!(rows.iter().all(Result::is_ok), "incomplete pool listing");
             return Ok(ExitCode::SUCCESS);
         }
+        if let [cmd, name, rest @ ..] = remote
+            && matches!(cmd.as_str(), "up" | "suspend" | "fork")
+        {
+            let mut names = vec![name];
+            if cmd == "fork" {
+                names.extend(session::branches(name, rest)?.1);
+                names.sort_unstable();
+            }
+            let mut guards = Vec::new();
+            for id in names {
+                let guard = session::lock(root, id)?;
+                guard.lock()?;
+                guards.push(guard);
+            }
+            let status = ssh(&owner(&hosts, remote)?, false)
+                .arg(format!("ortam {}", shell_words(remote)))
+                .status()?;
+            if status.success() && cmd == "suspend" {
+                let path = root.join("owners");
+                fs::remove_file(path.join(name))?;
+                fs::File::open(path)?.sync_all()?;
+            }
+            return Ok(ExitCode::from(status.code().unwrap_or(255) as u8));
+        }
         (owner(&hosts, remote)?, "ortam", remote)
     } else {
         return session::dispatch(args);

@@ -86,10 +86,11 @@ for i in $(seq 1 30); do
 done
 test "$("$bin" saves)" = base
 status=0
-marker=$(ORTAM_HOME="$d/read" "$bin" run dev -- sh -ec 'cat /opt/proof; exit 42') || status=$?
+if ORTAM_HOME="$d/read" "$bin" run dev -- true; then exit 1; fi
+"$bin" save dev point
+marker=$(ORTAM_HOME="$d/read" "$bin" run --from point -- sh -ec 'cat /opt/proof; exit 42') || status=$?
 test "$status" = 42
 test "$marker" = original
-"$bin" save dev point
 "$bin" saves | grep -Fx point
 if "$bin" save dev point; then exit 1; fi
 if "$bin" stop dev point; then exit 1; fi
@@ -180,7 +181,7 @@ code=0
 "$bin" exec build -- sh -ec 'echo partial > note; exit 42' || code=$?
 test "$code" = 42
 test "$("$bin" exec build -- cat note)" = partial
-test "$(find "$ORTAM_STORE/env-build" -type f | wc -l)" -eq 2
+test "$(find "$ORTAM_STORE/env-build" -type f | wc -l)" -eq 3
 "$bin" stop build
 ORTAM_HOME="$d/a" "$bin" run build -- sh -ec 'test "$(cat note)" = partial'
 for home in "$d/a" "$d/b"; do

@@ -86,7 +86,16 @@ fn owner(hosts: &[&str], args: &[String]) -> Result<String> {
     ensure!(
         matches!(
             cmd,
-            "up" | "resume" | "exec" | "ssh" | "fork" | "template" | "save" | "stop" | "suspend"
+            "up" | "resume"
+                | "exec"
+                | "terminal"
+                | "__target"
+                | "__connect"
+                | "fork"
+                | "template"
+                | "save"
+                | "stop"
+                | "suspend"
         ),
         "{}",
         session::HELP
@@ -173,11 +182,11 @@ pub fn route(args: &[String]) -> Result<Option<ExitCode>> {
     if pooled && remote == ["ps"] {
         let rows: Vec<_> = hosts.par_iter().map(|host| probe(host)).collect();
         let mut complete = true;
-        for (host, result) in hosts.iter().zip(rows) {
+        for result in rows {
             match result {
                 Ok(list) => {
                     for row in list.lines() {
-                        writeln!(std::io::stdout(), "{host}\t{row}")?;
+                        writeln!(std::io::stdout(), "{row}")?;
                     }
                 }
                 Err(e) => {
@@ -194,7 +203,7 @@ pub fn route(args: &[String]) -> Result<Option<ExitCode>> {
     } else {
         targets
     };
-    let tty = remote[0] == "ssh" && std::io::stdin().is_terminal();
+    let tty = remote[0] == "terminal" && std::io::stdin().is_terminal();
     let entry = if !pooled {
         "ortam --controller"
     } else {

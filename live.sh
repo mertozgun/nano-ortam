@@ -19,6 +19,25 @@ mkdir "$ORTAM_STORE"
 openssl rand -hex 32 >"$ORTAM_KEY_FILE"
 "$bin" import base "$image"
 ORTAM_AUTOSAVE_SECS=4 "$bin" up dev --internet
+printf 'binary\000data\377' >"$d/bytes"
+path="a user's file"
+"$bin" write dev "$path" <"$d/bytes"
+"$bin" read dev "$path" | cmp "$d/bytes" -
+if "$bin" read dev missing; then exit 1; fi
+if "$bin" exec dev -- sh -c 'exit 42'; then exit 1; else test "$?" = 42; fi
+"$bin" exec dev -- sudo systemd-run --quiet python3 -m http.server 8123 --bind 127.0.0.1 --directory /home/debian
+python3 - "$bin" "$d/bytes" <<'PYTHON'
+import subprocess, sys, urllib.request
+with subprocess.Popen([sys.argv[1], 'preview', 'dev', '8123'], stdout=subprocess.PIPE) as preview:
+    try:
+        url = preview.stdout.readline().decode().strip()
+        assert url.startswith('http://127.0.0.1:')
+        for _ in range(3):
+            with urllib.request.urlopen(url + "/a%20user%27s%20file", timeout=15) as response:
+                assert response.read() == open(sys.argv[2], 'rb').read()
+    finally:
+        preview.terminate()
+PYTHON
 "$bin" ps | grep -E '^dev[[:space:]]1024[[:space:]]2[[:space:]]running$'
 if [ -c /dev/kvm ] && [ "$(uname -s)" = Linux ]; then
   "$bin" exec dev -- sh -ec 'test -d /sys/bus/virtio/drivers/virtio_balloon/virtio*'
@@ -30,7 +49,7 @@ cat /proc/sys/kernel/random/boot_id >boot
 GUEST
 "$bin" exec dev -- sh -c 'sleep 5; cat note' > "$d/live" &
 job=$!
-"$bin" ssh dev -- sh -c 'echo changed > note'
+"$bin" terminal dev -- sh -c 'echo changed > note'
 wait "$job"
 test "$(cat "$d/live")" = changed
 revisions() {
@@ -128,7 +147,7 @@ test "$("$bin" exec build -- cat note)" = two
 python3 - "$bin" <<'PYTHON'
 import os, pty, subprocess, sys
 master, slave = pty.openpty()
-for command, expected in [('ssh', 0), ('exec', 1)]:
+for command, expected in [('terminal', 0), ('exec', 1)]:
     result = subprocess.run([sys.argv[1], command, 'build', '--', 'test', '-t', '0'], stdin=slave, timeout=30)
     assert result.returncode == expected
 os.close(slave)

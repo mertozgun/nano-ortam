@@ -15,7 +15,10 @@ use std::{
     path::PathBuf,
 };
 pub const HELP: &str = "ortam up NAME [--from SAVE] [--memory MiB] [--cpus N] [--internet]
-ortam exec NAME -- COMMAND ... | ssh NAME [-- COMMAND ...] | ps
+ortam exec NAME -- COMMAND ...
+ortam read NAME PATH | write NAME PATH < FILE
+ortam terminal NAME [-- COMMAND ...] | preview NAME PORT
+ortam ps
 ortam save NAME SAVE | stop NAME [SAVE]
 ortam suspend NAME SAVE [--portable] | resume NAME SAVE
 ortam fork NAME [--ephemeral | --from-template] CHILD ...
@@ -133,7 +136,7 @@ fn serve_disk(dir: &Path, disk: &Disk) -> Result<std::thread::JoinHandle<Result<
     }))
 }
 fn guest_command(dir: &Path, port: &str, args: &[String], tty: bool) -> Command {
-    let mut c = guest_ssh(dir, port, tty);
+    let mut c = guest_ssh(dir, port, if tty { &["-t"] } else { &["-T"] });
     if !args.is_empty() {
         c.arg(fleet::shell_words(args));
     }
@@ -854,26 +857,42 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
             );
             start(&home()?, name, opts)?
         }
-        [cmd, name, opts @ ..] if cmd == "exec" || cmd == "ssh" => {
+        [cmd, name, opts @ ..]
+            if matches!(cmd.as_str(), "exec" | "terminal" | "__target" | "__connect") =>
+        {
             let vm = current(&home()?, name)?;
             ensure!(
                 matches!(vm.state.as_str(), "running" | "unconfirmed"),
                 "{name} is {}",
                 vm.state
             );
-            let args = match opts {
-                [] if cmd == "ssh" => opts,
-                [sep, _, ..] if sep == "--" => &opts[1..],
+            let id = vm.dir.file_name().unwrap().to_string_lossy();
+            let tty = cmd == "terminal" && std::io::stdin().is_terminal();
+            let mut guest = match (cmd.as_str(), opts) {
+                ("__target", []) => {
+                    println!("{id}");
+                    return Ok(ExitCode::SUCCESS);
+                }
+                ("__connect", [port, expected]) => {
+                    ensure!(&*id == expected, "computer restarted, reopen preview");
+                    let port = port.parse::<u16>()?;
+                    guest_ssh(&vm.dir, &vm.port, &["-W", &format!("127.0.0.1:{port}")])
+                }
+                ("terminal", []) => {
+                    ensure!(tty, "terminal needs a TTY");
+                    guest_command(
+                        &vm.dir,
+                        &vm.port,
+                        &["tmux", "new-session", "-A", "-s", "main"].map(String::from),
+                        true,
+                    )
+                }
+                ("terminal" | "exec", [sep, _, ..]) if sep == "--" => {
+                    guest_command(&vm.dir, &vm.port, &opts[1..], tty)
+                }
                 _ => bail!("{HELP}"),
             };
-            let status = guest_command(
-                &vm.dir,
-                &vm.port,
-                args,
-                cmd == "ssh" && std::io::stdin().is_terminal(),
-            )
-            .status()?;
-            return Ok(ExitCode::from(status.code().unwrap_or(255) as u8));
+            return Err(guest.exec().into());
         }
         [cmd, name, opts @ ..] if cmd == "save" || cmd == "stop" || cmd == "suspend" => {
             let vm = current(&home()?, name)?;

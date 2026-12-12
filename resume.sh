@@ -284,13 +284,15 @@ if "$bin" up dev --from point2; then exit 1; fi
 test "$("$bin" exec history -- cat sequence)" = 2
 if "$bin" exec history -- cmp before /proc/sys/kernel/random/boot_id; then exit 1; fi
 "$bin" save history untouched
+boot=$("$bin" exec history -- cat /proc/sys/kernel/random/boot_id)
 "$bin" suspend history
 if "$bin" run history -- sh -c 'echo changed >sequence'; then exit 1; fi
 "$bin" up earlier --from untouched
 test "$("$bin" exec earlier -- cat sequence)" = 2
 "$bin" stop earlier
 "$bin" up history --recover
-if "$bin" exec history -- cmp before /proc/sys/kernel/random/boot_id; then exit 1; fi
+fresh=$("$bin" exec history -- cat /proc/sys/kernel/random/boot_id)
+test -n "$fresh" && test -n "$boot" && test "$fresh" != "$boot" || exit 1
 test "$("$bin" exec history -- cat sequence)" = 2
 "$bin" stop history
 if "$bin" up history --recover; then exit 1; fi

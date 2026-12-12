@@ -288,29 +288,41 @@ impl Head {
         })?;
         Ok((count, target, conflict))
     }
-    pub fn prepare_suspend(
+    pub fn suspend(
         &self,
         disk: &mut Disk,
         home: &Path,
         image: crate::portable::Image,
-    ) -> Result<(String, String, Vec<u8>)> {
+    ) -> Result<Option<anyhow::Error>> {
         let Phase::Running(token) = &self.phase else {
             anyhow::bail!("missing claim")
         };
         let next = self.next()?;
         let key = format!("pending/{token}");
-        let mut data = Vec::new();
+        let mut unconfirmed = None;
         disk.update(home, |backend, manifest| {
-            data = serde_json::to_vec(&(manifest, Phase::Suspended(Box::new(image))))?;
-            let local = backend.store.pending(home);
-            if let Err(e) = local.put(&key, &data)
-                && !local.get(&key).is_ok_and(|bytes| bytes == data)
-            {
-                return Err(e);
+            let data = serde_json::to_vec(&(manifest, Phase::Suspended(Box::new(image))))?;
+            let local = backend.store.pending(home).put(&key, &data);
+            if matches!(home.join(&key).try_exists(), Ok(false)) {
+                local.context("cannot stage suspension")?;
+            } else if let Err(e) = local {
+                unconfirmed = Some(e.context("local recovery durability uncertain"));
+            }
+            match backend.store.put(&next, &data) {
+                Ok(()) => {
+                    let _ = fs::remove_file(home.join(key));
+                    unconfirmed = None;
+                }
+                Err(e) => {
+                    unconfirmed = Some(match unconfirmed.take() {
+                        Some(local) => e.context(format!("{local:#}")),
+                        None => e.context("retry up on this runner"),
+                    });
+                }
             }
             Ok(())
         })?;
-        Ok((next, key, data))
+        Ok(unconfirmed)
     }
     pub fn advance(&mut self, disk: &Disk) -> Result<()> {
         self.publish(&disk.work.backend, &disk.saved.lock().unwrap())

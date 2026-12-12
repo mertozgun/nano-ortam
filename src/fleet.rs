@@ -123,13 +123,12 @@ fn owner(hosts: &[&str], args: &[String]) -> Result<String> {
             );
         }
     }
-    if cmd == "template" {
-        ensure!(
-            bind(&path, &template, &host)? == host,
-            "template belongs to another runner"
-        );
+    if cmd == "template"
+        && let Ok(owner) = fs::read_to_string(path.join(&template))
+    {
+        ensure!(owner == host, "template belongs to another runner");
     }
-    if start || cmd == "fork" || cmd == "template" {
+    if start || cmd == "fork" {
         fs::File::open(path)?.sync_all()?;
     }
     Ok(host)
@@ -197,12 +196,20 @@ pub fn route(args: &[String]) -> Result<ExitCode> {
                 guard.lock()?;
                 guards.push(guard);
             }
-            let status = ssh(&owner(&hosts, remote)?, false)
+            let host = owner(&hosts, remote)?;
+            let status = ssh(&host, false)
                 .arg(format!("ortam {}", shell_words(remote)))
                 .status()?;
-            if status.success() && matches!(cmd.as_str(), "suspend" | "stop") {
+            if status.success() && matches!(cmd.as_str(), "suspend" | "stop" | "template") {
                 let path = root.join("owners");
-                fs::remove_file(path.join(name))?;
+                if cmd == "template" {
+                    ensure!(
+                        bind(&path, &format!(".template-{name}"), &host)? == host,
+                        "template placement conflict"
+                    );
+                } else {
+                    fs::remove_file(path.join(name))?;
+                }
                 fs::File::open(path)?.sync_all()?;
             }
             return Ok(ExitCode::from(status.code().unwrap_or(255) as u8));

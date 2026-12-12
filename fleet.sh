@@ -36,6 +36,8 @@ DOWN=a "$bin" exec lost -- true && exit 1 || test "$?" = 255
 DOWN=a "$bin" up fresh
 if "$bin" fork dev fresh; then exit 1; fi
 grep -q "^b ortam 'up' 'fresh'" "$TRACE"
+if RESULT=1 "$bin" template dev; then exit 1; fi
+test ! -e "$d/owners/.template-dev"
 "$bin" template dev
 if RESULT=255 "$bin" suspend dev; then exit 1; fi
 test "$(cat "$d/owners/dev")" = a

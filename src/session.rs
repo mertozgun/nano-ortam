@@ -340,6 +340,11 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
     let mut live = Live::new();
     let mut internet = false;
     let backend = Backend::new(home)?;
+    if backend.store.remote() && env::var_os("RAYON_NUM_THREADS").is_none() {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(16)
+            .build_global()?;
+    }
     let mut branch = None;
     let recover = args == ["--recover"];
     let mut opts = args.iter();
@@ -606,7 +611,6 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             continue;
         };
         let suspend = action == "suspend";
-        let mut prepared = None;
         let automatic = client.is_none() || action == "commit";
         let stop = action == "stop" || action == "commit" || suspend;
         let mut conflict = None;
@@ -654,11 +658,10 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                         memory.as_mut(),
                         &machine,
                     )?;
-                    prepared = Some(
-                        head.as_ref()
-                            .context("missing computer")?
-                            .prepare_suspend(&mut disk, home, img)?,
-                    );
+                    conflict = head
+                        .as_ref()
+                        .context("missing computer")?
+                        .suspend(&mut disk, home, img)?;
                     Ok(0)
                 });
             }
@@ -722,7 +725,10 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         let done = stop && result.is_ok();
         let mut response = match result {
             Ok(_) if action == "fork" => format!("Captured {name}, parent {}", live.state),
-            Ok(_) if suspend => format!("Suspended {name}"),
+            Ok(_) if suspend => match conflict {
+                Some(e) => format!("Error: suspension unconfirmed: {e:#}"),
+                None => format!("Suspended {name}"),
+            },
             Ok(n) if automatic => match conflict {
                 Some(e) => format!(
                     "Error: saved as {checkpoint}, latest revision of {name} unconfirmed: {e:#}"
@@ -749,17 +755,6 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         };
         if done {
             drop(vm);
-            if let Some((next, key, data)) = prepared {
-                match backend.store.put(&next, &data) {
-                    Ok(()) => {
-                        let _ = fs::remove_file(home.join(key));
-                    }
-                    Err(e) => {
-                        response =
-                            format!("Error: suspension unconfirmed, retry up on this runner: {e:#}")
-                    }
-                }
-            }
             let _ = fs::remove_file(registry);
 
             reply(response, Some(guard));

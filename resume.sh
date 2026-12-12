@@ -16,20 +16,21 @@ openssl rand -hex 32 >"$ORTAM_KEY_FILE"
 "$bin" up dev --resumable
 "$bin" exec dev -- sh -es <<'GUEST'
 cat /proc/sys/kernel/random/boot_id > before
-sudo systemd-run --quiet --unit=proof python3 -c 'import os,socket
+sudo systemd-run --quiet --unit=proof python3 -c 'import os,socket,hashlib
 s=socket.socket()
 s.bind(("127.0.0.1",4242))
 s.listen()
 n=os.urandom(16).hex()
+data=os.urandom(160<<20)
 i=0
 while True:
  c,_=s.accept()
  i+=1
- c.sendall(f"{os.getpid()} {n} {i}".encode())
+ c.sendall(f"{os.getpid()} {n} {hashlib.sha256(data).hexdigest()} {i}".encode())
  c.close()'
 GUEST
 ask() {
-  "$bin" exec dev -- python3 -c 'import socket; print(socket.create_connection(("127.0.0.1",4242)).recv(100).decode())'
+  "$bin" exec dev -- python3 -c 'import socket; print(socket.create_connection(("127.0.0.1",4242)).makefile().read())'
 }
 for i in $(seq 1 10); do
   if first=$(ask); then break; fi
@@ -53,9 +54,13 @@ mv "$d/held" "$ORTAM_STORE/blocks"
 test ! -e "$ORTAM_STORE/saves/failed"
 check_clock
 "$bin" exec dev -- cmp before /proc/sys/kernel/random/boot_id
-for n in 2 3; do
+for n in 2 3 4 5; do
   "$bin" exec dev -- sh -c "echo $n > sequence"
-  "$bin" suspend dev "point$n"
+  if [ "$n" = 4 ]; then
+    "$bin" suspend dev "point$n" --portable
+  else
+    "$bin" suspend dev "point$n"
+  fi
   test -z "$("$bin" ps)"
   if "$bin" exec dev -- true; then exit 1; fi
   if [ "$n" = 2 ]; then
@@ -63,13 +68,23 @@ for n in 2 3; do
     if ORTAM_KEY_FILE="$d/wrong" "$bin" resume dev point2; then exit 1; fi
     sleep 4
   fi
-  "$bin" resume dev "point$n"
+  if [ "$n" -ge 4 ]; then
+    export ORTAM_HOME="$d/host$n"
+  fi
+  "$bin" resume dev "point$n" >"$d/ready"
+  cat "$d/ready"
+  if [ "$n" -ge 4 ] && [ "$(uname)" = Linux ]; then
+    bytes=$(sed -n 's/.*[,] \([0-9]*\) compressed RAM bytes fetched/\1/p' "$d/ready")
+    test "$bytes" -lt 167772160
+  fi
   test "$(ask)" = "${first% *} $n"
   test "$("$bin" exec dev -- cat sequence)" = "$n"
   "$bin" exec dev -- cmp before /proc/sys/kernel/random/boot_id
   check_clock
 done
 "$bin" stop dev final
+if "$bin" resume dev point4; then exit 1; fi
+export ORTAM_HOME="$d/h"
 if "$bin" resume dev point2; then exit 1; fi
 "$bin" up dev --from point2
 test "$("$bin" exec dev -- cat sequence)" = 2

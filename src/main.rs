@@ -76,11 +76,13 @@ write_files:
     content: {}
 runcmd:
   - systemctl reload-or-restart ssh
+  - echo {} > /run/ortam-id
   - touch /run/ortam-ready
 ",
             read("host")?.trim().replace('\n', "\n    "),
             host.trim(),
-            client.trim()
+            client.trim(),
+            disk::id()
         ),
     )?;
     #[cfg(target_os = "macos")]
@@ -220,11 +222,17 @@ fn launch(
         #[cfg(target_arch = "aarch64")]
         qemu.args(["-bios", "edk2-aarch64-code.fd"]);
     }
-    if live.resumable {
+    let branch = matches!(source, Some(resume::Source::Branch));
+    if live.resumable || branch {
+        let mapping = if live.ephemeral {
+            "share=off,readonly=on,rom=off"
+        } else {
+            "share=on"
+        };
         qemu.args([
             "-object",
             &format!(
-                "memory-backend-file,id=mem,size={}M,mem-path=memory,share=on",
+                "memory-backend-file,id=mem,size={}M,mem-path=memory,{mapping}",
                 live.memory
             ),
             "-machine",
@@ -290,7 +298,7 @@ fn launch(
                 break;
             }
             Ok(false) if Instant::now() <= deadline => {}
-            _ if resuming => {
+            _ if resuming && !branch => {
                 live.state = "unconfirmed".into();
                 break;
             }
@@ -299,8 +307,41 @@ fn launch(
         }
         sleep(Duration::from_millis(100));
     }
+    if branch {
+        initialize_branch(dir, &port).context("initializing fork identity")?;
+    }
     Ok(vm)
 }
+
+fn initialize_branch(dir: &Path, port: &str) -> Result<()> {
+    use aes_gcm::aead::{OsRng, rand_core::RngCore};
+    let mut seed = [0; 32];
+    OsRng
+        .try_fill_bytes(&mut seed)
+        .map_err(|e| anyhow::anyhow!("host randomness: {e}"))?;
+    let init = format!(
+        r#"sudo -n timeout 5 python3 -c 'import fcntl, sys
+RNDRESEEDCRNG = 0x5207
+seed = sys.stdin.buffer.read(32)
+with open("/dev/urandom", "wb", buffering=0) as rng:
+    if len(seed) != 32 or rng.write(seed) != 32:
+        sys.exit("incomplete seed")
+    fcntl.ioctl(rng, RNDRESEEDCRNG)
+open("/run/ortam-id", "w").write("{}\n")'"#,
+        disk::id()
+    );
+    let mut child = ChildGuard(
+        ssh(dir, port)
+            .arg(init)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()?,
+    );
+    child.0.stdin.take().unwrap().write_all(&seed)?;
+    ensure!(child.0.wait()?.success(), "guest did not confirm reseed");
+    Ok(())
+}
+
 fn shutdown(dir: &Path, live: &Live, vm: &mut ChildGuard) -> Result<()> {
     checked(ssh(dir,&live.port).arg("sync && sudo -n systemd-run --quiet --on-active=250ms --timer-property=AccuracySec=100ms systemctl poweroff").stdin(Stdio::null())).context("guest did not confirm sync and shutdown request")?;
     let deadline = Instant::now() + Duration::from_secs(300);

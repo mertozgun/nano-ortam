@@ -16,8 +16,8 @@ use std::{
 };
 pub const HELP: &str = "ortam import SAVE IMAGE.qcow2 | saves
 ortam run --from SAVE [--boot DIR] -- COMMAND ...
-ortam up NAME [--from SAVE] [--memory MiB] [--cpus N] [--internet] [--boot DIR | --resumable]
-ortam fork NAME CHILD [CHILD ...]
+ortam up NAME [--ephemeral] [--from SAVE] [--memory MiB] [--cpus N] [--internet] [--boot DIR | --resumable]
+ortam fork NAME CHILD [CHILD ...] (put --ephemeral before CHILD to discard on stop)
 ortam suspend NAME SAVE [--portable] | resume NAME SAVE
 ortam exec NAME -- COMMAND ... | ssh NAME | ps
 ortam save NAME SAVE | stop NAME [SAVE]
@@ -33,6 +33,8 @@ pub struct Live {
     pub state: String,
     #[serde(default)]
     pub resumable: bool,
+    #[serde(default)]
+    pub ephemeral: bool,
 }
 
 fn home() -> Result<PathBuf> {
@@ -176,9 +178,13 @@ fn disposable(base: &str, boot: Option<&Path>, args: &[String]) -> Result<ExitCo
 
 const FILES: [&str; 5] = ["memory", "devices", "client", "known", "seed.iso"];
 
-fn copy_machine(from: &Path, to: &Path) -> Result<()> {
+fn copy_machine(from: &Path, to: &Path, private: bool) -> Result<()> {
     for file in FILES {
-        fs::copy(from.join(file), to.join(file))?;
+        if private && file == "memory" {
+            fs::hard_link(from.join(file), to.join(file))?;
+        } else {
+            fs::copy(from.join(file), to.join(file))?;
+        }
     }
     Ok(())
 }
@@ -192,7 +198,7 @@ fn stage_local(saved: &Path, dir: &Path, live: &Live, disk: &Disk) -> Result<()>
         fs::metadata(saved.join("memory"))?.len() == u64::from(live.memory) << 20,
         "invalid memory size"
     );
-    copy_machine(saved, dir)
+    copy_machine(saved, dir, live.ephemeral)
 }
 
 fn request(vm: &Live, action: &str, target: &str, expected: &str) -> Result<String> {
@@ -208,6 +214,10 @@ fn request(vm: &Live, action: &str, target: &str, expected: &str) -> Result<Stri
 
 fn fork(home: &Path, name: &str, children: &[String]) -> Result<()> {
     use rayon::prelude::*;
+    let (mode, children) = match children {
+        [flag, rest @ ..] if flag == "--ephemeral" => ("--private-branch", rest),
+        _ => ("--branch", children),
+    };
     ensure!(!children.is_empty(), "{HELP}");
     for (i, child) in children.iter().enumerate() {
         valid(child)?;
@@ -235,7 +245,7 @@ fn fork(home: &Path, name: &str, children: &[String]) -> Result<()> {
     let failures = children
         .par_iter()
         .map(
-            |child| match start(home, child, &["--branch".into(), token.into()]) {
+            |child| match start(home, child, &[mode.into(), token.into()]) {
                 Ok(()) => 0,
                 Err(e) => {
                     let _ = writeln!(std::io::stderr(), "{child}: {e:#}");
@@ -283,7 +293,8 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             "--cpus" => live.cpus = opts.next().context("expected CPU count")?.parse()?,
             "--boot" => boot = Some(Path::new(opts.next().context("expected kernel directory")?)),
             "--resumable" => live.resumable = true,
-            "--branch" if args.len() == 2 => {
+            "--ephemeral" => live.ephemeral = true,
+            "--branch" | "--private-branch" if args.len() == 2 => {
                 let token = opts
                     .next()
                     .and_then(|s| s.strip_prefix(".fork-"))
@@ -293,7 +304,8 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                 (live.memory, live.cpus, branch_base) =
                     serde_json::from_slice(&fs::read(saved.join("config"))?)?;
                 base = &branch_base;
-                live.resumable = true;
+                live.ephemeral = opt == "--private-branch";
+                live.resumable = !live.ephemeral;
                 source = Some(Restore::Branch(saved));
                 break;
             }
@@ -326,6 +338,10 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
     ensure!(
         (512..=65536).contains(&live.memory) && (1..=64).contains(&live.cpus),
         "expected 512–65536 MiB and 1–64 CPUs"
+    );
+    ensure!(
+        !(live.ephemeral && live.resumable),
+        "ephemeral sessions cannot suspend"
     );
     let interval = env::var("ORTAM_AUTOSAVE_SECS")
         .unwrap_or_else(|_| "300".into())
@@ -406,6 +422,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
     let mut last = Instant::now();
     let mut io = Some(io);
     let mut stopped = false;
+    let mut shutdown_requested = false;
     let mut login = Instant::now();
 
     loop {
@@ -430,6 +447,10 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         if let Err(e) = healthy {
             let _ = fs::remove_file(registry);
             bail!("session failed: {e:#}. Restart from {}", live.last)
+        }
+        if exited && live.ephemeral && !shutdown_requested {
+            fs::remove_file(&registry)?;
+            return Ok(());
         }
         if exited {
             stopped = true;
@@ -472,6 +493,13 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             let Some((action, target)) = line.split_once(' ') else {
                 continue;
             };
+            if line == "discard .ephemeral" && live.ephemeral {
+                drop(vm);
+                fs::remove_file(&registry)?;
+                drop(guard);
+                writeln!(s, "Discarded {name}")?;
+                return Ok(());
+            }
             let target = if action == "fork" {
                 let Some(token) = target.strip_prefix(".fork-") else {
                     continue;
@@ -484,7 +512,9 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                 continue;
             }
             (action.to_owned(), target.to_owned())
-        } else if exited || (!stopped && interval != 0 && last.elapsed().as_secs() >= interval) {
+        } else if !live.ephemeral
+            && (exited || (!stopped && interval != 0 && last.elapsed().as_secs() >= interval))
+        {
             (
                 (if stopped { "stop" } else { "save" }).to_owned(),
                 auto(name),
@@ -516,7 +546,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                 freezing = true;
                 return resume::freeze(dir, true, || {
                     disk.capture(&path)?;
-                    copy_machine(dir, &path)?;
+                    copy_machine(dir, &path, false)?;
                     Ok(0)
                 });
             }
@@ -565,6 +595,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             }
             if stop {
                 if !stopped {
+                    shutdown_requested = true;
                     shutdown(dir, &live, &mut vm)?;
                     stopped = true;
                     live.state = "unsaved".into();
@@ -684,8 +715,12 @@ pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {
                     && let Ok(vm) = current(&home, name)
                 {
                     println!(
-                        "{name}\t{}\t{}\t{}\t{}",
-                        vm.memory, vm.cpus, vm.last, vm.state
+                        "{name}\t{}\t{}\t{}\t{}{}",
+                        vm.memory,
+                        vm.cpus,
+                        vm.last,
+                        vm.state,
+                        if vm.ephemeral { "\tephemeral" } else { "" }
                     );
                 }
             }
@@ -700,7 +735,11 @@ pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {
             start(&home()?, name, &["--resume".into(), save.clone()])?
         }
         [cmd, name, opts @ ..] if cmd == "up" => {
-            ensure!(opts.first().is_none_or(|s| s != "--branch"), "{HELP}");
+            ensure!(
+                opts.first()
+                    .is_none_or(|s| !matches!(s.as_str(), "--branch" | "--private-branch")),
+                "{HELP}"
+            );
             start(&home()?, name, opts)?
         }
         [cmd, name, opts @ ..] if cmd == "exec" || cmd == "ssh" => {
@@ -720,6 +759,11 @@ pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {
         }
         [cmd, name, opts @ ..] if cmd == "save" || cmd == "stop" || cmd == "suspend" => {
             valid(name)?;
+            let vm = current(&home()?, name)?;
+            if cmd == "stop" && opts.is_empty() && vm.ephemeral {
+                request(&vm, "discard", ".ephemeral", "Discarded ")?;
+                return Ok(Some(ExitCode::SUCCESS));
+            }
             let portable = matches!(opts,[_,flag] if cmd=="suspend" && flag=="--portable");
             let save = match opts {
                 [s, _] if portable && !s.starts_with("--") => s.clone(),
@@ -728,7 +772,6 @@ pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {
                 _ => bail!("{HELP}"),
             };
             valid(&save)?;
-            let vm = current(&home()?, name)?;
             ensure!(cmd != "suspend" || vm.resumable, "start with --resumable");
             let action = if portable { "portable" } else { cmd };
             request(

@@ -76,6 +76,48 @@ for vm in a b c; do "$bin" stop "$vm" "branch-$vm"; done
 test "$("$bin" exec a -- cat branch)" = a
 if "$bin" fork a b; then exit 1; fi
 "$bin" stop a
+before=$("$bin" saves)
+find "$ORTAM_STORE" -type f | sort >"$d/files"
+ORTAM_AUTOSAVE_SECS=1 python3 - "$bin" <<'PYTHON'
+import concurrent.futures, json, os, pathlib, subprocess, sys, time
+home = pathlib.Path(os.environ["ORTAM_HOME"])
+def run(*args):
+    return subprocess.check_output([sys.argv[1], *args])
+start = time.monotonic()
+run("fork", "dev", "--ephemeral", "a", "b", "c")
+def probe(name):
+    value = run("exec", name, "--", "cat", "/run/ortam-id").strip()
+    print(f"{name} private first command completed in {time.monotonic()-start:.3f}s")
+    return value
+with concurrent.futures.ThreadPoolExecutor(4) as pool:
+    ids = list(pool.map(probe, ["a", "b", "c", "dev"]))
+assert len(set(ids)) == 4 and all(len(i) == 32 for i in ids)
+def ram(name):
+    return (pathlib.Path(json.loads((home / (name + ".live")).read_text())["dir"]) / "memory").stat().st_ino
+assert ram("a") == ram("b") == ram("c") != ram("dev")
+PYTHON
+for vm in a b c; do
+  test "$(ask "$vm")" = "${first% *} 2"
+  "$bin" exec "$vm" -- sh -c "echo $vm > branch"
+  test "$(ask "$vm")" = "${first% *} 3"
+done
+if "$bin" suspend a invalid; then exit 1; fi
+if "$bin" fork a invalid; then exit 1; fi
+"$bin" stop a
+"$bin" exec b -- sudo systemd-run --quiet --on-active=1s --timer-property=AccuracySec=100ms systemctl poweroff
+for i in $(seq 1 30); do
+  if ! "$bin" ps | grep '^b[[:space:]]' >/dev/null; then break; fi
+  sleep 1
+done
+if "$bin" ps | grep '^[ab][[:space:]]' >/dev/null; then exit 1; fi
+test "$("$bin" saves)" = "$before"
+find "$ORTAM_STORE" -type f | sort | cmp "$d/files" -
+test "$("$bin" exec dev -- cat branch)" = dev
+test "$("$bin" exec c -- cat branch)" = c
+"$bin" stop c winner
+"$bin" up c --ephemeral --from winner
+test "$("$bin" exec c -- cat branch)" = c
+"$bin" stop c
 if "$bin" stop dev --portable; then exit 1; fi
 if "$bin" suspend dev --portable; then exit 1; fi
 if "$bin" suspend dev --portable --portable; then exit 1; fi

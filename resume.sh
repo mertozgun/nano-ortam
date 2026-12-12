@@ -112,8 +112,9 @@ if "$bin" suspend dev recover --portable; then exit 1; fi
 unlink "$ORTAM_STORE/ram"
 mv "$d/held" "$ORTAM_STORE/ram"
 test -z "$("$bin" ps)"
-record=$(find "$ORTAM_HOME/pending" -path '*/ram/recover')
+record=$(find "$ORTAM_HOME/pending" -name '*-recover')
 test -f "$record"
+basename "$record" | grep -Eq '^[0-9a-f]{64}-recover$'
 "$bin" resume dev recover
 test "$(ask)" = "${first% *} 6"
 "$bin" stop dev final

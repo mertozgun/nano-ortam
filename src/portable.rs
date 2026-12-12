@@ -66,8 +66,8 @@ impl Image {
                 let disk = backend.store.get(&format!("saves/{name}"))?;
                 backend
                     .store
-                    .pending(home, &disk::hash(&disk))
-                    .get(&key)
+                    .pending(home)
+                    .get(&format!("pending/{}-{name}", disk::hash(&disk)))
                     .map_err(|_| e)
             })
             .context("no usable portable snapshot")?;
@@ -138,8 +138,8 @@ impl Image {
         if let Err(e) = backend.store.put(&key, &data) {
             backend
                 .store
-                .pending(home, &self.disk)
-                .put(&key, &data)
+                .pending(home)
+                .put(&format!("pending/{}-{name}", self.disk), &data)
                 .with_context(|| {
                     format!("remote publication failed ({e}), local recovery record failed")
                 })?;

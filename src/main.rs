@@ -140,6 +140,7 @@ fn ssh(dir: &Path, port: &str) -> Command {
     c
 }
 fn ready(dir: &Path, port: &str, reset_clock: bool) -> Result<bool> {
+    let started = Instant::now();
     let mut command = String::from("test -e /run/ortam-ready");
     if reset_clock {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
@@ -148,12 +149,24 @@ fn ready(dir: &Path, port: &str, reset_clock: bool) -> Result<bool> {
             now.as_secs_f64()
         ));
     }
-    Ok(ssh(dir, port)
+    let mut probe = ssh(dir, port)
         .arg(command)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .status()?
-        .success())
+        .spawn()?;
+    loop {
+        if let Some(status) = probe.try_wait()? {
+            return Ok(
+                status.success() && (!reset_clock || started.elapsed() < Duration::from_secs(1))
+            );
+        }
+        if started.elapsed() >= Duration::from_secs(10) {
+            let _ = probe.kill();
+            probe.wait()?;
+            return Ok(false);
+        }
+        sleep(Duration::from_millis(5));
+    }
 }
 fn launch(
     dir: &Path,

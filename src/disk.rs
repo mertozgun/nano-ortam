@@ -164,6 +164,16 @@ fn populate_empty_range(file: &File, offset: u64, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+fn copy_blocks(from: &File, to: &File, blocks: &BTreeSet<usize>) -> Result<()> {
+    let mut data = vec![0; BLOCK];
+    for &i in blocks {
+        let pos = (i * BLOCK) as u64;
+        from.read_exact_at(&mut data, pos)?;
+        populate_empty_range(to, pos, &data)?;
+    }
+    Ok(())
+}
+
 impl Working {
     fn load(&self, i: usize) -> Result<()> {
         let Some(block) = &self.base[i] else {
@@ -274,6 +284,29 @@ impl Disk {
         Ok(())
     }
 
+    pub fn capture(&self, dir: &Path) -> Result<()> {
+        let overlay = File::create_new(dir.join("overlay"))?;
+        overlay.set_len(self.size())?;
+        let state = self.state.lock().unwrap();
+        copy_blocks(&self.work.file, &overlay, &state.dirty)?;
+        fs::write(dir.join("dirty"), serde_json::to_vec(&state.dirty)?)?;
+        self.check()
+    }
+
+    pub fn inherit(&mut self, dir: &Path) -> Result<()> {
+        let dirty: BTreeSet<usize> = serde_json::from_slice(&fs::read(dir.join("dirty"))?)?;
+        ensure!(
+            dirty.last().is_none_or(|&i| i < self.work.base.len()),
+            "invalid overlay"
+        );
+        copy_blocks(&File::open(dir.join("overlay"))?, &self.work.file, &dirty)?;
+        for &i in &dirty {
+            *self.work.loaded[i].lock().unwrap() = true;
+        }
+        self.state.lock().unwrap().dirty = dirty;
+        Ok(())
+    }
+
     pub fn save(&self, name: &str, dir: &Path) -> Result<usize> {
         self.update(dir, |backend, next| backend.publish(name, next))
     }
@@ -295,12 +328,7 @@ impl Disk {
         let dirty = {
             let mut state = self.state.lock().unwrap();
             self.check()?;
-            let mut data = vec![0; BLOCK];
-            for &i in &state.dirty {
-                let pos = (i * BLOCK) as u64;
-                self.work.file.read_exact_at(&mut data, pos)?;
-                populate_empty_range(&copy, pos, &data)?;
-            }
+            copy_blocks(&self.work.file, &copy, &state.dirty)?;
             next.hot = state.hot.iter().copied().collect();
             std::mem::take(&mut state.dirty)
         };
@@ -389,6 +417,30 @@ mod tests {
         backend.import("base", &file)?;
         let disk = Disk::open(backend.clone(), "base", root, false)?;
         Ok((dir, backend, disk))
+    }
+
+    #[test]
+    fn fork_preserves_zero_overwrites_and_unsaved_blocks() -> Result<()> {
+        let (dir, backend, mut parent) = fixture()?;
+        let root = dir.path();
+        parent.write(0, &[0; 8])?;
+        parent.write(BLOCK as u64, b"a")?;
+        parent.capture(root)?;
+        parent.write(BLOCK as u64, b"b")?;
+        let mut branch = Disk::open(backend.clone(), "base", root, true)?;
+        branch.inherit(root)?;
+        assert_eq!(backend.store.list_saves()?, ["base"]);
+        assert_eq!(branch.save("child", root)?, 2);
+        assert_eq!(parent.save("parent", root)?, 2);
+        for (name, value) in [("child", b'a'), ("parent", b'b')] {
+            let mut disk = Disk::open(backend.clone(), name, root, false)?;
+            let mut data = [1; 8];
+            disk.read(0, &mut data)?;
+            assert_eq!(data, [0; 8]);
+            disk.read(BLOCK as u64, &mut data)?;
+            assert_eq!(data[0], value);
+        }
+        Ok(())
     }
 
     #[test]

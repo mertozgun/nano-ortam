@@ -415,6 +415,14 @@ mod tests {
                 ("PUT", 503, ""),
                 ("PUT", 412, ""),
                 ("GET", 200, "else"),
+                (
+                    "GET",
+                    200,
+                    "<ListBucketResult><IsTruncated>true</IsTruncated><Contents><Key>trial/env-job/01</Key></Contents></ListBucketResult>",
+                ),
+                ("PUT", 503, ""),
+                ("PUT", 412, ""),
+                ("GET", 200, "data"),
             ] {
                 let (mut socket, _) = listener.accept()?;
                 let mut reader = std::io::BufReader::new(&socket);
@@ -422,7 +430,13 @@ mod tests {
                 while !headers.ends_with("\r\n\r\n") {
                     ensure!(reader.read_line(&mut headers)? > 0);
                 }
-                ensure!(headers.starts_with(&format!("{method} /bucket/trial/")));
+                if body.starts_with("<ListBucketResult>") {
+                    ensure!(headers.starts_with(
+                        "GET /bucket/?list-type=2&max-keys=1&prefix=trial%2Fenv-job%2F "
+                    ));
+                } else {
+                    ensure!(headers.starts_with(&format!("{method} /bucket/trial/")));
+                }
                 if method == "PUT" {
                     ensure!(headers.to_ascii_lowercase().contains("if-none-match: *"));
                     let mut data = [0; 4];
@@ -443,6 +457,8 @@ mod tests {
         assert!(s3.request("saves/name", Some(b"data")).is_err());
         s3.request("ram/a", Some(b"data"))?;
         assert!(s3.request("claims/a", Some(b"data")).is_err());
+        assert_eq!(s3.list("env-job", true)?, ["01"]);
+        s3.request("env-job/00", Some(b"data"))?;
         server.join().unwrap()
     }
 }

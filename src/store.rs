@@ -1,0 +1,308 @@
+use aes_gcm::{
+    Aes256Gcm, KeyInit, Nonce,
+    aead::{AeadCore, AeadInPlace, OsRng},
+};
+use anyhow::{Context, Result, anyhow, ensure};
+use curl::easy::{Easy, List};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::{
+    cell::RefCell,
+    env, fs,
+    io::{Read, Write},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
+
+const MAX_OBJECT: usize = 64 * 1024 * 1024;
+const NONCE: usize = 12;
+const OVERHEAD: usize = NONCE + 16;
+const MAX_WIRE: usize = MAX_OBJECT + OVERHEAD;
+
+#[derive(Clone)]
+pub struct Store {
+    cipher: Arc<Aes256Gcm>,
+    backend: Arc<Backend>,
+}
+
+enum Backend {
+    Local(PathBuf),
+    Remote(S3),
+}
+
+fn valid(path: &str) -> bool {
+    path.split('/').all(|name| {
+        !matches!(name, "" | "." | "..")
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+    })
+}
+
+fn setting(name: &str) -> Result<String> {
+    env::var(name)
+        .ok()
+        .filter(|v| !v.is_empty())
+        .with_context(|| format!("set {name}"))
+}
+
+impl Store {
+    pub fn open() -> Result<Self> {
+        let path = setting("ORTAM_STORE")?;
+        let root = match path.strip_prefix("s3://") {
+            Some(target) => Backend::Remote(S3::open(target.trim_end_matches('/'))?),
+            None => {
+                ensure!(
+                    !path.contains("://"),
+                    "expected a local directory or s3://bucket/prefix"
+                );
+                Backend::Local(path.into())
+            }
+        };
+        let key =
+            fs::read_to_string(setting("ORTAM_KEY_FILE")?).context("reading ORTAM_KEY_FILE")?;
+        let mut bytes = [0; 32];
+        hex::decode_to_slice(key.trim(), &mut bytes)
+            .context("expected 64 hex digits in ORTAM_KEY_FILE")?;
+        Ok(Self {
+            cipher: Arc::new(Aes256Gcm::new((&bytes).into())),
+            backend: Arc::new(root),
+        })
+    }
+
+    pub fn put(&self, key: &str, bytes: &[u8]) -> Result<()> {
+        ensure!(
+            valid(key) && bytes.len() <= MAX_OBJECT,
+            "invalid object key or size"
+        );
+        let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
+        let mut wire = Vec::with_capacity(bytes.len() + OVERHEAD);
+        wire.extend_from_slice(&nonce);
+        wire.extend_from_slice(bytes);
+        let tag = self
+            .cipher
+            .encrypt_in_place_detached(&nonce, key.as_bytes(), &mut wire[NONCE..])
+            .map_err(|_| anyhow!("encryption failed"))?;
+        wire.extend_from_slice(&tag);
+        match &*self.backend {
+            Backend::Local(dir) => {
+                let path = dir.join(key);
+                let parent = path.parent().context("missing parent")?;
+                fs::create_dir_all(parent)?;
+                let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+                temp.write_all(&wire)?;
+                temp.as_file().sync_all()?;
+                fs::hard_link(temp.path(), &path).with_context(|| format!("publishing {key}"))?;
+                fs::File::open(parent)?.sync_all()?;
+                fs::File::open(dir)?.sync_all()?;
+            }
+            Backend::Remote(s3) => {
+                s3.request(key, Some(&wire))?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn get(&self, key: &str) -> Result<Vec<u8>> {
+        ensure!(valid(key), "invalid object key");
+        let mut wire = match &*self.backend {
+            Backend::Local(dir) => {
+                let mut buf = Vec::new();
+                fs::File::open(dir.join(key))
+                    .with_context(|| format!("opening {key}"))?
+                    .take(MAX_WIRE as u64 + 1)
+                    .read_to_end(&mut buf)?;
+                buf
+            }
+            Backend::Remote(s3) => s3.request(key, None)?,
+        };
+        ensure!(
+            (OVERHEAD..=MAX_WIRE).contains(&wire.len()),
+            "invalid encrypted object size for {key}"
+        );
+        let nonce = Nonce::clone_from_slice(&wire[..NONCE]);
+        wire.drain(..NONCE);
+        self.cipher
+            .decrypt_in_place(&nonce, key.as_bytes(), &mut wire)
+            .map_err(|_| anyhow!("authentication failed for {key}"))?;
+        Ok(wire)
+    }
+
+    pub fn list_saves(&self) -> Result<Vec<String>> {
+        let mut names = match &*self.backend {
+            Backend::Remote(s3) => s3.list()?,
+            Backend::Local(dir) => {
+                let path = dir.join("saves");
+                if !path.try_exists()? {
+                    return Ok(Vec::new());
+                }
+                let mut keys = Vec::new();
+                for f in fs::read_dir(path)? {
+                    let f = f?;
+                    if f.file_type()?.is_file() {
+                        keys.push(f.file_name().to_string_lossy().into_owned());
+                    }
+                }
+                keys
+            }
+        };
+        names.retain(|name| valid(name) && !name.starts_with('.') && !name.contains('/'));
+        names.sort_unstable();
+        Ok(names)
+    }
+}
+
+struct S3 {
+    bucket_url: String,
+    prefix: String,
+    region: String,
+    access: String,
+    secret: String,
+}
+
+impl S3 {
+    fn open(target: &str) -> Result<Self> {
+        ensure!(valid(target), "invalid S3 bucket or prefix");
+        let (bucket, prefix) = target.split_once('/').unwrap_or((target, ""));
+        let endpoint = setting("AWS_ENDPOINT_URL_S3")?;
+        let endpoint = endpoint.trim_end_matches('/');
+        let (scheme, host) = endpoint.split_once("://").context("invalid S3 endpoint")?;
+        let local = matches!(host.split(':').next(), Some("localhost" | "127.0.0.1"));
+        ensure!(
+            !host.is_empty()
+                && host
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b".-:".contains(&c))
+                && (scheme == "https" || scheme == "http" && local),
+            "use an HTTPS S3 endpoint or HTTP localhost"
+        );
+        Ok(Self {
+            bucket_url: format!("{endpoint}/{bucket}/"),
+            prefix: if prefix.is_empty() {
+                String::new()
+            } else {
+                format!("{prefix}/")
+            },
+            region: setting("AWS_REGION")?,
+            access: setting("AWS_ACCESS_KEY_ID")?,
+            secret: setting("AWS_SECRET_ACCESS_KEY")?,
+        })
+    }
+
+    fn request(&self, key: &str, put: Option<&[u8]>) -> Result<Vec<u8>> {
+        thread_local! { static CLIENT: RefCell<Easy> = RefCell::new(Easy::new()); }
+        CLIENT.with_borrow_mut(|client| {
+            client.reset();
+            let prefix = if key.starts_with('?') {
+                ""
+            } else {
+                &self.prefix
+            };
+            client.url(&format!("{}{prefix}{key}", self.bucket_url))?;
+            client.aws_sigv4(&format!("aws:amz:{}:s3", self.region))?;
+            client.username(&self.access)?;
+            client.password(&self.secret)?;
+            client.connect_timeout(Duration::from_secs(8))?;
+            client.timeout(Duration::from_secs(60))?;
+            let mut headers = List::new();
+            headers.append(&format!(
+                "x-amz-content-sha256: {:x}",
+                Sha256::digest(put.unwrap_or_default())
+            ))?;
+            if let Some(data) = put {
+                headers.append("If-None-Match: *")?;
+                headers.append("Expect:")?;
+                client.upload(true)?;
+                client.in_filesize(data.len() as u64)?;
+            }
+            client.http_headers(headers)?;
+            let mut body = Vec::new();
+            {
+                let mut src = put.unwrap_or_default();
+                let mut req = client.transfer();
+                req.read_function(|buf| src.read(buf).map_err(|_| curl::easy::ReadError::Abort))?;
+                req.write_function(|chunk| {
+                    if body.len() + chunk.len() > MAX_WIRE {
+                        return Ok(0);
+                    }
+                    body.extend_from_slice(chunk);
+                    Ok(chunk.len())
+                })?;
+                req.perform().context("S3 transfer")?;
+            }
+            let status = client.response_code()?;
+            ensure!(status == 200, "S3 {key}: HTTP {status}");
+            Ok(body)
+        })
+    }
+
+    fn list(&self) -> Result<Vec<String>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct Page {
+            is_truncated: bool,
+            next_continuation_token: Option<String>,
+            #[serde(default)]
+            contents: Vec<Item>,
+        }
+        #[derive(Deserialize)]
+        struct Item {
+            #[serde(rename = "Key")]
+            key: String,
+        }
+        let prefix = format!("{}saves/", self.prefix);
+        let mut enc = Easy::new();
+        let tail = format!("list-type=2&prefix={}", enc.url_encode(prefix.as_bytes()));
+        let mut query = format!("?{tail}");
+        let mut keys = Vec::new();
+        loop {
+            let page: Page = quick_xml::de::from_reader(self.request(&query, None)?.as_slice())?;
+            for item in page.contents {
+                if let Some(name) = item.key.strip_prefix(&prefix) {
+                    keys.push(name.to_owned());
+                }
+            }
+            if !page.is_truncated {
+                return Ok(keys);
+            }
+            let next = page
+                .next_continuation_token
+                .context("missing S3 continuation token")?;
+            let url = format!(
+                "?continuation-token={}&{tail}",
+                enc.url_encode(next.as_bytes())
+            );
+            ensure!(url != query, "repeated S3 continuation token");
+            query = url;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn published_objects_are_immutable_and_bound_to_key_and_name() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store {
+            cipher: Arc::new(Aes256Gcm::new(&[1; 32].into())),
+            backend: Arc::new(Backend::Local(dir.path().into())),
+        };
+        let name = "saves/a";
+        store.put(name, b"original")?;
+        ensure!(store.put(name, b"replacement").is_err());
+        assert_eq!(store.get(name)?, b"original");
+        let path = dir.path().join(name);
+        fs::copy(&path, dir.path().join("saves/b"))?;
+        assert!(store.get("saves/b").is_err());
+        let mut changed = fs::read(path)?;
+        changed[NONCE] ^= 1;
+        fs::write(dir.path().join(name), changed)?;
+        assert!(store.get(name).is_err());
+        fs::copy(dir.path().join("saves/b"), dir.path().join(name))?;
+        store.cipher = Arc::new(Aes256Gcm::new(&[2; 32].into()));
+        assert!(store.get(name).is_err());
+        Ok(())
+    }
+}

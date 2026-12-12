@@ -1,0 +1,304 @@
+use super::*;
+use crate::{
+    disk::{self, Backend, Disk},
+    store::Store,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    io::{BufRead, BufReader, Read},
+    os::unix::{
+        fs::DirBuilderExt,
+        net::{UnixListener, UnixStream},
+        process::CommandExt,
+    },
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
+pub const HELP: &str = "ortam import SAVE IMAGE.qcow2 | saves
+ortam up NAME [--from SAVE] [--memory MiB] [--cpus N] [--internet]
+ortam exec NAME -- COMMAND ... | ssh NAME | ps
+ortam save NAME SAVE | stop NAME [SAVE]
+ortam --host HOST COMMAND ... | --pool HOST,HOST up NAME | --pool HOST,HOST ps";
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct Live {
+    pub memory: u32,
+    pub cpus: u32,
+    pub port: String,
+    pub dir: PathBuf,
+    pub last: String,
+}
+
+fn home() -> Result<PathBuf> {
+    let home = match env::var_os("ORTAM_HOME") {
+        Some(h) => PathBuf::from(h),
+        None => PathBuf::from(env::var_os("HOME").context("set HOME or ORTAM_HOME")?)
+            .join(".nano-ortam"),
+    };
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&home)?;
+    ensure!(
+        fs::metadata(&home)?.permissions().mode() & 0o077 == 0,
+        "ORTAM_HOME must be private (mode 700)"
+    );
+    Ok(fs::canonicalize(home)?)
+}
+fn valid(name: &str) -> Result<()> {
+    ensure!(
+        (1..=128).contains(&name.len())
+            && !name.starts_with('.')
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)),
+        "invalid name {name:?}"
+    );
+    Ok(())
+}
+fn lock(home: &Path, name: &str) -> Result<fs::File> {
+    valid(name)?;
+    Ok(fs::File::options()
+        .create(true)
+        .append(true)
+        .open(home.join(format!("{name}.lock")))?)
+}
+fn current(home: &Path, name: &str) -> Result<Live> {
+    let f = lock(home, name)?;
+    match f.try_lock() {
+        Err(fs::TryLockError::WouldBlock) => {}
+        Ok(()) => bail!("{name} is not running"),
+        Err(e) => return Err(e.into()),
+    }
+    Ok(serde_json::from_slice(
+        &fs::read(home.join(format!("{name}.live"))).context("runner is starting")?,
+    )?)
+}
+fn auto(name: &str) -> String {
+    format!(
+        "{}-{}-{}",
+        &name[..name.len().min(90)],
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs(),
+        &disk::id()[..12]
+    )
+}
+fn start(home: &Path, name: &str, args: &[String]) -> Result<()> {
+    valid(name)?;
+    let log = home.join(format!("{name}.log"));
+    let mut child = Command::new(env::current_exe()?)
+        .args(["__run", name])
+        .args(args)
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(fs::File::options().create(true).append(true).open(&log)?)
+        .spawn()?;
+    let mut msg = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut msg)?;
+    if msg.is_empty() {
+        let _ = child.wait();
+        let log_text = fs::read_to_string(&log).unwrap_or_default();
+        bail!(
+            "start failed ({}): {}",
+            log.display(),
+            log_text.lines().last().unwrap_or_default()
+        )
+    }
+    eprint!("{msg}");
+    Ok(())
+}
+
+fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
+    let started = Instant::now();
+    let guard = lock(home, name)?;
+    guard.try_lock().context("name already in use")?;
+    let registry = home.join(format!("{name}.live"));
+    if registry.try_exists()? {
+        fs::remove_file(&registry)?;
+    }
+    let mut base = "base";
+    let mut live = Live {
+        cpus: 2,
+        memory: 1024,
+        ..Live::default()
+    };
+    let mut internet = false;
+    let mut opts = args.iter();
+    while let Some(opt) = opts.next() {
+        match opt.as_str() {
+            "--from" => base = opts.next().context("expected save name")?,
+            "--memory" => live.memory = opts.next().context("expected MiB")?.parse()?,
+            "--cpus" => live.cpus = opts.next().context("expected CPU count")?.parse()?,
+            "--internet" => internet = true,
+            _ => bail!("unknown option {opt}"),
+        }
+    }
+    valid(base)?;
+    ensure!(
+        (512..=65536).contains(&live.memory) && (1..=64).contains(&live.cpus),
+        "expected 512–65536 MiB and 1–64 CPUs"
+    );
+    let interval = env::var("ORTAM_AUTOSAVE_SECS")
+        .unwrap_or_else(|_| "300".into())
+        .parse::<u64>()?;
+    let tmp = tempfile::Builder::new()
+        .prefix("ortam-")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")?;
+    let dir = tmp.path();
+    live.dir = dir.into();
+    live.last = base.into();
+    let backend = Backend::new(home)?;
+    let disk = Disk::open(backend.clone(), base, dir)?;
+    let socket = UnixListener::bind(dir.join("disk.sock"))?;
+    let device = disk.clone();
+    let io = std::thread::spawn(move || nbd::serve(socket, device.size(), device));
+    seed(dir)?;
+    let mut vm = launch(dir, &mut live, internet, true)?;
+    disk.ready();
+    let listener = UnixListener::bind(dir.join("control"))?;
+    listener.set_nonblocking(true)?;
+    let record = |live: &Live| -> Result<()> {
+        let mut temp = tempfile::NamedTempFile::new_in(home)?;
+        serde_json::to_writer(temp.as_file_mut(), live)?;
+        temp.persist(&registry)?;
+        Ok(())
+    };
+    record(&live)?;
+    writeln!(
+        std::io::stdout(),
+        "Ready {name} in {:.2}s, {} compressed block bytes fetched",
+        started.elapsed().as_secs_f64(),
+        backend.bytes()
+    )?;
+    let mut last = Instant::now();
+    let mut stopped = false;
+    loop {
+        if !stopped {
+            ensure!(vm.0.try_wait()?.is_none(), "guest exited unexpectedly");
+            ensure!(!io.is_finished(), "disk disconnected");
+        }
+        let mut client = match listener.accept() {
+            Ok((s, _)) => Some(s),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => None,
+            Err(e) => return Err(e.into()),
+        };
+        let mut stop = stopped;
+        let mut save = auto(name);
+        if let Some(s) = client.as_mut() {
+            s.set_read_timeout(Some(Duration::from_secs(3)))?;
+            let mut line = String::new();
+            if s.take(256).read_to_string(&mut line).is_err() {
+                continue;
+            }
+            let Some((action, target)) = line.split_once(' ') else {
+                continue;
+            };
+            if valid(target).is_err() {
+                continue;
+            }
+            stop |= action == "stop";
+            save = target.into();
+        } else if interval == 0 || last.elapsed().as_secs() < interval {
+            sleep(Duration::from_millis(100));
+            continue;
+        }
+        let result = (|| -> Result<usize> {
+            if !stopped {
+                if stop {
+                    shutdown(dir, &live, &mut vm)?;
+                    stopped = true;
+                } else {
+                    checked(ssh(dir, &live.port).arg("sync").stdin(Stdio::null()))?;
+                }
+            }
+            let count = disk.save(&save, dir)?;
+            live.last = save.clone();
+            record(&live)?;
+            Ok(count)
+        })();
+        last = Instant::now();
+        let response = match result {
+            Ok(n) => format!("Saved {save} ({n} changed blocks)"),
+            Err(e) => format!("Error: {e:#}"),
+        };
+        let done = stop && response.starts_with("Saved ");
+        let _ = writeln!(std::io::stderr(), "{response}");
+        if let Some(mut s) = client {
+            let _ = writeln!(s, "{response}");
+        }
+        if done {
+            break;
+        }
+    }
+    fs::remove_file(registry)?;
+    Ok(())
+}
+pub fn dispatch(args: &[String]) -> Result<Option<ExitCode>> {
+    match args {
+        [cmd, name, image] if cmd == "import" => {
+            valid(name)?;
+            let dir = tempfile::tempdir()?;
+            let raw = dir.path().join("raw");
+            checked(
+                Command::new("qemu-img")
+                    .args(["convert", "-f", "qcow2", "-O", "raw"])
+                    .arg(fs::canonicalize(image)?)
+                    .arg(&raw),
+            )?;
+            Backend::new(&home()?)?.import(name, &fs::File::open(raw)?)?;
+        }
+        [cmd] if cmd == "saves" => {
+            for name in Store::open()?.list_saves()? {
+                println!("{name}");
+            }
+        }
+        [cmd] if cmd == "ps" => {
+            let home = home()?;
+            for entry in fs::read_dir(&home)? {
+                let file = entry?.file_name();
+                if let Some(name) = file.to_str().and_then(|v| v.strip_suffix(".live"))
+                    && let Ok(vm) = current(&home, name)
+                {
+                    println!("{name}\t{}\t{}\t{}", vm.memory, vm.cpus, vm.last);
+                }
+            }
+        }
+        [cmd, name, opts @ ..] if cmd == "__run" => serve(&home()?, name, opts)?,
+        [cmd, name, opts @ ..] if cmd == "up" => start(&home()?, name, opts)?,
+        [cmd, name, opts @ ..] if cmd == "exec" || cmd == "ssh" => {
+            let vm = current(&home()?, name)?;
+            let mut c = ssh(&vm.dir, &vm.port);
+            match opts {
+                [] if cmd == "ssh" => {}
+                [sep, _, ..] if sep == "--" => {
+                    c.arg(fleet::shell_words(&opts[1..]));
+                }
+                _ => bail!("{HELP}"),
+            }
+            let status = c.status()?;
+            return Ok(Some(ExitCode::from(status.code().unwrap_or(255) as u8)));
+        }
+        [cmd, name, opts @ ..] if cmd == "save" || cmd == "stop" => {
+            let save = match opts {
+                [s] => s.clone(),
+                [] if cmd == "stop" => auto(name),
+                _ => bail!("{HELP}"),
+            };
+            valid(&save)?;
+            let vm = current(&home()?, name)?;
+            let mut socket = UnixStream::connect(vm.dir.join("control"))?;
+            write!(socket, "{cmd} {save}")?;
+            socket.shutdown(std::net::Shutdown::Write)?;
+            let mut msg = String::new();
+            socket.read_to_string(&mut msg)?;
+            ensure!(msg.starts_with("Saved "), "save unconfirmed: {msg}");
+            eprint!("{msg}");
+        }
+        _ => return Ok(None),
+    }
+    Ok(Some(ExitCode::SUCCESS))
+}

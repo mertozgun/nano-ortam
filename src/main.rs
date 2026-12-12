@@ -1,3 +1,20 @@
+mod disk;
+mod fleet;
+mod nbd;
+mod session;
+mod store;
+use session::Live;
+fn clean(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    for key in [
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "ORTAM_KEY_FILE",
+    ] {
+        cmd.env_remove(key);
+    }
+    cmd
+}
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     env, fs,
@@ -11,7 +28,7 @@ use std::{
 };
 
 fn checked(cmd: &mut Command) -> Result<()> {
-    let status = cmd
+    let status = clean(cmd)
         .status()
         .with_context(|| format!("starting {:?}", cmd.get_program()))?;
     ensure!(
@@ -95,7 +112,29 @@ impl Drop for Vm {
     }
 }
 
-fn run(dir: &Path, args: &[String]) -> Result<ExitCode> {
+fn ssh(dir: &Path, port: &str) -> Command {
+    let mut c = Command::new("ssh");
+    c.current_dir(dir).args([
+        "-F",
+        "/dev/null",
+        "-oBatchMode=yes",
+        "-oIdentitiesOnly=yes",
+        "-oIdentityAgent=none",
+        "-oConnectTimeout=3",
+        "-oServerAliveInterval=15",
+        "-oHostKeyAlias=ortam",
+        "-oStrictHostKeyChecking=yes",
+        "-oUserKnownHostsFile=known",
+        "-i",
+        "client",
+        "-p",
+        port,
+        "debian@127.0.0.1",
+    ]);
+    clean(&mut c);
+    c
+}
+fn launch(dir: &Path, live: &mut Live, internet: bool, network_disk: bool) -> Result<Vm> {
     let port = TcpListener::bind("127.0.0.1:0")?
         .local_addr()?
         .port()
@@ -120,7 +159,14 @@ fn run(dir: &Path, args: &[String]) -> Result<ExitCode> {
     };
     #[cfg(target_arch = "aarch64")]
     qemu.args(["-machine", "virt", "-bios", "edk2-aarch64-code.fd"]);
-    let mut vm = Vm(qemu
+    live.port = port.clone();
+    let restrict = if internet { "off" } else { "on" };
+    let disk = if network_disk {
+        "file=nbd+unix:///?socket=disk.sock,format=raw,if=virtio,cache=writeback"
+    } else {
+        "file=disk,format=qcow2,if=virtio"
+    };
+    let mut vm = Vm(clean(&mut qemu)
         .current_dir(dir)
         .args([
             "-accel",
@@ -128,47 +174,30 @@ fn run(dir: &Path, args: &[String]) -> Result<ExitCode> {
             "-cpu",
             cpu,
             "-m",
-            "1024",
+            &live.memory.to_string(),
             "-smp",
-            "2",
+            &live.cpus.to_string(),
             "-display",
             "none",
             "-no-reboot",
             "-serial",
             "file:boot.log",
             "-drive",
-            "file=disk,format=qcow2,if=virtio",
+            disk,
             "-drive",
             "file=seed.iso,format=raw,if=virtio,readonly=on",
             "-nic",
-            &format!("user,model=virtio-net-pci,restrict=on,hostfwd=tcp:127.0.0.1:{port}-:22"),
+            &format!(
+                "user,model=virtio-net-pci,restrict={restrict},hostfwd=tcp:127.0.0.1:{port}-:22"
+            ),
         ])
         .stdin(Stdio::null())
+        .stdout(Stdio::null())
         .spawn()?);
-    let ssh = || {
-        let mut c = Command::new("ssh");
-        c.current_dir(dir).args([
-            "-F",
-            "/dev/null",
-            "-oBatchMode=yes",
-            "-oIdentitiesOnly=yes",
-            "-oIdentityAgent=none",
-            "-oConnectTimeout=2",
-            "-oHostKeyAlias=ortam",
-            "-oStrictHostKeyChecking=yes",
-            "-oUserKnownHostsFile=known",
-            "-i",
-            "client",
-            "-p",
-            &port,
-            "debian@127.0.0.1",
-        ]);
-        c
-    };
     let deadline = Instant::now() + Duration::from_secs(if accel == "tcg" { 420 } else { 120 });
     loop {
         ensure!(vm.0.try_wait()?.is_none(), "VM exited before login");
-        if ssh()
+        if ssh(dir, &port)
             .arg("test -e /run/ortam-ready")
             .stdin(Stdio::null())
             .stderr(Stdio::null())
@@ -182,35 +211,49 @@ fn run(dir: &Path, args: &[String]) -> Result<ExitCode> {
         }
         sleep(Duration::from_millis(300));
     }
-    let _ = writeln!(std::io::stderr(), "Ready");
-    let mut cmd = ssh();
-    if !args.is_empty() {
-        cmd.arg(
-            args.iter()
-                .map(|s| format!("'{}'", s.replace('\'', "'\"'\"'")))
-                .collect::<Vec<_>>()
-                .join(" "),
-        );
-    }
-    let code = cmd.status()?.code().context("interrupted")?;
-    ensure!(code != 255, "SSH failed or command exited 255");
-    checked(ssh().arg("sync && sudo -n systemd-run --quiet --on-active=1s --timer-property=AccuracySec=100ms systemctl poweroff").stdin(Stdio::null())).context("guest did not confirm sync and shutdown request")?;
-    let deadline = Instant::now() + Duration::from_secs(if accel == "tcg" { 300 } else { 120 });
+    Ok(vm)
+}
+fn shutdown(dir: &Path, live: &Live, vm: &mut Vm) -> Result<()> {
+    checked(ssh(dir,&live.port).arg("sync && sudo -n systemd-run --quiet --on-active=1s --timer-property=AccuracySec=100ms systemctl poweroff").stdin(Stdio::null())).context("guest did not confirm sync and shutdown request")?;
+    let deadline = Instant::now() + Duration::from_secs(300);
     loop {
         if let Some(status) = vm.0.try_wait()? {
             ensure!(status.success(), "VM failed");
-            return Ok(ExitCode::from(code as u8));
+            return Ok(());
         }
         ensure!(Instant::now() < deadline, "shutdown timed out");
         sleep(Duration::from_millis(100));
     }
 }
 
+fn run(dir: &Path, args: &[String]) -> Result<ExitCode> {
+    let mut live = Live {
+        cpus: 2,
+        memory: 1024,
+        ..Live::default()
+    };
+    let mut vm = launch(dir, &mut live, false, false)?;
+    let _ = writeln!(std::io::stderr(), "Ready");
+    let mut cmd = ssh(dir, &live.port);
+    if !args.is_empty() {
+        cmd.arg(fleet::shell_words(args));
+    }
+    let code = cmd.status()?.code().context("interrupted")?;
+    ensure!(code != 255, "SSH failed or command exited 255");
+    shutdown(dir, &live, &mut vm)?;
+    Ok(ExitCode::from(code as u8))
+}
 fn main() -> Result<ExitCode> {
     let argv: Vec<_> = env::args().skip(1).collect();
+    if let Some(code) = fleet::route(&argv)? {
+        return Ok(code);
+    }
+    if let Some(code) = session::dispatch(&argv)? {
+        return Ok(code);
+    }
     let usage = "usage: ortam BASE NEW [-- COMMAND ...]\nRun a command or shell on a copy of BASE. Save as NEW in ORTAM_STORE (default .).";
     if matches!(argv.as_slice(), [flag] if flag=="--help" || flag=="-h") {
-        println!("{usage}");
+        println!("{usage}\n{}", session::HELP);
         return Ok(ExitCode::SUCCESS);
     }
     let [base, new, args @ ..] = argv.as_slice() else {

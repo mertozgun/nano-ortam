@@ -362,9 +362,5 @@ fn main() -> Result<ExitCode> {
         println!("ortam {}", env!("CARGO_PKG_VERSION"));
         return Ok(ExitCode::SUCCESS);
     }
-    access::client(&args)?;
-    match fleet::route(&args)? {
-        Some(code) => Ok(code),
-        None => session::dispatch(&args),
-    }
+    access::client(&args)
 }

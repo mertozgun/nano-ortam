@@ -72,7 +72,7 @@ cat /proc/sys/kernel/random/boot_id >boot
 GUEST
 "$bin" exec dev -- sh -c 'sleep 5; cat note' > "$d/live" &
 job=$!
-"$bin" terminal dev -- sh -c 'echo changed > note'
+"$bin" exec dev --tty -- sh -c 'echo changed > note'
 wait "$job"
 test "$(cat "$d/live")" = changed
 revisions() {
@@ -170,8 +170,8 @@ test "$("$bin" exec build -- cat note)" = two
 python3 - "$bin" <<'PYTHON'
 import os, pty, subprocess, sys
 master, slave = pty.openpty()
-for command, expected in [('terminal', 0), ('exec', 1)]:
-    result = subprocess.run([sys.argv[1], command, 'build', '--', 'test', '-t', '0'], stdin=slave, timeout=30)
+for flags, expected in [(['--tty'], 0), ([], 1)]:
+    result = subprocess.run([sys.argv[1], 'exec', 'build', *flags, '--', 'test', '-t', '0'], stdin=slave, timeout=30)
     assert result.returncode == expected
 os.close(slave)
 os.close(master)

@@ -15,12 +15,12 @@ use std::{
     path::PathBuf,
 };
 pub const HELP: &str = "ortam up NAME [--from SAVE] [--memory MiB] [--cpus N] [--internet]
-ortam exec NAME -- COMMAND ...
+ortam exec NAME [--tty] -- COMMAND ... | exec NAME
 ortam read NAME PATH | write NAME PATH < FILE
-ortam terminal NAME [-- COMMAND ...] | preview NAME PORT
+ortam preview NAME PORT
 ortam ps
 ortam save NAME SAVE | stop NAME [SAVE]
-ortam suspend NAME SAVE [--portable] | resume NAME SAVE
+ortam suspend NAME SAVE [--portable] | up NAME --resume SAVE
 ortam fork NAME [--ephemeral | --from-template] CHILD ...
 ortam template NAME
 ortam run NAME [--from SAVE] -- COMMAND ...
@@ -783,6 +783,11 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         reply(response, None);
     }
 }
+pub fn tty(args: &[String]) -> bool {
+    matches!(args, [cmd, _, flag, ..] if cmd=="exec" && flag=="--tty")
+        && std::io::stdin().is_terminal()
+}
+
 pub fn dispatch(args: &[String]) -> Result<ExitCode> {
     match args {
         [cmd, opts @ ..] if cmd == "run" => {
@@ -842,22 +847,17 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
         [cmd, name, opts @ ..] if cmd == "__run" => serve(&home()?, name, opts)?,
         [cmd, name] if cmd == "template" => template(&home()?, name)?,
         [cmd, name, children @ ..] if cmd == "fork" => fork(&home()?, name, children)?,
-        [cmd, name, save] if cmd == "resume" => {
-            start(&home()?, name, &["--resume".into(), save.clone()])?
-        }
         [cmd, name, opts @ ..] if cmd == "up" => {
             ensure!(
                 opts.first().is_none_or(|s| !matches!(
                     s.as_str(),
-                    "--branch" | "--private-branch" | "--template-branch" | "--resume"
+                    "--branch" | "--private-branch" | "--template-branch"
                 )),
                 "{HELP}"
             );
             start(&home()?, name, opts)?
         }
-        [cmd, name, opts @ ..]
-            if matches!(cmd.as_str(), "exec" | "terminal" | "__target" | "__connect") =>
-        {
+        [cmd, name, opts @ ..] if cmd == "exec" || cmd == "__connect" => {
             let vm = current(&home()?, name)?;
             ensure!(
                 matches!(vm.state.as_str(), "running" | "unconfirmed"),
@@ -865,9 +865,14 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
                 vm.state
             );
             let id = vm.dir.file_name().unwrap().to_string_lossy();
-            let tty = cmd == "terminal" && std::io::stdin().is_terminal();
             let mut guest = match (cmd.as_str(), opts) {
-                ("__target", []) => {
+                ("exec", [sep, _, ..]) if sep == "--" => {
+                    guest_command(&vm.dir, &vm.port, &opts[1..], false)
+                }
+                ("exec", [flag, sep, _, ..]) if flag == "--tty" && sep == "--" => {
+                    guest_command(&vm.dir, &vm.port, &opts[2..], tty(args))
+                }
+                ("__connect", []) => {
                     println!("{id}");
                     return Ok(ExitCode::SUCCESS);
                 }
@@ -875,19 +880,6 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
                     ensure!(&*id == expected, "computer restarted, reopen preview");
                     let port = port.parse::<u16>()?;
                     guest_ssh(&vm.dir, &vm.port, &["-W", &format!("127.0.0.1:{port}")])
-                }
-                ("terminal", []) => {
-                    ensure!(tty, "terminal needs a TTY");
-                    let mut shell = guest_ssh(&vm.dir, &vm.port, &["-t"]);
-                    shell.arg(
-                        "if command -v tmux >/dev/null; then exec tmux new-session -A -s main; fi
-echo 'Temporary shell. Install tmux to reconnect.' >&2
-exec bash -l",
-                    );
-                    shell
-                }
-                ("terminal" | "exec", [sep, _, ..]) if sep == "--" => {
-                    guest_command(&vm.dir, &vm.port, &opts[1..], tty)
                 }
                 _ => bail!("{HELP}"),
             };

@@ -75,9 +75,9 @@ if "$bin" fork dev one 2>"$d/conflict"; then exit 1; fi
 grep -q 'already in use' "$d/conflict"
 if grep -q Captured "$d/conflict"; then exit 1; fi
 "$bin" suspend two branch-memory
-"$bin" resume two branch-memory
+"$bin" up two --resume branch-memory
 test "$(ask two)" = "${first% *} 4"
-if "$bin" resume replay branch-memory; then exit 1; fi
+if "$bin" up replay --resume branch-memory; then exit 1; fi
 test "$("$bin" exec dev -- cat branch)" = dev
 for vm in one two three; do "$bin" stop "$vm" "branch-$vm"; done
 "$bin" up one
@@ -174,7 +174,7 @@ PYTHON
 "$bin" stop a
 "$bin" stop b
 find "$ORTAM_STORE" -type f | sort | cmp "$d/files" -
-"$bin" resume dev parked
+"$bin" up dev --resume parked
 test "$("$bin" exec dev -- cat branch)" = changed
 if "$bin" stop dev --portable; then exit 1; fi
 if "$bin" suspend dev --portable; then exit 1; fi
@@ -212,7 +212,7 @@ for n in 2 3 4 5; do
   if "$bin" exec dev -- true; then exit 1; fi
   if [ "$n" = 2 ]; then
     openssl rand -hex 32 >"$d/wrong"
-    if ORTAM_KEY_FILE="$d/wrong" "$bin" resume dev point2; then exit 1; fi
+    if ORTAM_KEY_FILE="$d/wrong" "$bin" up dev --resume point2; then exit 1; fi
     sleep 4
   fi
   if [ "$n" -ge 4 ]; then
@@ -220,9 +220,9 @@ for n in 2 3 4 5; do
   fi
   log="$d/ready"
   if [ "$n" = 4 ]; then
-    ORTAM_HOME="$d/race" "$bin" resume dev point4 >"$d/other" 2>&1 &
+    ORTAM_HOME="$d/race" "$bin" up dev --resume point4 >"$d/other" 2>&1 &
     rival=$!
-    if "$bin" resume dev point4 >"$d/ready" 2>&1; then
+    if "$bin" up dev --resume point4 >"$d/ready" 2>&1; then
       if wait "$rival"; then
         ORTAM_HOME="$d/race" "$bin" stop dev
         exit 1
@@ -234,7 +234,7 @@ for n in 2 3 4 5; do
     fi
     grep -q claim "$d/other" "$d/ready"
   else
-    "$bin" resume dev "point$n" >"$d/ready" 2>&1 || { cat "$d/ready"; exit 1; }
+    "$bin" up dev --resume "point$n" >"$d/ready" 2>&1 || { cat "$d/ready"; exit 1; }
   fi
   cat "$log"
   if [ "$n" -ge 4 ] && [ "$(uname)" = Linux ]; then
@@ -255,22 +255,22 @@ test -z "$("$bin" ps)"
 record=$(find "$ORTAM_HOME/pending" -name '*-recover')
 test -f "$record"
 basename "$record" | grep -Eq '^[0-9a-f]{64}-recover$'
-"$bin" resume dev recover
+"$bin" up dev --resume recover
 test "$(ask)" = "${first% *} 6"
 "$bin" stop dev final
-if "$bin" resume dev recover; then exit 1; fi
-if "$bin" resume dev point4; then exit 1; fi
+if "$bin" up dev --resume recover; then exit 1; fi
+if "$bin" up dev --resume point4; then exit 1; fi
 export ORTAM_HOME="$d/h"
-if "$bin" resume dev point2; then exit 1; fi
+if "$bin" up dev --resume point2; then exit 1; fi
 if "$bin" up dev --from point2; then exit 1; fi
 "$bin" up history --from point2
 test "$("$bin" exec history -- cat sequence)" = 2
 if "$bin" exec history -- cmp before /proc/sys/kernel/random/boot_id; then exit 1; fi
 "$bin" suspend history untouched
 "$bin" run history -- sh -c 'echo changed >sequence'
-if "$bin" resume history untouched >"$d/error" 2>&1; then exit 1; fi
+if "$bin" up history --resume untouched >"$d/error" 2>&1; then exit 1; fi
 grep -q 'different disk' "$d/error"
-"$bin" resume earlier untouched
+"$bin" up earlier --resume untouched
 test "$("$bin" exec earlier -- cat sequence)" = 2
 "$bin" stop earlier
 if [ -c /dev/kvm ]; then
@@ -280,7 +280,7 @@ if [ -c /dev/kvm ]; then
   count=1
   for save in fresh reclaimed; do
     "$bin" suspend online "$save" --portable
-    "$bin" resume online "$save"
+    "$bin" up online --resume "$save"
     "$bin" exec online -- cmp before /proc/sys/kernel/random/boot_id
     "$bin" exec online -- python3 -c 'data=bytearray(192*1024**2); del data'
     sleep 12

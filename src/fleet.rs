@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use rayon::prelude::*;
 use std::{
     env, fs,
-    io::{IsTerminal, Write},
+    io::Write,
     os::unix::process::CommandExt,
     path::Path,
     process::{Command, ExitCode},
@@ -87,16 +87,7 @@ fn owner(hosts: &[&str], args: &[String]) -> Result<String> {
     ensure!(
         matches!(
             cmd,
-            "up" | "resume"
-                | "exec"
-                | "terminal"
-                | "__target"
-                | "__connect"
-                | "fork"
-                | "template"
-                | "save"
-                | "stop"
-                | "suspend"
+            "up" | "exec" | "__connect" | "fork" | "template" | "save" | "stop" | "suspend"
         ),
         "{}",
         session::HELP
@@ -104,7 +95,7 @@ fn owner(hosts: &[&str], args: &[String]) -> Result<String> {
     let name = args.get(1).context(session::HELP)?;
     session::valid(name)?;
     let path = session::home()?.join("owners");
-    let start = matches!(cmd, "up" | "resume");
+    let start = cmd == "up";
     let host = match fs::read_to_string(path.join(name)) {
         Ok(host) => host,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && start => {
@@ -136,81 +127,56 @@ fn owner(hosts: &[&str], args: &[String]) -> Result<String> {
     Ok(host)
 }
 
-pub fn route(args: &[String]) -> Result<Option<ExitCode>> {
-    let (pooled, targets, remote) = if let Some(host) = env::var_os("ORTAM_CONTROLLER") {
+fn destination(host: &str) -> Result<()> {
+    ensure!(
+        !host.is_empty()
+            && !host.starts_with('-')
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-:@".contains(&b)),
+        "invalid SSH destination {host:?}"
+    );
+    Ok(())
+}
+
+pub fn route(args: &[String]) -> Result<ExitCode> {
+    let (host, entry, remote) = if let Some(host) = env::var_os("ORTAM_CONTROLLER") {
         ensure!(!args[0].starts_with('-'), "expected a command");
-        (
-            false,
-            host.into_string()
-                .map_err(|_| anyhow::anyhow!("invalid controller"))?,
-            args,
-        )
+        let host = host.to_str().context("invalid controller")?;
+        destination(host)?;
+        (host.to_owned(), "ortam --controller", args)
     } else if let Some(pool) = env::var_os("ORTAM_POOL") {
-        let remote = match args {
-            [flag, rest @ ..] if flag == "--controller" => rest,
-            _ => args,
-        };
-        ensure!(!remote.is_empty(), "{}", session::HELP);
-        (
-            true,
-            pool.into_string()
-                .map_err(|_| anyhow::anyhow!("invalid pool"))?,
-            remote,
-        )
-    } else {
-        return Ok(None);
-    };
-    if pooled {
         let home = env::var_os("ORTAM_HOME").context("set ORTAM_HOME on the controller")?;
         let root = Path::new(&home);
         ensure!(
             root.is_absolute() && root.join("owners").is_dir(),
             "set an absolute ORTAM_HOME with an existing owners directory"
         );
-    }
-    let hosts: Vec<_> = targets.split(',').collect();
-    ensure!(pooled || hosts.len() == 1, "expected one controller");
-    for host in &hosts {
-        ensure!(
-            !host.is_empty()
-                && !host.starts_with('-')
-                && host
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._-:@".contains(&b)),
-            "invalid SSH destination {host:?}"
-        );
-    }
-    if pooled && remote == ["ps"] {
-        let rows: Vec<_> = hosts.par_iter().map(|host| probe(host)).collect();
-        let mut complete = true;
-        for result in rows {
-            match result {
-                Ok(list) => {
-                    for row in list.lines() {
-                        writeln!(std::io::stdout(), "{row}")?;
-                    }
-                }
-                Err(e) => {
-                    complete = false;
-                    eprintln!("{e}");
-                }
-            }
+        let hosts: Vec<_> = pool.to_str().context("invalid pool")?.split(',').collect();
+        for host in &hosts {
+            destination(host)?;
         }
-        ensure!(complete, "incomplete pool listing");
-        return Ok(Some(ExitCode::SUCCESS));
-    }
-    let host = if pooled {
-        owner(&hosts, remote)?
+        let remote = match args {
+            [flag, rest @ ..] if flag == "--controller" => rest,
+            _ => args,
+        };
+        ensure!(!remote.is_empty(), "{}", session::HELP);
+        if remote == ["ps"] {
+            let rows: Vec<_> = hosts.par_iter().map(|host| probe(host)).collect();
+            for list in rows.iter().flatten() {
+                std::io::stdout().write_all(list.as_bytes())?;
+            }
+            for error in rows.iter().filter_map(|row| row.as_ref().err()) {
+                eprintln!("{error}");
+            }
+            ensure!(rows.iter().all(Result::is_ok), "incomplete pool listing");
+            return Ok(ExitCode::SUCCESS);
+        }
+        (owner(&hosts, remote)?, "ortam", remote)
     } else {
-        targets
+        return session::dispatch(args);
     };
-    let tty = remote[0] == "terminal" && std::io::stdin().is_terminal();
-    let entry = if !pooled {
-        "ortam --controller"
-    } else {
-        "ortam"
-    };
-    Err(ssh(&host, tty)
+    Err(ssh(&host, session::tty(remote))
         .arg(format!("{entry} {}", shell_words(remote)))
         .exec()
         .into())

@@ -18,14 +18,14 @@ The last command prints `hello`. Use `ortam ps` to see live computers.
 | --- | --- |
 | Run a tool and get its exit status | `ortam exec dev -- python3 test.py` |
 | Copy bytes in or out | `ortam write dev report < report` or `ortam read dev report > copy` |
-| Join the shared shell | `ortam terminal dev` |
+| Join the shared shell | `ortam exec dev` |
 | Open a new client of a running app | `ortam preview dev 8000` |
 | See the agent’s existing screen | `sh desktop.sh dev watch` |
 | Send keyboard and pointer input | `sh desktop.sh dev control` |
 
 Pass arguments individually. Use `-- sh -c '...'` for shell syntax. File paths are relative to the guest home or absolute. Write stages stdin locally and replaces the destination after checking the byte count. Existing regular files retain permission bits. A symlink is replaced. A failed producer can still send a short but complete stdin stream.
 
-Install tmux in the image for a reconnectable terminal. On a networked Debian guest run `ortam exec dev -- sudo apt-get update` then `ortam exec dev -- sudo apt-get install -y tmux`. Detach with Ctrl-B then D. Without tmux you get a temporary shell. Use `ortam terminal dev -- COMMAND` for a separate interactive process.
+Install tmux in the image for a reconnectable terminal. On a networked Debian guest run `ortam exec dev -- sudo apt-get update` then `ortam exec dev -- sudo apt-get install -y tmux`. Detach with Ctrl-B then D. Without tmux you get a temporary shell. Use `ortam exec dev --tty -- COMMAND` for a separate interactive process.
 
 Preview prints one local URL on stdout. Keep the command running. It forwards up to 32 simultaneous TCP connections to the guest’s loopback port. The URL signals a ready listener. The app must already be serving. Reopen after restarting the computer. Ctrl-C disconnects clients and leaves the app running.
 
@@ -63,7 +63,7 @@ Keep the exports. Back up the key separately. Matching compressed blocks share a
 | `exec dev -- COMMAND` | Work in the live VM. Even a failed command can leave useful edits. |
 | `save dev draft` | Save files and keep running. Open a copy with `up review --from draft`. |
 | `stop dev [SAVE]` | Shut down and commit files. Processes end. |
-| `suspend dev lunch` | Release the VM and keep files and processes. Resume once with `resume dev lunch`. |
+| `suspend dev lunch` | Release the VM and keep files and processes. Resume once with `up dev --resume lunch`. |
 | `run dev -- COMMAND` | Boot a fresh VM from committed files. Commit only on success. |
 | `run --from draft -- COMMAND` | Test a copy. Throw away all writes. |
 
@@ -116,7 +116,7 @@ sh desktop.sh work type -- 'echo hello' > typed.png
 sh desktop.sh work key Return > after.png
 ```
 
-Run watch and control in separate terminals. Open each printed link in a browser. The optional desktop shares tmux session `main` with `ortam terminal work`. The agent can use xdotool actions and PNG screenshots on display `:99`. Browser viewers connect to the same display. Close the tab to leave. Run `ortam exec work -- sudo systemctl stop desktop` to end the display and invalidate both passwords. This can end a tmux server started by the desktop. Detach by closing the tab to keep working.
+Run watch and control in separate terminals. Open each printed link in a browser. The optional desktop shares tmux session `main` with `ortam exec work`. The agent can use xdotool actions and PNG screenshots on display `:99`. Browser viewers connect to the same display. Close the tab to leave. Run `ortam exec work -- sudo systemctl stop desktop` to end the display and invalidate both passwords. This can end a tmux server started by the desktop. Detach by closing the tab to keep working.
 
 Keep the links private. Each contains a VNC password in the URL fragment. Watch blocks remote input at the display server. Control gives shell access and allows concurrent input. Agree on who types before taking over. The application owns that handoff. Browser history, the guest and anyone with CLI access must be trusted. Fork and suspend copy credentials in memory. These links are for one trusted group, unsuitable for tenant authorization.
 
@@ -138,7 +138,7 @@ The controller samples runner allocations for new names. Live computers stay ass
 
 ### Move a process
 
-Use `suspend dev move --portable` and wait for confirmation before replacing a runner. Use matching Ortam, QEMU, OS, CPU and accelerator, and an even memory size in MiB. On Linux install `libnbd-bin fuse3` and allow `/dev/fuse`. Linux can fetch RAM on demand. macOS stages it all. Resume with `resume dev move`. Use portable suspend again or stop for disk only.
+Use `suspend dev move --portable` and wait for confirmation before replacing a runner. Use matching Ortam, QEMU, OS, CPU and accelerator, and an even memory size in MiB. On Linux install `libnbd-bin fuse3` and allow `/dev/fuse`. Linux can fetch RAM on demand. macOS stages it all. Resume with `up dev --resume move`. Use portable suspend again or stop for disk only.
 
 Keep the source after a failed upload. Retry resume there for possible local recovery. A crash after claiming RAM can consume the only resume. Never roll back claims or copy snapshots. For disk recovery use `up recovered --from move`. If `ps` shows `unconfirmed`, the VM is running while login and clock sync retry.
 

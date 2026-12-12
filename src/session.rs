@@ -678,6 +678,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                     let _ = record(&live);
                 }
                 ensure!(vm.0.wait()?.success(), "guest failed");
+                let _ = fs::remove_file(dir.join("memory"));
                 if let Some(thread) = io.take() {
                     thread
                         .join()
@@ -689,7 +690,14 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             }
             if automatic {
                 let h = head.as_mut().context("missing computer")?;
-                let (count, target, failed) = h.checkpoint(&mut disk, home)?;
+                let result = h.checkpoint(&mut disk, home);
+                let (count, target, failed) = if stopped {
+                    result.with_context(|| {
+                        format!("guest stopped, restore storage and retry ortam stop {name}")
+                    })?
+                } else {
+                    result?
+                };
                 checkpoint = target;
                 conflict = failed;
                 return Ok(count);
@@ -725,11 +733,12 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                 Ok(()) => format!("Suspended {save} ({n} changed blocks)"),
                 Err(e) => format!("Error: suspended but local durability unconfirmed: {e}"),
             },
-            Ok(_) if conflict.is_some() => format!(
-                "Error: saved as {}, latest revision of {name} unconfirmed: {:#}",
-                checkpoint,
-                conflict.unwrap()
-            ),
+            Ok(n) if automatic => match conflict {
+                Some(e) => format!(
+                    "Error: saved as {checkpoint}, latest revision of {name} unconfirmed: {e:#}"
+                ),
+                None => format!("Committed {name} ({n} touched blocks)"),
+            },
             Ok(n) => format!("Saved {save} ({n} changed blocks)"),
             Err(e) => format!("Error: {e:#}"),
         };
@@ -869,7 +878,7 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
                 [s, _] if portable && !s.starts_with("--") => s.clone(),
                 [s] if !s.starts_with("--") => s.clone(),
                 [] if cmd == "stop" => {
-                    request(&vm, "commit", name, "Saved ")?;
+                    request(&vm, "commit", name, "Committed ")?;
                     return Ok(ExitCode::SUCCESS);
                 }
                 _ => bail!("{HELP}"),

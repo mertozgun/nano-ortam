@@ -124,34 +124,43 @@ impl Store {
             "invalid object key or size"
         );
         let reusable = key.starts_with("blocks/");
-        let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
-        let mut wire = Vec::with_capacity(bytes.len() + OVERHEAD);
-        wire.extend_from_slice(&nonce);
-        wire.extend_from_slice(bytes);
-        let tag = self
-            .cipher
-            .encrypt_in_place_detached(&nonce, key.as_bytes(), &mut wire[NONCE..])
-            .map_err(|_| anyhow!("encryption failed"))?;
-        wire.extend_from_slice(&tag);
+        let seal = || -> Result<Vec<u8>> {
+            let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
+            let mut wire = Vec::with_capacity(bytes.len() + OVERHEAD);
+            wire.extend_from_slice(&nonce);
+            wire.extend_from_slice(bytes);
+            let tag = self
+                .cipher
+                .encrypt_in_place_detached(&nonce, key.as_bytes(), &mut wire[NONCE..])
+                .map_err(|_| anyhow!("encryption failed"))?;
+            wire.extend_from_slice(&tag);
+            Ok(wire)
+        };
         match &*self.backend {
             Backend::Local(dir) => {
                 let path = dir.join(key);
                 let parent = path.parent().context("missing parent")?;
                 fs::create_dir_all(parent)?;
-                let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-                temp.write_all(&wire)?;
-                temp.as_file().sync_all()?;
-                if let Err(e) = fs::hard_link(temp.path(), &path) {
-                    if !reusable || e.kind() != std::io::ErrorKind::AlreadyExists {
-                        return Err(e).with_context(|| format!("publishing {key}"));
+                let existed = if reusable && path.try_exists()? {
+                    true
+                } else {
+                    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+                    temp.write_all(&seal()?)?;
+                    temp.as_file().sync_all()?;
+                    match fs::hard_link(temp.path(), &path) {
+                        Ok(()) => false,
+                        Err(e) if reusable && e.kind() == std::io::ErrorKind::AlreadyExists => true,
+                        Err(e) => return Err(e).with_context(|| format!("publishing {key}")),
                     }
+                };
+                if existed {
                     ensure!(self.get(key)? == bytes, "conflicting block {key}");
                 }
                 fs::File::open(parent)?.sync_all()?;
                 fs::File::open(dir)?.sync_all()?;
             }
             Backend::Remote(s3) => {
-                if let Err(e) = s3.request(key, Some(&wire))
+                if let Err(e) = s3.request(key, Some(&seal()?))
                     && (!reusable || !self.get(key).is_ok_and(|stored| stored == bytes))
                 {
                     return Err(e);

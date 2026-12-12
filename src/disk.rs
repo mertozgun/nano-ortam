@@ -194,7 +194,15 @@ pub struct Disk {
     state: Arc<Mutex<State>>,
     saved: Arc<Mutex<Manifest>>,
 }
+#[derive(Serialize, Deserialize)]
+pub enum Phase {
+    Stopped,
+    Running(String),
+    Suspended(Box<crate::portable::Image>),
+}
+
 pub struct Head {
+    pub phase: Phase,
     directory: String,
     revision: u64,
 }
@@ -215,6 +223,7 @@ impl Head {
         Ok(Self {
             directory,
             revision,
+            phase: Phase::Stopped,
         })
     }
     pub fn current(&self) -> Option<String> {
@@ -234,10 +243,29 @@ impl Head {
             .context("revision limit reached")?;
         Ok(format!("{}/{next:020}", self.directory))
     }
+    pub fn load(&self, backend: &Backend, home: &Path, recover: bool) -> Result<(Manifest, Phase)> {
+        let key = self.current().context("no computer to recover")?;
+        let (disk, state): (Manifest, Phase) = serde_json::from_slice(&backend.store.get(&key)?)?;
+        if recover {
+            ensure!(!matches!(state, Phase::Stopped), "computer already stopped");
+            return Ok((disk, Phase::Stopped));
+        }
+        if let Phase::Running(token) = state {
+            let pending = format!("pending/{token}");
+            if home.join(&pending).try_exists()? {
+                return Ok(serde_json::from_slice(
+                    &backend.store.pending(home).get(&pending)?,
+                )?);
+            }
+            anyhow::bail!("computer already claimed; fence the runner before disk recovery")
+        }
+        Ok((disk, state))
+    }
     fn publish(&mut self, backend: &Backend, manifest: &Manifest) -> Result<()> {
-        backend
-            .store
-            .put(&self.next()?, &serde_json::to_vec(manifest)?)?;
+        backend.store.put(
+            &self.next()?,
+            &serde_json::to_vec(&(manifest, &self.phase))?,
+        )?;
         self.revision -= 1;
         Ok(())
     }
@@ -259,6 +287,38 @@ impl Head {
             Ok(())
         })?;
         Ok((count, target, conflict))
+    }
+    pub fn suspend(
+        &self,
+        disk: &mut Disk,
+        home: &Path,
+        image: crate::portable::Image,
+    ) -> Result<Option<anyhow::Error>> {
+        let Phase::Running(token) = &self.phase else {
+            anyhow::bail!("missing claim")
+        };
+        let next = self.next()?;
+        let key = format!("pending/{token}");
+        let mut unconfirmed = None;
+        disk.update(home, |backend, manifest| {
+            let data = serde_json::to_vec(&(manifest, Phase::Suspended(Box::new(image))))?;
+            let local = backend.store.pending(home).put(&key, &data);
+            if let Err(e) = &local
+                && !e.is::<crate::store::Linked>()
+            {
+                return local.context("cannot stage suspension");
+            }
+            if let Err(e) = backend.store.put(&next, &data) {
+                unconfirmed = Some(match local {
+                    Ok(()) => e.context("retry up on this runner"),
+                    Err(error) => e.context(format!("local recovery uncertain: {error:#}")),
+                });
+            } else {
+                let _ = fs::remove_file(home.join(key));
+            }
+            Ok(())
+        })?;
+        Ok(unconfirmed)
     }
     pub fn advance(&mut self, disk: &Disk) -> Result<()> {
         self.publish(&disk.work.backend, &disk.saved.lock().unwrap())
@@ -285,7 +345,12 @@ impl Disk {
         } else {
             format!("saves/{name}")
         };
-        let m: Manifest = serde_json::from_slice(&backend.store.get(&key)?)?;
+        let bytes = backend.store.get(&key)?;
+        let m = if name.contains('/') {
+            serde_json::from_slice::<(Manifest, Phase)>(&bytes)?.0
+        } else {
+            serde_json::from_slice(&bytes)?
+        };
         Self::mapped(
             backend,
             m,
@@ -301,7 +366,17 @@ impl Disk {
     ) -> Result<(Self, Head)> {
         let head = Head::read(&backend.store, name)?;
         let base = head.base(from)?;
-        Ok((Self::open(backend, &base, dir, false)?, head))
+        let disk = if head.current().is_some() {
+            let (m, state) = head.load(&backend, dir, false)?;
+            ensure!(
+                matches!(state, Phase::Stopped),
+                "computer suspended; use up"
+            );
+            Self::mapped(backend, m, dir, Load::Boot)?
+        } else {
+            Self::open(backend, &base, dir, false)?
+        };
+        Ok((disk, head))
     }
     pub fn commit(&mut self, mut head: Head, dir: &Path) -> Result<()> {
         let key = head.next()?;
@@ -442,7 +517,6 @@ impl Disk {
     pub fn save(&mut self, name: &str, dir: &Path) -> Result<usize> {
         self.update(dir, |backend, next| backend.publish(name, next))
     }
-    #[cfg(target_os = "linux")]
     pub fn snapshot(&mut self, dir: &Path) -> Result<Manifest> {
         self.update(dir, |_, _| Ok(()))?;
         Ok(self.saved.lock().unwrap().clone())

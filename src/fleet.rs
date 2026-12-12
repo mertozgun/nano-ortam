@@ -96,7 +96,9 @@ fn owner(hosts: &[&str], args: &[String]) -> Result<String> {
     session::valid(name)?;
     let path = session::home()?.join("owners");
     let start = cmd == "up";
-    let host = match fs::read_to_string(path.join(name)) {
+    let template = format!(".template-{name}");
+    let from_template = cmd == "fork" && args.get(2).is_some_and(|s| s == "--from-template");
+    let host = match fs::read_to_string(path.join(if from_template { &template } else { name })) {
         Ok(host) => host,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && start => {
             bind(&path, name, &choose(hosts)?)?
@@ -120,6 +122,11 @@ fn owner(hosts: &[&str], args: &[String]) -> Result<String> {
                 "{child} belongs to another runner"
             );
         }
+    }
+    if cmd == "template"
+        && let Ok(owner) = fs::read_to_string(path.join(&template))
+    {
+        ensure!(owner == host, "template belongs to another runner");
     }
     if start || cmd == "fork" {
         fs::File::open(path)?.sync_all()?;
@@ -171,6 +178,41 @@ pub fn route(args: &[String]) -> Result<ExitCode> {
             }
             ensure!(rows.iter().all(Result::is_ok), "incomplete pool listing");
             return Ok(ExitCode::SUCCESS);
+        }
+        if let [cmd, name, rest @ ..] = remote
+            && matches!(
+                cmd.as_str(),
+                "up" | "suspend" | "fork" | "template" | "stop"
+            )
+        {
+            let mut names = vec![name];
+            if cmd == "fork" {
+                names.extend(session::branches(name, rest)?.1);
+                names.sort_unstable();
+            }
+            let mut guards = Vec::new();
+            for id in names {
+                let guard = session::lock(root, id)?;
+                guard.lock()?;
+                guards.push(guard);
+            }
+            let host = owner(&hosts, remote)?;
+            let status = ssh(&host, false)
+                .arg(format!("ortam {}", shell_words(remote)))
+                .status()?;
+            if status.success() && matches!(cmd.as_str(), "suspend" | "stop" | "template") {
+                let path = root.join("owners");
+                if cmd == "template" {
+                    ensure!(
+                        bind(&path, &format!(".template-{name}"), &host)? == host,
+                        "template placement conflict"
+                    );
+                } else {
+                    fs::remove_file(path.join(name))?;
+                }
+                fs::File::open(path)?.sync_all()?;
+            }
+            return Ok(ExitCode::from(status.code().unwrap_or(255) as u8));
         }
         (owner(&hosts, remote)?, "ortam", remote)
     } else {

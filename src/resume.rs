@@ -74,33 +74,26 @@ impl Monitor {
         }
     }
 }
-pub enum Source<'a> {
+pub enum Source {
+    Boot,
     Branch,
-    Local(std::path::PathBuf, fs::File),
-    Shared(&'a crate::store::Store, &'a str),
+    Wake,
 }
-pub fn restore(dir: &Path, source: Source<'_>) -> Result<()> {
+pub fn start(dir: &Path, source: Source, claim: impl FnOnce() -> Result<()>) -> Result<()> {
     let mut m = Monitor::open(dir)?;
-    m.share_memory()?;
-    m.migrate("migrate-incoming")?;
-    m.require_paused()?;
-    let branch = matches!(source, Source::Branch);
-    match source {
-        Source::Branch => {}
-        Source::Shared(store, name) => store
-            .put(&format!("claims/{name}"), crate::disk::id().as_bytes())
-            .context("cannot claim snapshot, already resumed or storage unavailable")?,
-        Source::Local(source, _lock) => {
-            fs::rename(source, dir.join("consumed"))?;
-            fs::File::open(dir.parent().context("missing home")?)?.sync_all()?;
-        }
-    }
-    m.call("cont", json!({})).context(if branch {
-        "branch execution unconfirmed"
+    if matches!(source, Source::Boot) {
+        let state = m.call("query-status", json!({}))?;
+        ensure!(
+            state["status"] == "prelaunch",
+            "expected fresh VM, got {state}"
+        );
     } else {
-        "snapshot consumed, execution unconfirmed"
-    })?;
-    let _ = fs::remove_dir_all(dir.join("consumed"));
+        m.share_memory()?;
+        m.migrate("migrate-incoming")?;
+        m.require_paused()?;
+    }
+    claim().context("cannot claim computer")?;
+    m.call("cont", json!({})).context("execution unconfirmed")?;
     Ok(())
 }
 pub fn freeze(dir: &Path, restart: bool, save: impl FnOnce() -> Result<usize>) -> Result<usize> {
@@ -187,7 +180,10 @@ fn failed_vm_cannot_publish_or_consume_a_checkpoint() -> Result<()> {
             let saved = dir.join("saved");
             let err = if incoming {
                 fs::create_dir(&saved)?;
-                restore(dir, Source::Local(saved.clone(), fs::File::open(&saved)?)).unwrap_err()
+                start(dir, Source::Wake, || {
+                    fs::remove_dir(&saved).map_err(Into::into)
+                })
+                .unwrap_err()
             } else {
                 freeze(dir, true, || panic!("published failed VM")).unwrap_err()
             };

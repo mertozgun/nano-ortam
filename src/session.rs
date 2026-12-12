@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    disk::{self, Backend, Disk},
+    disk::{self, Backend, Disk, Phase},
     store::Store,
 };
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -20,7 +20,7 @@ ortam read NAME PATH | write NAME PATH < FILE
 ortam preview NAME PORT
 ortam ps
 ortam save NAME SAVE | stop NAME [SAVE]
-ortam suspend NAME SAVE [--portable] | up NAME --resume SAVE
+ortam suspend NAME | up NAME --recover
 ortam fork NAME [--ephemeral | --from-template] CHILD ...
 ortam template NAME
 ortam run NAME [--from SAVE] -- COMMAND ...
@@ -64,7 +64,7 @@ pub(crate) fn valid(name: &str) -> Result<()> {
     );
     Ok(())
 }
-fn lock(home: &Path, name: &str) -> Result<fs::File> {
+pub(crate) fn lock(home: &Path, name: &str) -> Result<fs::File> {
     valid(name)?;
     Ok(fs::File::options()
         .create(true)
@@ -86,7 +86,17 @@ fn current(home: &Path, name: &str) -> Result<Live> {
 fn start(home: &Path, name: &str, args: &[String]) -> Result<()> {
     valid(name)?;
     let log = home.join(format!("{name}.log"));
-    let mut child = Command::new(env::current_exe()?)
+    let mut runner = Command::new(env::current_exe()?);
+    if env::var("ORTAM_STORE").is_ok_and(|s| s.starts_with("s3://")) {
+        if env::var_os("RAYON_NUM_THREADS").is_none() {
+            runner.env("RAYON_NUM_THREADS", "16");
+        }
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        if env::var_os("MALLOC_MMAP_THRESHOLD_").is_none() {
+            runner.env("MALLOC_MMAP_THRESHOLD_", "131072");
+        }
+    }
+    let mut child = runner
         .args(["__run", name])
         .args(args)
         .process_group(0)
@@ -167,7 +177,7 @@ fn run_once(source: Run<'_>, args: &[String]) -> Result<ExitCode> {
     seed(dir)?;
     let mut live = Live::new();
     live.ephemeral = true;
-    let mut vm = launch(dir, &mut live, false, None)?;
+    let mut vm = launch(dir, &mut live, false, None, || Ok(()))?;
     disk.check()?;
     disk.ready();
     let mut child = ChildGuard(guest_command(dir, &live.port, args, false).spawn()?);
@@ -340,12 +350,8 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
     let mut live = Live::new();
     let mut internet = false;
     let backend = Backend::new(home)?;
-    enum Restore {
-        Local(PathBuf, fs::File),
-        Branch(PathBuf),
-        Shared(Box<portable::Image>),
-    }
-    let mut source = None;
+    let mut branch = None;
+    let recover = args == ["--recover"];
     let mut opts = args.iter();
     while let Some(opt) = opts.next() {
         match opt.as_str() {
@@ -373,38 +379,30 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                     serde_json::from_slice(&fs::read(saved.join("config"))?)?;
                 base = Some(branch_base.as_str());
                 live.ephemeral = opt != "--branch";
-                source = Some(Restore::Branch(saved));
+                branch = Some(saved);
                 break;
             }
-            "--resume" if args.len() == 2 => {
-                let checkpoint = opts.next().context("missing checkpoint")?;
-                valid(checkpoint)?;
-                base = Some(checkpoint.as_str());
-                let base = checkpoint;
-                let saved = home.join(format!("{base}.sleep"));
-                if !saved.try_exists()? {
-                    let remote = portable::Image::open(&backend, home, base)?;
-                    (live.memory, live.cpus, internet) = remote.config;
-                    source = Some(Restore::Shared(Box::new(remote)));
-                    continue;
-                }
-                let claim =
-                    fs::File::open(saved.join("config")).context("no local memory snapshot")?;
-                claim.try_lock().context("resume already in progress")?;
-                (live.memory, live.cpus, internet) = serde_json::from_reader(&claim)?;
-                source = Some(Restore::Local(saved, claim));
-            }
+            "--recover" if recover => {}
             "--internet" => internet = true,
             _ => bail!("unknown option {opt}"),
         }
     }
     let head = disk::Head::read(&backend.store, name)?;
-    let resuming = matches!(source, Some(Restore::Local(..) | Restore::Shared(_)));
-    let origin = if resuming {
-        base.context("missing snapshot disk")?.to_owned()
-    } else {
-        head.base(base)?
-    };
+    let origin = head.base(base)?;
+    let mut image = None;
+    let mut saved_disk = None;
+    if head.current().is_some() || recover {
+        let (manifest, phase) = head.load(&backend, home, recover)?;
+        saved_disk = Some(manifest);
+        if let Phase::Suspended(saved) = phase {
+            ensure!(
+                args.is_empty(),
+                "suspended computer, use ortam up {name} without options"
+            );
+            (live.memory, live.cpus, internet) = saved.config;
+            image = Some(saved);
+        }
+    }
     let mut head = (!live.ephemeral).then_some(head);
     let base = origin.as_str();
     ensure!(
@@ -431,39 +429,51 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             || !env::var("ORTAM_STORE")?.starts_with("s3://"),
         "live sessions require long-lived S3 credentials"
     );
-    let mut disk = Disk::open(backend.clone(), base, home, source.is_some())?;
-    if resuming && let Some(key) = head.as_ref().and_then(disk::Head::current) {
-        ensure!(
-            disk::hash(&backend.store.get(&key)?) == disk.fingerprint()?,
-            "{name} has a different disk, resume under a new name"
-        );
-    }
-    let ram = backend.for_memory();
-    let (mut memory, snapshot) = match source {
-        Some(Restore::Shared(img)) => (
-            Some(img.stage(&ram, dir, &disk)?),
-            Some(resume::Source::Shared(&backend.store, base)),
-        ),
-        Some(Restore::Local(saved, lock)) => {
-            stage_local(&saved, dir, &live, &disk)?;
-            (None, Some(resume::Source::Local(saved, lock)))
-        }
-        Some(Restore::Branch(saved)) => {
-            stage_local(&saved, dir, &live, &disk)?;
-            disk.inherit(&saved)?;
-            (None, Some(resume::Source::Branch))
-        }
-        None => {
-            seed(dir)?;
-            (None, None)
-        }
+    let mut disk = match saved_disk {
+        Some(manifest) => Disk::mapped(
+            backend.clone(),
+            manifest,
+            dir,
+            if image.is_some() {
+                disk::Load::Resume
+            } else {
+                disk::Load::Boot
+            },
+        )?,
+        None => Disk::open(backend.clone(), base, home, branch.is_some())?,
     };
+    let ram = backend.for_memory();
+    let mut memory = image.map(|img| img.stage(&ram, dir)).transpose()?;
+    if let Some(saved) = &branch {
+        stage_local(saved, dir, &live, &disk)?;
+        disk.inherit(saved)?;
+        if !live.ephemeral {
+            disk.snapshot(home)?;
+        }
+    } else if memory.is_none() {
+        seed(dir)?;
+    }
     let io = serve_disk(dir, &disk)?;
     let listener = UnixListener::bind(dir.join("control"))?;
     listener.set_nonblocking(true)?;
     let machine = portable::machine()?;
-    let mut vm =
-        launch(dir, &mut live, internet, snapshot).with_context(|| format!("starting {name}"))?;
+    let claim = || -> Result<()> {
+        if let Some(h) = head.as_mut() {
+            h.phase = Phase::Running(disk::id());
+            h.advance(&disk)?;
+            checkpoint = h.current().unwrap();
+        }
+        Ok(())
+    };
+    let source = if memory.is_some() {
+        resume::Source::Wake
+    } else if branch.is_some() {
+        resume::Source::Branch
+    } else {
+        resume::Source::Boot
+    };
+    let mut vm = launch(dir, &mut live, internet, Some(source), claim)
+        .with_context(|| format!("starting {name}"))?;
 
     disk.check()?;
     disk.ready();
@@ -605,21 +615,20 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             }
             continue;
         };
-        let suspend = action == "suspend" || action == "portable";
-        let mut prepared = None;
+        let suspend = action == "suspend";
         let automatic = client.is_none() || action == "commit";
         let stop = action == "stop" || action == "commit" || suspend;
         let mut conflict = None;
         let mut freezing = false;
         let mut result = (|| -> Result<usize> {
             disk.check()?;
-            if !automatic && stop {
+            if !automatic && stop && !suspend {
                 backend.store.available(&save)?;
             }
             if action == "fork" {
                 ensure!(
-                    !live.ephemeral && !stopped && !internet && memory.is_none(),
-                    "fork needs a local computer without internet"
+                    !live.ephemeral && !stopped && !internet,
+                    "fork needs a persistent computer without internet"
                 );
                 let path = home.join(format!(".fork-{save}"));
                 fs::write(
@@ -640,45 +649,25 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                     "temporary workers cannot suspend"
                 );
                 ensure!(
-                    memory.is_none() || action == "portable",
-                    "this guest uses shared memory blocks, specify --portable or use stop for disk only"
+                    live.memory.is_multiple_of(2),
+                    "suspend requires an even MiB count"
                 );
-                ensure!(
-                    action != "portable" || live.memory.is_multiple_of(2),
-                    "portable suspend requires an even MiB count"
-                );
-                let path = home.join(format!("{save}.sleep"));
-                ensure!(!path.try_exists()?, "local snapshot exists");
                 checked(ssh(dir, &live.port).arg("sync").stdin(Stdio::null()))?;
                 freezing = true;
                 return resume::freeze(dir, false, || {
-                    if action == "portable" {
-                        prepared = Some(portable::Image::prepare(
-                            &ram,
-                            dir,
-                            &live,
-                            internet,
-                            memory.as_mut(),
-                            &machine,
-                        )?);
-                        return disk.save(&save, home);
-                    }
-                    fs::write(
-                        dir.join("config"),
-                        serde_json::to_vec(&(live.memory, live.cpus, internet))?,
+                    let img = portable::Image::prepare(
+                        &ram,
+                        dir,
+                        &live,
+                        internet,
+                        memory.as_mut(),
+                        &machine,
                     )?;
-                    let n = disk.save(&save, home)?;
-                    checkpoint = save.clone();
-                    fs::write(dir.join("disk"), disk.fingerprint()?)?;
-                    for file in portable::FILES
-                        .into_iter()
-                        .chain(["config", "memory", "disk"])
-                    {
-                        fs::File::open(dir.join(file))?.sync_all()?;
-                    }
-                    fs::File::open(dir)?.sync_all()?;
-                    fs::rename(dir, &path)?;
-                    Ok(n)
+                    conflict = head
+                        .as_ref()
+                        .context("missing computer")?
+                        .suspend(&mut disk, home, img)?;
+                    Ok(0)
                 });
             }
             if stop {
@@ -700,6 +689,9 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             } else {
                 ensure!(!stopped, "use stop to retry checkpoint");
                 checked(ssh(dir, &live.port).arg("sync").stdin(Stdio::null()))?;
+            }
+            if stop && let Some(h) = head.as_mut() {
+                h.phase = Phase::Stopped;
             }
             let result = if automatic {
                 head.as_mut()
@@ -738,9 +730,9 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         let done = stop && result.is_ok();
         let mut response = match result {
             Ok(_) if action == "fork" => format!("Captured {name}, parent {}", live.state),
-            Ok(n) if suspend => match fs::File::open(home).and_then(|f| f.sync_all()) {
-                Ok(()) => format!("Suspended {save} ({n} changed blocks)"),
-                Err(e) => format!("Error: suspended but local durability unconfirmed: {e}"),
+            Ok(_) if suspend => match conflict {
+                Some(e) => format!("Error: suspension unconfirmed: {e:#}"),
+                None => format!("Suspended {name}"),
             },
             Ok(n) if automatic => match conflict {
                 Some(e) => format!(
@@ -751,15 +743,15 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             Ok(n) => format!("Saved {save} ({n} changed blocks)"),
             Err(e) => format!("Error: {e:#}"),
         };
-        let reply = |mut response: String, release: Option<fs::File>| {
-            if publish
-                && !automatic
-                && let Some(h) = &mut head
-                && let Err(e) = h.advance(&disk)
-            {
-                response =
-                    format!("Error: {response}. Latest revision of {name} unconfirmed: {e:#}");
-            }
+        if publish
+            && !automatic
+            && !suspend
+            && let Some(h) = &mut head
+            && let Err(e) = h.advance(&disk)
+        {
+            response = format!("Error: {response}. Latest revision of {name} unconfirmed: {e:#}");
+        }
+        let reply = |response: String, release: Option<fs::File>| {
             drop(release);
             let _ = writeln!(std::io::stderr(), "{response}");
             if let Some(mut s) = client {
@@ -768,15 +760,8 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         };
         if done {
             drop(vm);
-            if let Some(img) = prepared {
-                response = match img.publish(&ram, &disk, home, &save) {
-                    Ok(()) => format!("Suspended {save} (portable)"),
-                    Err(e) => format!(
-                        "Error: VM stopped, disk saved as {save}, RAM publication unconfirmed: {e:#}"
-                    ),
-                };
-            }
             let _ = fs::remove_file(registry);
+
             reply(response, Some(guard));
             return Ok(());
         }
@@ -891,32 +876,20 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
                 request(&vm, "discard", ".ephemeral", "Discarded ")?;
                 return Ok(ExitCode::SUCCESS);
             }
-            let portable = matches!(opts,[_,flag] if cmd=="suspend" && flag=="--portable");
-            let save = match opts {
-                [s, _] if portable && !s.starts_with("--") => s.clone(),
-                [s] if !s.starts_with("--") => s.clone(),
-                [] if cmd == "stop" => {
+            match (cmd.as_str(), opts) {
+                ("stop", []) => {
                     request(&vm, "commit", name, "Committed ")?;
-                    return Ok(ExitCode::SUCCESS);
+                }
+                ("suspend", []) => {
+                    ensure!(!vm.ephemeral, "temporary workers cannot suspend");
+                    request(&vm, "suspend", name, "Suspended ")?;
+                }
+                ("save" | "stop", [save]) => {
+                    valid(save)?;
+                    request(&vm, cmd, save, "Saved ")?;
                 }
                 _ => bail!("{HELP}"),
-            };
-            valid(&save)?;
-            ensure!(
-                cmd != "suspend" || !vm.ephemeral,
-                "temporary workers cannot suspend"
-            );
-            let action = if portable { "portable" } else { cmd };
-            request(
-                &vm,
-                action,
-                &save,
-                if cmd == "suspend" {
-                    "Suspended "
-                } else {
-                    "Saved "
-                },
-            )?;
+            }
         }
         _ => bail!("{HELP}"),
     }

@@ -36,6 +36,19 @@ DOWN=a "$bin" exec lost -- true && exit 1 || test "$?" = 255
 DOWN=a "$bin" up fresh
 if "$bin" fork dev fresh; then exit 1; fi
 grep -q "^b ortam 'up' 'fresh'" "$TRACE"
+if RESULT=1 "$bin" template dev; then exit 1; fi
+test ! -e "$d/owners/.template-dev"
+"$bin" template dev
+if RESULT=255 "$bin" suspend dev; then exit 1; fi
+test "$(cat "$d/owners/dev")" = a
+"$bin" suspend dev
+test ! -e "$d/owners/dev"
+ORTAM_POOL=b "$bin" up dev
+test "$(cat "$d/owners/dev")" = b
+"$bin" fork dev --from-template attempt
+test "$(cat "$d/owners/attempt")" = a
+"$bin" stop dev
+test ! -e "$d/owners/dev"
 export ORTAM_POOL=$(python3 -c 'print(",".join(f"h{i}" for i in range(100)))')
 : >"$TRACE"
 "$bin" up one

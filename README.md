@@ -1,16 +1,16 @@
 # nano Ortam
 
-Give an agent a Linux computer with a permanent name. Keep it running for fast tool calls. Stop it to release the VM. Open it again wherever its disk is available.
+Give an agent a Linux computer with a permanent name. Join it, leave it running or put it away.
 
 ```sh
 ortam up dev
-printf 'hello\n' | ortam write dev note
-ortam stop dev
+ortam exec dev
+# Exit the shell or detach from tmux.
+ortam suspend dev
 ortam up dev
-ortam read dev note
 ```
 
-The last command prints `hello`. Use `ortam ps` to see live computers.
+The second `up` continues the same Linux session, even on a different compatible runner. Reconnect with `ortam exec dev`. Use `stop dev` when you only need files. Use `ps` to see live computers.
 
 ## Join a running computer
 
@@ -33,18 +33,18 @@ Use a trusted workstation and trusted guests. Other local clients can reach loop
 
 ## First run
 
-Use trusted images, runners and workloads in one trust domain. The guest has sudo. Allow several GiB of free space. **v0.11 changes the storage format.** Start with a new store, key and runner directory.
+Use trusted images, runners and workloads in one trust domain. The guest has sudo. Allow several GiB of free space. **v0.13 changes the storage format.** Start with a new store, key and runner directory.
 
-On Ubuntu 24.04 x86-64, enable access to `/dev/kvm`. Software emulation can take minutes.
+On Ubuntu 24.04 x86-64, enable access to `/dev/kvm` and `/dev/fuse`. Software emulation can take minutes.
 
 ```sh
-sudo apt install qemu-system-x86 qemu-utils genisoimage openssh-client curl libdigest-sha-perl util-linux libcurl4-openssl-dev pkg-config
+sudo apt install qemu-system-x86 qemu-utils libnbd-bin fuse3 genisoimage openssh-client curl libdigest-sha-perl util-linux libcurl4-openssl-dev pkg-config
 ```
 
 On Apple Silicon, install QEMU 11.1 or later with Homebrew. Build with stable Rust using `cargo install --locked --path .`. [Releases](https://github.com/mertozgun/nano-ortam/releases) also include binaries and scripts. The Mac binary has an ad hoc signature and lacks notarization.
 
 ```sh
-export ORTAM_HOME="$HOME/.ortam11"
+export ORTAM_HOME="$HOME/.ortam13"
 export ORTAM_STORE="$ORTAM_HOME/store"
 export ORTAM_KEY_FILE="$ORTAM_HOME/key"
 mkdir -m 700 "$ORTAM_HOME"
@@ -59,19 +59,19 @@ Keep the exports. Back up the key separately. Matching compressed blocks share a
 
 | Command | What it does |
 | --- | --- |
-| `up dev` | Boot the latest committed disk. A new name starts from `base`. |
+| `up dev` | Resume a suspension or boot the latest disk. New names start from `base`. |
 | `exec dev -- COMMAND` | Work in the live VM. Even a failed command can leave useful edits. |
 | `save dev draft` | Save files and keep running. Open a copy with `up review --from draft`. |
 | `stop dev [SAVE]` | Shut down and commit files. Processes end. |
-| `suspend dev lunch` | Release the VM and keep files and processes. Resume once with `up dev --resume lunch`. |
-| `run dev -- COMMAND` | Boot a fresh VM from committed files. Commit only on success. |
+| `suspend dev` | Pause work and release the VM. The name now holds files, memory and device state. |
+| `run dev -- COMMAND` | Run on a stopped or new computer. Commit only on success. |
 | `run --from draft -- COMMAND` | Test a copy. Throw away all writes. |
 
 Use lowercase names with digits, dots, underscores or hyphens. Start with a letter, digit or underscore. Use `saves` to list named snapshots. Plain `stop` and autosaves advance the computer without creating snapshot names. If another writer wins, look for the recovery name in the error. Both `up` and named `run` accept `--from SAVE` only for a new name.
 
 **For repeated calls, use `exec dev -- COMMAND`.** Each command starts a new process. Bare `exec dev` joins the shared shell when tmux is installed. Timers, background work and connections continue while the VM runs. Ortam never infers that a quiet guest is safe to pause.
 
-**For isolated jobs, use run.** Stop the live computer first to include its edits. Standard input, output, error and status pass through. Reserve 125 for runner errors and 255 for SSH failures. Lost replies leave completion uncertain. Check results before replaying side effects.
+**For isolated jobs, use run.** Stop the computer first. A running or suspended computer rejects named jobs. Standard input, output, error and status pass through. Reserve 125 for runner errors and 255 for SSH failures. Lost replies leave completion uncertain. Check results before replaying side effects.
 
 ```sh
 git archive HEAD | ortam run ci -- sh -ec 'tar -xf - && python3 -m unittest discover'
@@ -85,7 +85,7 @@ Concurrent writers starting from the same disk compete for one next revision. On
 - On KVM, isolated jobs and internet-enabled guests report unused pages to the host. Offline live computers retain fork support. Private memory copies must keep their pages intact.
 - Live saves sync the guest and capture changed blocks. Expect power-loss consistency. Stop applications for a consistent backup. Autosaves run every 300 seconds by default. This is a target interval. A guest sync alone cannot guarantee a remote commit. Set `ORTAM_AUTOSAVE_SECS=0` to disable them. Check `$ORTAM_HOME/NAME.log` for failures. For `unsaved`, fix storage and follow the printed retry command.
 - After runner loss, rely only on confirmed commits. Disk reads fetch compressed 2 MiB blocks on demand. Keep storage reachable. A read failure can end a session. S3 reads can cache disk blocks locally. The store grows with unique compressed blocks and every revision. There is no garbage collector. Preserve all revisions, blocks and claims. Protect runner storage with encryption. Working files, keys and RAM can be plaintext.
-- Local suspend needs room for two copies of RAM and the working disk. Keep the same runner, home, key, store and QEMU version. Suspension pauses background work. Reconnect external clients after resume. If the disk advanced, resume under a fresh name.
+- Suspend needs scratch space for RAM and the working disk. Use even MiB sizes. Background work pauses and external connections can break. Reconnect clients after wake. To change resources or networking, stop and boot again.
 
 ## Branch a running computer
 
@@ -95,7 +95,7 @@ ortam exec left -- sh -c 'echo left > note'
 ortam exec right -- cat note
 ```
 
-The parent pauses once. Each child inherits the open processes and unsaved files. Writes stay independent. Use an offline parent with local RAM. Allow space for every copy and a temporary snapshot. Check `ps` after partial failure. Successful siblings keep running.
+The parent pauses once. Each child inherits the open processes and unsaved files. Writes stay independent. Use a running parent without internet. Forking after wake can read the entire memory image. Allow space for every copy and a temporary snapshot. Check `ps` after partial failure. Successful siblings keep running.
 
 For throwaway attempts use `fork dev --ephemeral a b`. Or capture once with `template dev` and reuse with `fork dev --from-template a b` even after stopping dev. Both paths share frozen memory. Temporary workers skip autosaves. Plain `stop a` or guest shutdown discards edits. Use `stop b winner` to keep a disk save.
 
@@ -132,17 +132,19 @@ export AWS_REGION=nbg1
 
 Import on one runner. Configure one trusted controller with verified SSH aliases, `ORTAM_POOL=a,b` and a private persistent absolute `ORTAM_HOME`. Initialize once with `mkdir -m 700 -p "$ORTAM_HOME" "$ORTAM_HOME/owners"`. Back up that directory. Configure noninteractive SSH environments. Leave pool and controller variables unset on runners. Set `ORTAM_CONTROLLER=controller` on clients.
 
-The controller samples runner allocations for new names. Live computers stay assigned across stops. Forks follow their parent. Jobs can run anywhere. Use one controller and avoid direct starts on managed runners. A failed start can reserve a name. Each preview connection uses one SSH channel per hop. If concurrent browsers exceed the session limit on a shared SSH connection, use the OpenSSH default of separate connections for that alias.
+Use a pool of compatible runners. The controller picks a runner on first start and after confirmed stop or suspend. Live forks follow the parent. Template forks stay on the runner that captured the template. If its creation reply is lost, halt placement changes and verify the template on that runner. Restore the controller’s `owners/.template-NAME` file with the exact runner alias and no newline before using it. Jobs can run anywhere. Use one controller and avoid direct starts on managed runners. A failed start can reserve a name. Each preview connection uses one SSH channel per hop. If concurrent browsers exceed the session limit on a shared SSH connection, use the OpenSSH default of separate connections for that alias.
 
-**Failover is manual.** Fence the old runner by shutting it down and preventing restart. Repoint its SSH alias to a verified replacement and use `up dev`. If controller state is lost, halt starts and reconcile ownership before resuming. An incomplete `ps` cannot prove a machine stopped.
+### What happens if a runner fails?
 
-### Move a process
+A single encrypted revision holds the disk and the computer’s state. Each persistent `up` or `fork` claims the next revision before any guest instruction runs. Two runners racing to wake the same session cannot both win. Keep one strongly consistent store with conditional creation and the same key. Match Ortam, QEMU, OS, CPU and accelerator. Linux fetches RAM on demand and prefetches likely pages. macOS reads the entire image.
 
-Use `suspend dev move --portable` and wait for confirmation before replacing a runner. Use matching Ortam, QEMU, OS, CPU and accelerator, and an even memory size in MiB. On Linux install `libnbd-bin fuse3` and allow `/dev/fuse`. Linux can fetch RAM on demand. macOS stages it all. Resume with `up dev --resume move`. Use portable suspend again or stop for disk only.
-
-Keep the source after a failed upload. Retry resume there for possible local recovery. A crash after claiming RAM can consume the only resume. Never roll back claims or copy snapshots. For disk recovery use `up recovered --from move`. If `ps` shows `unconfirmed`, the VM is running while login and clock sync retry.
+1. If suspend fails, check `ps` on the source. If the guest is running, fix storage and retry suspend. If the VM stopped, retry `up dev` there. Keep its home directory for the encrypted recovery record.
+2. A lost reply can leave an outstanding claim. Check the original runner first. If `ps` shows `unconfirmed`, login and clock sync are still retrying. An unreachable runner may still be executing.
+3. **Manual recovery only.** Shut down the previous runner and prevent restart before repointing its SSH alias. After fencing, `up dev --recover` boots the latest committed disk and abandons process state. This bypasses any newer local recovery record. Try ordinary `up` on the source first. Disk recovery skips RAM compatibility checks and still requires the same CPU architecture. Uncommitted edits can be lost. Check external effects before repeating work. Never roll back revision history. If the controller loses its directory, halt starts and reconcile ownership first.
 
 ## Verify
+
+Run these checks as an unprivileged user. They exercise permission failures.
 
 ```sh
 cargo test --locked --release

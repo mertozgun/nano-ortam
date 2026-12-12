@@ -190,7 +190,8 @@ fn launch(
     dir: &Path,
     live: &mut Live,
     internet: bool,
-    source: Option<resume::Source<'_>>,
+    source: Option<resume::Source>,
+    claim: impl FnOnce() -> Result<()>,
 ) -> Result<ChildGuard> {
     let port = TcpListener::bind("127.0.0.1:0")?
         .local_addr()?
@@ -218,6 +219,7 @@ fn launch(
     qemu.args(["-machine", "virt"]);
     #[cfg(target_arch = "aarch64")]
     qemu.args(["-bios", "edk2-aarch64-code.fd"]);
+    let resuming = matches!(source, Some(resume::Source::Branch | resume::Source::Wake));
     let branch = matches!(source, Some(resume::Source::Branch));
     if !live.ephemeral || branch {
         let mapping = if live.ephemeral {
@@ -236,8 +238,9 @@ fn launch(
             "-qmp",
             "unix:qmp,server=on,wait=off",
         ]);
-        if source.is_some() {
-            qemu.args(["-incoming", "defer", "-S"]);
+        qemu.arg("-S");
+        if resuming {
+            qemu.args(["-incoming", "defer"]);
         }
     }
     if accel == "kvm" && (internet || (live.ephemeral && !branch)) {
@@ -279,9 +282,8 @@ fn launch(
             .stdout(Stdio::null())
             .spawn()?,
     );
-    let resuming = source.is_some();
     if let Some(source) = source {
-        resume::restore(dir, source)?;
+        resume::start(dir, source, claim)?;
     }
     let deadline = Instant::now() + Duration::from_secs(if accel == "tcg" { 420 } else { 120 });
     loop {

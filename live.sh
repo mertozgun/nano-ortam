@@ -6,6 +6,7 @@ d=$(mktemp -d)
 export ORTAM_HOME="$d/a" ORTAM_STORE="$d/store" ORTAM_KEY_FILE="$d/key"
 cleanup() {
   result=$?
+  ORTAM_STORE="$d/isolate" ORTAM_HOME="$d/recovery" "$bin" stop dev >/dev/null 2>&1 || true
   for home in "$d/a" "$d/b"; do
     ORTAM_HOME=$home "$bin" stop build >/dev/null 2>&1 || true
     ORTAM_HOME=$home "$bin" stop earlier >/dev/null 2>&1 || true
@@ -86,10 +87,20 @@ for i in $(seq 1 30); do
 done
 test "$("$bin" saves)" = base
 status=0
-marker=$(ORTAM_HOME="$d/read" "$bin" run dev -- sh -ec 'cat /opt/proof; exit 42') || status=$?
+if ORTAM_HOME="$d/read" "$bin" run dev -- true; then exit 1; fi
+mkdir "$d/isolate"
+ln -s "$ORTAM_STORE/blocks" "$d/isolate/blocks"
+cp -R "$ORTAM_STORE/env-dev" "$d/isolate/"
+recovery() {
+  ORTAM_STORE="$d/isolate" ORTAM_HOME="$d/recovery" "$bin" "$@"
+}
+recovery up dev --recover
+test "$(recovery exec dev -- cat /opt/proof)" = original
+recovery stop dev
+"$bin" save dev point
+marker=$(ORTAM_HOME="$d/read" "$bin" run --from point -- sh -ec 'cat /opt/proof; exit 42') || status=$?
 test "$status" = 42
 test "$marker" = original
-"$bin" save dev point
 "$bin" saves | grep -Fx point
 if "$bin" save dev point; then exit 1; fi
 if "$bin" stop dev point; then exit 1; fi
@@ -180,7 +191,7 @@ code=0
 "$bin" exec build -- sh -ec 'echo partial > note; exit 42' || code=$?
 test "$code" = 42
 test "$("$bin" exec build -- cat note)" = partial
-test "$(find "$ORTAM_STORE/env-build" -type f | wc -l)" -eq 2
+test "$(find "$ORTAM_STORE/env-build" -type f | wc -l)" -eq 3
 "$bin" stop build
 ORTAM_HOME="$d/a" "$bin" run build -- sh -ec 'test "$(cat note)" = partial'
 for home in "$d/a" "$d/b"; do

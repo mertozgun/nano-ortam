@@ -19,17 +19,17 @@ On **Ubuntu 24.04 x86-64**, install the runtime tools. If `/dev/kvm` exists, you
 sudo apt install qemu-system-x86 qemu-utils genisoimage openssh-client curl libdigest-sha-perl util-linux
 ```
 
-On **Apple Silicon**, install QEMU with `brew install qemu`. Use QEMU 11.1 or later.
+On **Apple Silicon**, install QEMU with `brew install qemu`. Use QEMU 11.1 or later. Build from source with stable Rust. The optional Apple Silicon binary has an ad hoc signature and no Apple notarization, so macOS may block it.
 
-Download `image.sh` and either `ortam-linux-x86_64` or `ortam-macos-arm64` from [Releases](https://github.com/mertozgun/nano-ortam/releases). From the download directory, run the following with your binary name.
+To build on either platform, clone the repo and run `cargo install --locked --path .` with stable Rust. Keep the checkout open for the next step.
+
+For a **Linux binary install**, download `image.sh` and `ortam-linux-x86_64` from [Releases](https://github.com/mertozgun/nano-ortam/releases). From the download directory, run
 
 ```sh
 mkdir -p "$HOME/.local/bin"
 install -m 755 ortam-linux-x86_64 "$HOME/.local/bin/ortam"
 export PATH="$HOME/.local/bin:$PATH"
 ```
-
-To build from source instead, clone the repo and run `cargo install --locked --path .` with stable Rust.
 
 ## Create the store
 
@@ -76,6 +76,8 @@ qemu-img convert -f qcow2 -O qcow2 "$ORTAM_STORE/alice" standalone.qcow2
 Use trusted disks, runners and workloads. Disks are unencrypted. Anyone who can read the store can read their contents. Guests have sudo, 2 virtual CPUs, 1 GiB RAM, a 3 GiB disk including Debian, and no outbound internet. Bring dependencies with your project. Files survive, processes end. Interrupting the CLI can leave private scratch files in the system temporary directory. There is no automatic backup.
 
 ## Check
+
+Run this from the checkout or download `check.sh` from the same release.
 
 ```sh
 BIN=ortam sh check.sh "$ORTAM_STORE/debian.qcow2"

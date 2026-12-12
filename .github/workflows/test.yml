@@ -1,0 +1,28 @@
+name: Linux VM
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  kvm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils genisoimage
+          sudo chown "$USER" /dev/kvm
+          test -c /dev/kvm
+      - run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo build --locked --release
+          sh image.sh
+          BIN=target/release/ortam sh check.sh debian.qcow2
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: linux-x86_64
+          path: target/release/ortam
+          if-no-files-found: error

@@ -38,6 +38,8 @@ for i in $(seq 1 10); do
   sleep 1
 done
 test "${first##* }" = 1
+if "$bin" fork dev </dev/null 2>"$d/usage"; then exit 1; fi
+grep -q 'fork NAME CHILD' "$d/usage"
 if "$bin" fork dev a a; then exit 1; fi
 if "$bin" fork dev dev; then exit 1; fi
 "$bin" exec dev -- sh -c 'echo start > branch; sync'

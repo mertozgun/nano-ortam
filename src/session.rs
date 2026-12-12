@@ -117,7 +117,7 @@ fn start(home: &Path, name: &str, args: &[String]) -> Result<()> {
         )
     }
     ensure!(msg.starts_with("Ready "), "{}", msg.trim());
-    eprint!("{msg}");
+    let _ = write!(std::io::stderr(), "{msg}");
     Ok(())
 }
 
@@ -195,15 +195,15 @@ fn stage_local(saved: &Path, dir: &Path, live: &Live, disk: &Disk) -> Result<()>
     copy_machine(saved, dir)
 }
 
-fn request(vm: &Live, action: &str, target: &str, expected: &str) -> Result<()> {
+fn request(vm: &Live, action: &str, target: &str, expected: &str) -> Result<String> {
     let mut socket = UnixStream::connect(vm.dir.join("control"))?;
     write!(socket, "{action} {target}")?;
     socket.shutdown(std::net::Shutdown::Write)?;
     let mut msg = String::new();
     socket.read_to_string(&mut msg)?;
     ensure!(msg.starts_with(expected), "{action} unconfirmed: {msg}");
-    eprint!("{msg}");
-    Ok(())
+    let _ = write!(std::io::stderr(), "{msg}");
+    Ok(msg)
 }
 
 fn fork(home: &Path, name: &str, children: &[String]) -> Result<()> {
@@ -231,14 +231,14 @@ fn fork(home: &Path, name: &str, children: &[String]) -> Result<()> {
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(home)?;
     let token = temp.path().file_name().unwrap().to_str().unwrap();
-    request(&parent, "fork", token, "Captured ")?;
+    let capture = request(&parent, "fork", token, "Captured ")?;
     let failures = children
         .par_iter()
         .map(
             |child| match start(home, child, &["--branch".into(), token.into()]) {
                 Ok(()) => 0,
                 Err(e) => {
-                    eprintln!("{child}: {e:#}");
+                    let _ = writeln!(std::io::stderr(), "{child}: {e:#}");
                     1
                 }
             },
@@ -249,7 +249,7 @@ fn fork(home: &Path, name: &str, children: &[String]) -> Result<()> {
         "{failures} starts unconfirmed, check ortam ps"
     );
     ensure!(
-        current(home, name)?.state == "running",
+        capture.trim_end().ends_with(", parent running"),
         "children ready but parent unconfirmed, check ortam ps"
     );
     Ok(())
@@ -441,7 +441,10 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                 live.state = "running".into();
                 let _ = record(&live);
             } else if let Err(err) = resume::recover(dir) {
-                eprintln!("checking guest after failed login: {err:#}");
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "checking guest after failed login: {err:#}"
+                );
             }
             login = Instant::now();
         }
@@ -452,7 +455,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                 Ok((s, _)) => Some(s),
                 Err(e) => {
                     if e.kind() != std::io::ErrorKind::WouldBlock {
-                        eprintln!("control: {e}");
+                        let _ = writeln!(std::io::stderr(), "control: {e}");
                     }
                     None
                 }

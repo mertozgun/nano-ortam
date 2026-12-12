@@ -168,7 +168,7 @@ This pins the kernel and assumes the Debian root partition is `/dev/vda1`. After
 - `ps` shows name, MiB, CPUs, last checkpoint and state. Automatic saves run every 300 seconds by default. Set `ORTAM_AUTOSAVE_SECS=0` before starting to disable them. Check `$ORTAM_HOME/NAME.log` for failures. If the state is `unsaved`, fix storage and retry `ortam stop NAME NEW_NAME`.
 - A terminal disk error or VM crash loses unsaved work. Restart from the last confirmed name. The local working disk and cache are plaintext under `ORTAM_HOME` (default `~/.nano-ortam`, mode 700). Protect runner storage. Cache and store usage grow over time. You can clear the local cache when all sessions are stopped. Never expire individual store blocks. Multiple saves can share them.
 
-The [v0.1 command](https://github.com/mertozgun/nano-ortam/tree/v0.1.0) still works with a separate local directory of unencrypted qcow2 files. To bring one forward, import the image with its parent files in place.
+The [v0.1 command](https://github.com/mertozgun/nano-ortam/tree/v0.1.0) still works with a separate local directory of unencrypted qcow2 files. For a legacy disk named `fork`, use an explicit command such as `ortam fork NEW -- sh`. To bring one forward, import the image with its parent files in place.
 
 ## Verify
 

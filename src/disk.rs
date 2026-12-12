@@ -26,16 +26,10 @@ pub fn id() -> String {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-struct Block {
-    id: String,
-    hash: String,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
 pub struct Manifest {
     version: u8,
     arch: String,
-    blocks: Vec<Option<Block>>,
+    blocks: Vec<Option<String>>,
     hot: Vec<usize>,
 }
 
@@ -78,26 +72,18 @@ impl Backend {
         tmp.persist(cache.join(hash))?;
         Ok(())
     }
-    fn key(&self, block: &Block) -> String {
-        let prefix = if self.cache.is_some() {
-            "blocks"
-        } else {
-            "pages"
-        };
-        format!("{prefix}/{}", block.id)
-    }
-    fn fetch(&self, block: &Block) -> Result<Vec<u8>> {
+    fn fetch(&self, block: &str) -> Result<Vec<u8>> {
         let bytes = match self
             .cache
             .as_ref()
-            .and_then(|c| fs::read(c.join(&block.hash)).ok())
+            .and_then(|c| fs::read(c.join(block)).ok())
         {
-            Some(data) if hash(&data) == block.hash => data,
+            Some(data) if self.store.block_id(&data) == block => data,
             _ => {
-                let data = self.store.get(&self.key(block))?;
+                let data = self.store.get(&format!("blocks/{block}"))?;
                 self.fetched.fetch_add(data.len() as u64, Ordering::Relaxed);
-                ensure!(hash(&data) == block.hash, "wrong block contents");
-                let _ = self.cache(&block.hash, &data);
+                ensure!(self.store.block_id(&data) == block, "wrong block contents");
+                let _ = self.cache(block, &data);
                 data
             }
         };
@@ -105,19 +91,18 @@ impl Backend {
         ensure!(data.len() == BLOCK, "short disk block");
         Ok(data)
     }
-    fn upload(&self, file: &File, i: usize) -> Result<Option<Block>> {
+    fn upload(&self, file: &File, i: usize, known: Option<&str>) -> Result<Option<String>> {
         let mut data = vec![0; BLOCK];
         file.read_exact_at(&mut data, (i * BLOCK) as u64)?;
         if data.iter().all(|&b| b == 0) {
             return Ok(None);
         }
         let data = zstd::bulk::compress(&data, 1)?;
-        let block = Block {
-            id: id(),
-            hash: hash(&data),
-        };
-        self.store.put(&self.key(&block), &data)?;
-        let _ = self.cache(&block.hash, &data);
+        let block = self.store.block_id(&data);
+        if known != Some(&block) {
+            self.store.put(&format!("blocks/{block}"), &data)?;
+            let _ = self.cache(&block, &data);
+        }
         Ok(Some(block))
     }
     fn publish(&self, name: &str, m: &Manifest) -> Result<()> {
@@ -135,10 +120,10 @@ impl Backend {
         );
         let blocks = (0..len / BLOCK)
             .into_par_iter()
-            .map(|i| self.upload(file, i))
+            .map(|i| self.upload(file, i, None))
             .collect::<Result<Vec<_>>>()?;
         Ok(Manifest {
-            version: 1,
+            version: 2,
             arch: std::env::consts::ARCH.into(),
             blocks,
             hot: vec![],
@@ -146,10 +131,14 @@ impl Backend {
     }
 }
 
+struct Slot {
+    stored: Option<String>,
+    loaded: bool,
+}
+
 struct Working {
     file: File,
-    base: Vec<Option<Block>>,
-    loaded: Vec<Mutex<bool>>,
+    slots: Vec<Mutex<Slot>>,
     fault: OnceLock<String>,
     backend: Backend,
 }
@@ -173,14 +162,13 @@ fn copy_block(from: &File, to: &File, i: usize, data: &mut Vec<u8>) -> Result<()
 
 impl Working {
     fn load(&self, i: usize) -> Result<()> {
-        let Some(block) = &self.base[i] else {
-            return Ok(());
-        };
-        let mut loaded = self.loaded[i].lock().unwrap();
-        if !*loaded {
-            let bytes = self.backend.fetch(block)?;
-            populate_empty_range(&self.file, (i * BLOCK) as u64, &bytes)?;
-            *loaded = true;
+        let mut slot = self.slots[i].lock().unwrap();
+        if !slot.loaded {
+            if let Some(block) = &slot.stored {
+                let bytes = self.backend.fetch(block)?;
+                populate_empty_range(&self.file, (i * BLOCK) as u64, &bytes)?;
+            }
+            slot.loaded = true;
         }
         Ok(())
     }
@@ -290,7 +278,7 @@ impl Disk {
     }
     pub fn mapped(backend: Backend, m: Manifest, dir: &Path, resuming: bool) -> Result<Self> {
         ensure!(
-            m.version == 1 && m.arch == std::env::consts::ARCH,
+            m.version == 2 && m.arch == std::env::consts::ARCH,
             "incompatible checkpoint"
         );
         let n = m.blocks.len();
@@ -300,12 +288,7 @@ impl Disk {
         );
         for b in m.blocks.iter().flatten() {
             ensure!(
-                b.hash.len() == 64
-                    && b.id.len() == 32
-                    && b.hash
-                        .bytes()
-                        .chain(b.id.bytes())
-                        .all(|v| v.is_ascii_hexdigit()),
+                b.len() == 64 && b.bytes().all(|v| v.is_ascii_hexdigit()),
                 "invalid block ID"
             );
         }
@@ -313,8 +296,16 @@ impl Disk {
         file.set_len((n * BLOCK) as u64)?;
         let work = Arc::new(Working {
             file,
-            base: m.blocks.clone(),
-            loaded: (0..n).map(|_| Mutex::new(false)).collect(),
+            slots: m
+                .blocks
+                .iter()
+                .map(|b| {
+                    Mutex::new(Slot {
+                        stored: b.clone(),
+                        loaded: false,
+                    })
+                })
+                .collect(),
             fault: OnceLock::new(),
             backend,
         });
@@ -350,7 +341,10 @@ impl Disk {
     pub fn materialize(&self, file: &File) -> Result<()> {
         file.set_len(self.size())?;
         let work = &self.work;
-        work.base
+        self.saved
+            .lock()
+            .unwrap()
+            .blocks
             .par_iter()
             .enumerate()
             .try_for_each(|(i, b)| -> Result<()> {
@@ -364,7 +358,7 @@ impl Disk {
         Ok(hash(&serde_json::to_vec(&*self.saved.lock().unwrap())?))
     }
     pub fn size(&self) -> u64 {
-        (self.work.base.len() * BLOCK) as u64
+        (self.work.slots.len() * BLOCK) as u64
     }
     pub fn ready(&self) {
         self.state.lock().unwrap().ready = true;
@@ -395,7 +389,7 @@ impl Disk {
         let (dirty, hot): (BTreeSet<usize>, BTreeSet<usize>) =
             serde_json::from_slice(&fs::read(dir.join("changes"))?)?;
         ensure!(
-            dirty.iter().chain(&hot).all(|&i| i < self.work.base.len()),
+            dirty.iter().chain(&hot).all(|&i| i < self.work.slots.len()),
             "invalid overlay"
         );
         let overlay = Arc::new(File::open(dir.join("overlay"))?);
@@ -404,7 +398,7 @@ impl Disk {
             "invalid overlay size"
         );
         for &i in &dirty {
-            *self.work.loaded[i].lock().unwrap() = true;
+            self.work.slots[i].lock().unwrap().loaded = true;
         }
         let mut state = self.state.lock().unwrap();
         state.inherited = dirty.iter().map(|&i| (i, overlay.clone())).collect();
@@ -451,7 +445,13 @@ impl Disk {
         let publish = || -> Result<()> {
             let updates = frozen
                 .par_iter()
-                .map(|(i, file)| Ok((*i, backend.upload(file, *i)?)))
+                .map(|(i, file)| {
+                    let slot = &self.work.slots[*i];
+                    let known = slot.lock().unwrap().stored.clone();
+                    let block = backend.upload(file, *i, known.as_deref())?;
+                    slot.lock().unwrap().stored = block.clone();
+                    Ok((*i, block))
+                })
                 .collect::<Result<Vec<_>>>()?;
             for (i, b) in updates {
                 next.blocks[i] = b;
@@ -660,7 +660,7 @@ mod tests {
                 let disk = Disk::mapped(ram.clone(), image, dir.path(), false)?;
                 while rayon::yield_now() == Some(rayon::Yield::Executed) {}
                 Ok((0..=count)
-                    .filter(|&i| *disk.work.loaded[i].lock().unwrap())
+                    .filter(|&i| disk.work.slots[i].lock().unwrap().loaded)
                     .collect())
             })
         };
@@ -676,7 +676,7 @@ mod tests {
         let path = dir
             .path()
             .join("blocks")
-            .join(&disk.work.base[0].as_ref().unwrap().id);
+            .join(disk.saved.lock().unwrap().blocks[0].as_ref().unwrap());
         let wire = fs::read(&path)?;
         fs::write(&path, b"incomplete")?;
         assert!(disk.work.load(0).is_err());

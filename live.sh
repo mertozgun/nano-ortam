@@ -27,6 +27,9 @@ config() {
   "$@" inspect dev | python3 -c 'import json,sys; assert json.load(sys.stdin)["config"]=={"memory":768,"internet":True,"cpus":1}'
 }
 config "$bin"
+mkdir "$d/unrelated"
+if ORTAM_STORE="$d/unrelated" "$bin" delete dev; then exit 1;fi
+if ORTAM_STORE="$d/unrelated" "$bin" up dev; then exit 1;fi
 printf 'binary\000data\377' >"$d/bytes"
 path="-a user's file"
 "$bin" write dev "$path" <"$d/bytes"

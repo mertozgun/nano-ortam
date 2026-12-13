@@ -36,6 +36,7 @@ pub struct Live {
     pub balloon: bool,
     pub port: String,
     pub dir: PathBuf,
+    store: String,
     pub state: String,
     pub ephemeral: bool,
 }
@@ -76,15 +77,23 @@ pub(crate) fn lock(home: &Path, name: &str) -> Result<fs::File> {
         .open(home.join(format!("{name}.lock")))?)
 }
 fn current(home: &Path, name: &str) -> Result<Live> {
+    local(home, name)?.with_context(|| format!("{name} is not running"))
+}
+fn local(home: &Path, name: &str) -> Result<Option<Live>> {
     let f = lock(home, name)?;
     match f.try_lock_shared() {
         Err(fs::TryLockError::WouldBlock) => {}
-        Ok(()) => bail!("{name} is not running"),
+        Ok(()) => return Ok(None),
         Err(e) => return Err(e.into()),
     }
-    Ok(serde_json::from_slice(
+    let vm: Live = serde_json::from_slice(
         &fs::read(home.join(format!("{name}.live"))).context("runner is starting")?,
-    )?)
+    )?;
+    ensure!(
+        vm.store == Store::open(home, false)?.identity()?,
+        "runner is using a different store"
+    );
+    Ok(Some(vm))
 }
 fn start(home: &Path, name: &str, args: &[String]) -> Result<()> {
     valid(name)?;
@@ -258,15 +267,18 @@ fn request(vm: &Live, action: &str, target: &str, expected: &str) -> Result<Stri
 pub(crate) fn branches<'a>(
     name: &str,
     children: &'a [String],
-) -> Result<(&'static str, &'a [String])> {
+) -> Result<(&'static str, &'a [String], Option<&'a String>)> {
+    valid(name)?;
     let (mode, children) = match children {
         [flag, rest @ ..] if flag == "--ephemeral" => ("--private-branch", rest),
         [flag, rest @ ..] if flag == "--from-template" => ("--template-branch", rest),
         _ => ("--branch", children),
     };
-    let children = match children {
-        [flag, rest @ ..] if matches!(flag.as_str(), "--internet" | "--offline") => rest,
-        _ => children,
+    let (children, network) = match children {
+        [flag, rest @ ..] if matches!(flag.as_str(), "--internet" | "--offline") => {
+            (rest, Some(flag))
+        }
+        _ => (children, None),
     };
     ensure!(!children.is_empty(), "{HELP}");
     for (i, child) in children.iter().enumerate() {
@@ -276,7 +288,7 @@ pub(crate) fn branches<'a>(
             "expected distinct child names"
         );
     }
-    Ok((mode, children))
+    Ok((mode, children, network))
 }
 
 fn capture(home: &Path, name: &str) -> Result<(tempfile::TempDir, bool)> {
@@ -314,16 +326,13 @@ fn template(home: &Path, name: &str) -> Result<()> {
 
 fn fork(home: &Path, name: &str, children: &[String]) -> Result<()> {
     use rayon::prelude::*;
-    let network = children
-        .iter()
-        .find(|v| matches!(v.as_str(), "--internet" | "--offline"));
-    let (mode, children) = branches(name, children)?;
+    let (mode, children, network) = branches(name, children)?;
     for child in children {
         lock(home, child)?
             .try_lock_shared()
             .with_context(|| format!("{child} already in use"))?;
     }
-    let stored = if mode != "--template-branch" && current(home, name).is_err() {
+    let stored = if mode != "--template-branch" && local(home, name)?.is_none() {
         let store = Store::open(home, false)?;
         let parent = disk::Head::read(&store, name)?;
         ensure!(
@@ -507,6 +516,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
     let head = (!live.ephemeral).then(|| Arc::new(Mutex::new(head)));
     disk.live = head.clone();
     live.dir = dir.into();
+    live.store = backend.store.identity()?;
     let record = |live: &Live| -> Result<()> {
         let mut temp = tempfile::NamedTempFile::new_in(home)?;
         serde_json::to_writer(temp.as_file_mut(), live)?;
@@ -659,6 +669,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             };
             if line == "discard .ephemeral" && live.ephemeral {
                 drop(vm);
+                memory.take();
                 fs::remove_file(&registry)?;
                 tmp.close()?;
                 drop(guard);
@@ -917,7 +928,7 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
                 valid(name)?;
             }
             for name in names {
-                if let Ok(vm) = current(&home, name) {
+                if let Some(vm) = local(&home, name)? {
                     if vm.ephemeral {
                         request(&vm, "discard", ".ephemeral", "Discarded ")?;
                     } else {
@@ -965,7 +976,7 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
             );
             let home = home()?;
             if opts.is_empty()
-                && let Ok(vm) = current(&home, name)
+                && let Some(vm) = local(&home, name)?
             {
                 ensure!(
                     vm.state == "running" && !vm.ephemeral,

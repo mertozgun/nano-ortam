@@ -227,6 +227,11 @@ for n in 2 3 4 5; do
   if "$bin" exec dev -- true; then exit 1; fi
   if [ "$n" = 2 ]; then
     "$bin" inspect dev >"$d/suspended"
+    "$bin" fork dev --ephemeral copy
+    test "$("$bin" exec copy -- cat sequence)" = 2
+    "$bin" delete copy
+    test -z "$(find "$ORTAM_HOME" -name '.vm-*')"
+    if "$bin" fork ../dev copy; then exit 1;fi
     "$bin" fork dev --internet copy
     "$bin" exec copy -- cmp before /proc/sys/kernel/random/boot_id
     "$bin" fork copy --offline nested

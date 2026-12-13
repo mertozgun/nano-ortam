@@ -113,7 +113,7 @@ fn owner(hosts: &[&str], args: &[String]) -> Result<String> {
         "owner of {name} is outside this pool"
     );
     if cmd == "fork" {
-        let (_, children) = session::branches(name, &args[2..])?;
+        let (_, children, _) = session::branches(name, &args[2..])?;
         for child in children {
             if let Ok(owner) = fs::read_to_string(path.join(child)) {
                 ensure!(owner == host, "{child} belongs to another runner");

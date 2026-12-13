@@ -334,6 +334,7 @@ record=$(find "$ORTAM_HOME/pending" -type f)
 test -f "$record"
 if ORTAM_HOME="$d/rival" "$bin" up dev; then exit 1; fi
 "$bin" up dev
+test ! -e "$record"
 test "$(ask)" = "${first% *} 6"
 "$bin" save dev final
 "$bin" stop dev

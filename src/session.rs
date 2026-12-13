@@ -286,17 +286,17 @@ fn fork(home: &Path, name: &str, args: &[String], pool: &[&str]) -> Result<()> {
     let backend = Backend::new(home, false)?;
     let targets = children
         .par_iter()
-        .map(|name| disk::Head::vacant(&backend.store, name))
+        .map(|name| disk::Entry::vacant(&backend.store, name))
         .collect::<Result<Vec<_>>>()?;
-    let parent = disk::Head::read(&backend.store, name)?;
+    let parent = disk::Entry::read(&backend.store, name)?;
     let realm = backend.store.identity()?;
     let (manifest, mut config, mut phase, _): disk::Record =
-        if matches!(parent.phase, Phase::Running { .. }) {
-            let key = format!("{}@{}", target(name)?.0, parent.id);
+        if matches!(parent.head().phase, Phase::Running { .. }) {
+            let key = format!("{}@{}", target(name)?.0, parent.head().id);
             let reply = if pool.is_empty() {
                 capture(home, &key)?
             } else {
-                let runner = fleet::owner(pool, &parent)?;
+                let runner = fleet::owner(pool, parent.head())?;
                 fleet::query(runner, &realm, &["__capture".into(), key])?
             };
             serde_json::from_str(&reply)?
@@ -379,18 +379,17 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
         fs::remove_file(&registry)?;
     }
     let backend = Backend::new(home, false)?;
-    let mut head = disk::Head::read(&backend.store, key)?;
+    let entry = disk::Entry::read(&backend.store, key)?;
     let runner = env::var("ORTAM_RUNNER")
         .ok()
-        .or_else(|| head.runner().map(str::to_owned));
+        .or_else(|| entry.head().runner().map(str::to_owned));
     let (_alias, tmp) = workspace(home)?;
     let dir = tmp.path();
-    let pending = head.claim().map(|id| home.join(format!("pending/{id}")));
-    let (mut disk, phase) = if head.state().is_some() {
-        head.load(&backend, home, dir, false)?
-    } else {
-        (Disk::open(backend.clone(), "base", dir)?.0, Phase::Stopped)
-    };
+    let pending = entry
+        .head()
+        .claim()
+        .map(|id| home.join(format!("pending/{id}")));
+    let (mut head, mut disk, phase) = entry.attach(&backend, home, dir)?;
     let config = configure(head.config, args)?;
     let mut live = Live::new(config);
     live.id = head.id.clone();
@@ -598,7 +597,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                     Ok(format!("Deleted {name}"))
                 }
                 Control::Save(save) => {
-                    let child = disk::Head::vacant(&backend.store, save)?;
+                    let child = disk::Entry::vacant(&backend.store, save)?;
                     sync_guest(dir, &live, None)?;
                     let n = disk.save_copy(child, dir)?;
                     Ok(format!("Saved {save} ({n} changed blocks)"))
@@ -631,7 +630,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                             &mut previous,
                         )?;
                         let mut h = head.lock().unwrap();
-                        disk.snapshot()?;
+                        disk.stage()?;
                         let conflict = h.suspend(&disk, home, image, true)?;
                         h.phase = Phase::Stopped;
                         Ok(conflict)
@@ -724,7 +723,7 @@ pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
             valid(name)?;
             let home = home()?;
             let backend = Backend::new(&home, true)?;
-            let target = disk::Head::vacant(&backend.store, name)?;
+            let target = disk::Entry::vacant(&backend.store, name)?;
             let dir = tempfile::Builder::new()
                 .permissions(fs::Permissions::from_mode(0o700))
                 .tempdir()?;
@@ -745,15 +744,16 @@ pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
             let names = store
                 .computers()?
                 .into_par_iter()
-                .map(|name| Ok(disk::Head::read(&store, &name)?.state().map(|_| name)))
+                .map(|name| Ok(disk::Entry::read(&store, &name)?.state().map(|_| name)))
                 .collect::<Result<Vec<_>>>()?;
             for name in names.into_iter().flatten() {
                 writeln!(std::io::stdout(), "{name}")?;
             }
         }
         [cmd, name] if cmd == "inspect" => {
-            let head = disk::Head::read(&Store::open(&home()?, false)?, name)?;
-            let state = head.state().context("no such computer")?;
+            let entry = disk::Entry::read(&Store::open(&home()?, false)?, name)?;
+            let state = entry.state().context("no such computer")?;
+            let head = entry.head();
             writeln!(
                 std::io::stdout(),
                 "{}",
@@ -765,13 +765,7 @@ pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
             let guard = lock(&home, target(key)?.0)?;
             guard.try_lock().context("computer still active here")?;
             let backend = Backend::new(&home, false)?;
-            let mut head = disk::Head::read(&backend.store, key)?;
-            ensure!(
-                head.recovery().as_ref() == Some(token),
-                "stale recovery token, fence the runner and inspect {key}"
-            );
-            let (disk, _) = head.load(&backend, &home, &home, true)?;
-            head.advance(&disk)?;
+            disk::Entry::read(&backend.store, key)?.recover(&backend, &home, key, token)?;
         }
         [cmd, names @ ..] if cmd == "delete" && !names.is_empty() => {
             let home = home()?;
@@ -794,8 +788,9 @@ pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
                 } else {
                     None
                 };
-                let head = disk::Head::read(&store, name)?;
-                if head.state().is_none() {
+                let entry = disk::Entry::read(&store, name)?;
+                let head = entry.head();
+                if entry.state().is_none() {
                     continue;
                 }
                 ensure!(
@@ -804,12 +799,12 @@ pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
                 );
                 if !pool.is_empty() && head.claim().is_some() {
                     fleet::apply(
-                        fleet::owner(pool, &head)?,
+                        fleet::owner(pool, head)?,
                         &store.identity()?,
                         &[cmd.clone(), format!("{name}@{}", head.id)],
                     )?;
                 } else {
-                    head.delete(&store)?;
+                    entry.delete(&store)?;
                 }
             }
         }
@@ -890,7 +885,7 @@ pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
                 request(&vm, Control::Save(copy.clone()))?;
             } else {
                 let backend = Backend::new(&home, false)?;
-                let (disk, config, _, _) = disk::Head::read(&backend.store, name)?.snapshot()?;
+                let (disk, config, _, _) = disk::Entry::read(&backend.store, name)?.snapshot()?;
                 backend.copy(copy, &disk, config)?;
             }
         }
@@ -907,7 +902,7 @@ pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
                     },
                 )?;
             } else {
-                let state = disk::Head::read(&Store::open(&home, false)?, key)?.state();
+                let state = disk::Entry::read(&Store::open(&home, false)?, key)?.state();
                 ensure!(
                     matches!(
                         (cmd.as_str(), state),

@@ -1,6 +1,6 @@
 use crate::{
     clean,
-    disk::{Head, Phase},
+    disk::{Entry, Head, Phase},
     session,
     store::Store,
 };
@@ -184,9 +184,10 @@ pub fn route(args: &[String]) -> Result<ExitCode> {
                 "up" | "exec" | "save" | "stop" | "suspend" | "__connect"
             ) =>
         {
-            let head = Head::read(&store, key)?;
+            let entry = Entry::read(&store, key)?;
+            let head = entry.head();
             if matches!(head.phase, Phase::Running { .. }) {
-                owner(&hosts, &head)?
+                owner(&hosts, head)?
             } else if cmd == "up" {
                 place(&hosts, &realm, &head.phase, 1, 0)?[0]
             } else {

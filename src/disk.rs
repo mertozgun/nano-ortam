@@ -159,7 +159,7 @@ impl Backend {
         Ok(Some(block))
     }
     pub fn copy(&self, name: &str, m: &Manifest, config: Config) -> Result<()> {
-        let mut child = Head::vacant(&self.store, name)?;
+        let mut child = Entry::vacant(&self.store, name)?;
         child.config = config;
         child.publish(self, m)
     }
@@ -331,16 +331,20 @@ pub enum Phase {
 
 pub type Record = (Manifest, Config, Phase, String);
 
+pub struct Entry {
+    head: Head,
+    disk: Option<Manifest>,
+}
+
 pub struct Head {
     pub id: String,
-    initial: Option<Manifest>,
     pub config: Config,
     depth: u8,
     pub phase: Phase,
     directory: String,
     revision: u64,
 }
-impl Head {
+impl Entry {
     fn revision(key: &str) -> Result<u64> {
         let n = key.parse::<u64>().context("invalid revision")?;
         ensure!(
@@ -373,12 +377,12 @@ impl Head {
                 Err(error) => return Err(error),
             }
         };
-        let mut head = Self {
+        let mut disk = None;
+        let mut head = Head {
             id: id(),
             directory,
             depth: 0,
             revision,
-            initial: None,
             config: Config::default(),
             phase: Phase::Stopped,
         };
@@ -400,7 +404,7 @@ impl Head {
                 _ => serde_json::from_slice(&bytes)?,
             };
             head.config = record.1;
-            head.initial = Some(record.0);
+            disk = Some(record.0);
             head.phase = record.2;
             head.id = record.3;
         }
@@ -408,8 +412,118 @@ impl Head {
             expected.is_none_or(|id| id == head.id),
             "{name} has been replaced"
         );
+        Ok(Self { head, disk })
+    }
+    pub fn vacant(store: &Store, name: &str) -> Result<Head> {
+        crate::session::valid(name)?;
+        let Self { head, disk } = Self::read(store, name)?;
+        ensure!(disk.is_none(), "computer already exists, choose a new name");
         Ok(head)
     }
+    pub fn head(&self) -> &Head {
+        &self.head
+    }
+    pub fn state(&self) -> Option<&'static str> {
+        self.disk.as_ref().map(|_| match self.head.phase {
+            Phase::Running { .. } => "claimed",
+            Phase::Stopped => "stopped",
+            Phase::Suspended(_) => "suspended",
+        })
+    }
+    pub fn snapshot(self) -> Result<Record> {
+        ensure!(
+            !matches!(self.head.phase, Phase::Running { .. }),
+            "computer claimed, contact the active runner"
+        );
+        Ok((
+            self.disk.context("no such computer")?,
+            self.head.config,
+            self.head.phase,
+            self.head.id,
+        ))
+    }
+    pub fn delete(&self, store: &Store) -> Result<()> {
+        match self.disk.as_ref().map(|_| &self.head.phase) {
+            None => Ok(()),
+            Some(Phase::Running { .. }) => {
+                anyhow::bail!("computer claimed, stop it before deleting")
+            }
+            Some(_) => self.head.tombstone(store),
+        }
+    }
+    pub fn attach(self, backend: &Backend, home: &Path, dir: &Path) -> Result<(Head, Disk, Phase)> {
+        let Self { mut head, disk } = self;
+        let mut state = std::mem::replace(&mut head.phase, Phase::Stopped);
+        let Some(mut manifest) = disk else {
+            return Ok((head, Disk::open(backend.clone(), "base", dir)?.0, state));
+        };
+        if let Phase::Running { token, .. } = state {
+            let pending = format!("pending/{token}");
+            ensure!(
+                home.join(&pending).try_exists()?,
+                "computer already claimed; fence the runner before disk recovery"
+            );
+            (manifest, head.config, state, head.id) =
+                serde_json::from_slice(&backend.store.local_at(home)?.get(&pending)?)?;
+        }
+        let load = if matches!(state, Phase::Suspended(_)) {
+            Load::Resume
+        } else {
+            Load::Boot
+        };
+        Ok((
+            head,
+            Disk::mapped(backend.clone(), manifest, dir, load)?,
+            state,
+        ))
+    }
+    pub fn recover(self, backend: &Backend, home: &Path, key: &str, token: &str) -> Result<()> {
+        ensure!(
+            self.head.recovery().as_deref() == Some(token),
+            "stale recovery token, fence the runner and inspect {key}"
+        );
+        let (mut head, disk) = self.replay(backend, home)?;
+        head.advance(&disk)
+    }
+    fn replay(self, backend: &Backend, dir: &Path) -> Result<(Head, Disk)> {
+        let Self { mut head, disk } = self;
+        let store = &backend.store;
+        let depth = head.depth;
+        head.phase = Phase::Stopped;
+        let mut disk = Disk::mapped(
+            backend.clone(),
+            disk.context("no computer to recover")?,
+            dir,
+            Load::Resume,
+        )?;
+        if depth != 0 {
+            let history: Vec<_> = (0..depth).rev().collect();
+            for batch in history.chunks(8) {
+                let records = batch
+                    .par_iter()
+                    .map(|&back| store.get(&head.key(back)))
+                    .collect::<Result<Vec<_>>>()?;
+                for (&back, data) in batch.iter().zip(records) {
+                    ensure!(data.starts_with(&[0, depth - back]), "broken disk history");
+                    let bytes = zstd::bulk::decompress(&data[2..], MAX_PAGES * (PAGE + 4))?;
+                    ensure!(
+                        !bytes.is_empty() && bytes.len().is_multiple_of(PAGE + 4),
+                        "invalid disk delta"
+                    );
+                    for part in bytes.as_chunks::<{ PAGE + 4 }>().0 {
+                        let offset =
+                            u64::from(u32::from_be_bytes(part[..4].try_into()?)) * PAGE as u64;
+                        ensure!(offset < disk.size(), "invalid page");
+                        disk.write(offset, &part[4..])?;
+                    }
+                }
+            }
+            disk.stage()?;
+        }
+        Ok((head, disk))
+    }
+}
+impl Head {
     pub fn claim(&self) -> Option<&str> {
         match &self.phase {
             Phase::Running { token, .. } => Some(token),
@@ -427,43 +541,6 @@ impl Head {
         match &self.phase {
             Phase::Running { runner, .. } => runner.as_deref(),
             _ => None,
-        }
-    }
-    pub fn vacant(store: &Store, name: &str) -> Result<Self> {
-        crate::session::valid(name)?;
-        let head = Self::read(store, name)?;
-        ensure!(
-            head.initial.is_none(),
-            "computer already exists, choose a new name"
-        );
-        Ok(head)
-    }
-    pub fn state(&self) -> Option<&'static str> {
-        self.initial.as_ref().map(|_| match self.phase {
-            Phase::Running { .. } => "claimed",
-            Phase::Stopped => "stopped",
-            Phase::Suspended(_) => "suspended",
-        })
-    }
-    pub fn snapshot(self) -> Result<Record> {
-        ensure!(
-            !matches!(self.phase, Phase::Running { .. }),
-            "computer claimed, contact the active runner"
-        );
-        Ok((
-            self.initial.context("no such computer")?,
-            self.config,
-            self.phase,
-            self.id,
-        ))
-    }
-    pub fn delete(&self, store: &Store) -> Result<()> {
-        match self.initial.as_ref().map(|_| &self.phase) {
-            None => Ok(()),
-            Some(Phase::Running { .. }) => {
-                anyhow::bail!("computer claimed, stop it before deleting")
-            }
-            Some(_) => self.tombstone(store),
         }
     }
     pub fn tombstone(&self, store: &Store) -> Result<()> {
@@ -489,64 +566,6 @@ impl Head {
     }
     fn key(&self, back: u8) -> String {
         format!("{}/{:020}", self.directory, self.revision + u64::from(back))
-    }
-    pub fn load(
-        &mut self,
-        backend: &Backend,
-        home: &Path,
-        dir: &Path,
-        recover: bool,
-    ) -> Result<(Disk, Phase)> {
-        let store = &backend.store;
-        let depth = self.depth;
-
-        if !recover && let Phase::Running { token, .. } = &self.phase {
-            ensure!(
-                home.join(format!("pending/{token}")).try_exists()?,
-                "computer already claimed; fence the runner before disk recovery"
-            );
-        }
-        let mut manifest = self.initial.take().context("no computer to recover")?;
-        let mut state = std::mem::replace(&mut self.phase, Phase::Stopped);
-        if recover {
-            ensure!(!matches!(state, Phase::Stopped), "computer already stopped");
-            state = Phase::Stopped;
-        } else if let Phase::Running { token, .. } = state {
-            let pending = format!("pending/{token}");
-            (manifest, self.config, state, self.id) =
-                serde_json::from_slice(&store.local_at(home)?.get(&pending)?)?;
-        }
-        let load = if recover || matches!(state, Phase::Suspended(_)) {
-            Load::Resume
-        } else {
-            Load::Boot
-        };
-        let mut disk = Disk::mapped(backend.clone(), manifest, dir, load)?;
-        if recover && depth != 0 {
-            let history: Vec<_> = (0..depth).rev().collect();
-            for batch in history.chunks(8) {
-                let records = batch
-                    .par_iter()
-                    .map(|&back| store.get(&self.key(back)))
-                    .collect::<Result<Vec<_>>>()?;
-                for (&back, data) in batch.iter().zip(records) {
-                    ensure!(data.starts_with(&[0, depth - back]), "broken disk history");
-                    let bytes = zstd::bulk::decompress(&data[2..], MAX_PAGES * (PAGE + 4))?;
-                    ensure!(
-                        !bytes.is_empty() && bytes.len().is_multiple_of(PAGE + 4),
-                        "invalid disk delta"
-                    );
-                    for part in bytes.as_chunks::<{ PAGE + 4 }>().0 {
-                        let offset =
-                            u64::from(u32::from_be_bytes(part[..4].try_into()?)) * PAGE as u64;
-                        ensure!(offset < disk.size(), "invalid page");
-                        disk.write(offset, &part[4..])?;
-                    }
-                }
-            }
-            disk.snapshot()?;
-        }
-        Ok((disk, state))
     }
     fn flush(&mut self, disk: &mut Disk) -> Result<()> {
         if !matches!(self.phase, Phase::Running { .. }) {
@@ -677,12 +696,12 @@ fn retained(store: &Store) -> Result<BTreeSet<String>> {
         "no computers found, check the source store"
     );
     for name in names {
-        let head = Head::read(store, &name)?;
-        if head.state().is_none() {
+        let entry = Entry::read(store, &name)?;
+        if entry.state().is_none() {
             continue;
         }
-        keys.insert(head.key(0));
-        let (disk, _, phase, _) = head
+        keys.insert(entry.head.key(0));
+        let (disk, _, phase, _) = entry
             .snapshot()
             .with_context(|| format!("cannot pack {name}"))?;
         let mut blocks = |m: Manifest| {
@@ -739,12 +758,12 @@ pub enum Load {
 
 impl Disk {
     pub fn open(backend: Backend, name: &str, dir: &Path) -> Result<(Self, Head)> {
-        let mut head = Head::read(&backend.store, name)?;
+        let Entry { head, disk } = Entry::read(&backend.store, name)?;
         ensure!(
             matches!(head.phase, Phase::Stopped),
             "computer active or suspended, use up and exec"
         );
-        let manifest = head.initial.take().context("no such computer")?;
+        let manifest = disk.context("no such computer")?;
         Ok((Self::mapped(backend, manifest, dir, Load::Boot)?, head))
     }
     pub fn commit(&mut self, mut head: Head) -> Result<()> {
@@ -799,8 +818,12 @@ impl Disk {
     pub fn save(&mut self, name: &str) -> Result<usize> {
         self.update(|backend, next| backend.copy(name, next, Config::default()))
     }
-    pub fn snapshot(&mut self) -> Result<Manifest> {
-        self.update(|_, _| Ok(()))?;
+    pub fn stage(&mut self) -> Result<()> {
+        self.update(|_, _| Ok(())).map(|_| ())
+    }
+    #[cfg(test)]
+    fn snapshot(&mut self) -> Result<Manifest> {
+        self.stage()?;
         Ok(self.saved.lock().unwrap().clone())
     }
     pub fn frozen(&self, dir: &Path) -> Result<Frame> {
@@ -963,7 +986,7 @@ mod tests {
         file.set_len((2 * BLOCK) as u64)?;
         file.write_all_at(b"original", 0)?;
         backend.store.initialize()?;
-        backend.import(Head::vacant(&backend.store, "base")?, &file)?;
+        backend.import(Entry::vacant(&backend.store, "base")?, &file)?;
         let (disk, _) = Disk::open(backend.clone(), "base", root)?;
         Ok((dir, backend, disk))
     }
@@ -1004,18 +1027,18 @@ mod tests {
     fn only_flushed_pages_survive_loss_of_the_runner() -> Result<()> {
         let (dir, backend, mut disk) = fixture()?;
         let root = dir.path();
-        let mut head = Head::read(&backend.store, "live")?;
+        let mut head = Entry::read(&backend.store, "live")?.head;
         head.phase = Phase::Running {
             token: id(),
             runner: None,
         };
         head.advance(&disk)?;
         disk.live = Some(Arc::new(Mutex::new(head)));
-        let revision = || Head::read(&backend.store, "live");
-        let mut stale = revision()?;
-        let before = revision()?.current();
+        let revision = || Entry::read(&backend.store, "live");
+        let mut stale = revision()?.head;
+        let before = revision()?.head.current();
         disk.flush()?;
-        assert_eq!(before, revision()?.current());
+        assert_eq!(before, revision()?.head.current());
         for byte in 0..=MAX_DELTAS {
             disk.write((BLOCK - 1) as u64, &[byte, byte])?;
             disk.flush()?;
@@ -1023,7 +1046,7 @@ mod tests {
         assert_eq!(fs::read_dir(root.join("env-live"))?.count(), 2);
         assert!(stale.advance(&disk).is_err());
         assert_eq!(fs::read_dir(root.join("env-live"))?.count(), 2);
-        let base = revision()?.current();
+        let base = revision()?.head.current();
         assert_eq!(
             base,
             Some(disk.live.as_ref().unwrap().lock().unwrap().basis())
@@ -1032,9 +1055,8 @@ mod tests {
         disk.write(11, b"bc")?;
         disk.flush()?;
         disk.write(10, b"bad")?;
-        let mut durable = revision()?;
-        assert!(durable.load(&backend, root, root, false).is_err());
-        let (mut other, _) = durable.load(&backend, root, root, true)?;
+        assert!(revision()?.attach(&backend, root, root).is_err());
+        let (durable, mut other) = revision()?.replay(&backend, root)?;
         assert_eq!(durable.depth, 1);
         let mut data = [0; 3];
         other.read(10, &mut data)?;
@@ -1044,32 +1066,32 @@ mod tests {
         disk.write(50, b"later")?;
         disk.flush()?;
         fs::remove_file(root.join(durable.current().unwrap()))?;
-        assert!(revision()?.load(&backend, root, root, true).is_err());
+        assert!(revision()?.replay(&backend, root).is_err());
         Ok(())
     }
 
     #[test]
     fn a_conflicting_flush_fails_closed() -> Result<()> {
         let (dir, backend, mut disk) = fixture()?;
-        let mut head = Head::read(&backend.store, "live")?;
+        let mut head = Entry::read(&backend.store, "live")?.head;
         head.phase = Phase::Running {
             token: id(),
             runner: None,
         };
         head.advance(&disk)?;
-        let mut rival = Head::read(&backend.store, "live")?;
+        let mut rival = Entry::read(&backend.store, "live")?.head;
         disk.live = Some(Arc::new(Mutex::new(head)));
         disk.write(1, b"late")?;
         rival.advance(&disk)?;
         let basis = serde_json::to_vec(&*disk.saved.lock().unwrap())?;
-        let rescue = Head::vacant(&backend.store, "rescue")?;
+        let rescue = Entry::vacant(&backend.store, "rescue")?;
         assert!(disk.save_copy(rescue, dir.path()).is_err());
-        assert!(Head::vacant(&backend.store, "rescue").is_ok());
+        assert!(Entry::vacant(&backend.store, "rescue").is_ok());
         assert_eq!(basis, serde_json::to_vec(&*disk.saved.lock().unwrap())?);
         assert!(disk.flush().is_err());
         assert!(disk.check().is_err());
         assert_eq!(
-            Head::read(&backend.store, "live")?.current(),
+            Entry::read(&backend.store, "live")?.head.current(),
             rival.current()
         );
         assert!(disk.save("wrong").is_err());
@@ -1103,7 +1125,7 @@ mod tests {
     fn saving_live_files_does_not_replace_the_source_revision() -> Result<()> {
         let (dir, backend, mut disk) = fixture()?;
         let root = dir.path();
-        let mut parent = Head::read(&backend.store, "live")?;
+        let mut parent = Entry::read(&backend.store, "live")?.head;
         parent.phase = Phase::Running {
             token: id(),
             runner: None,
@@ -1113,14 +1135,17 @@ mod tests {
         disk.live = Some(Arc::new(Mutex::new(parent)));
         disk.write(16, b"before")?;
         disk.flush()?;
-        let revision = Head::read(&backend.store, "live")?.current();
-        let child = Head::vacant(&backend.store, "copy")?;
+        let revision = Entry::read(&backend.store, "live")?.head.current();
+        let child = Entry::vacant(&backend.store, "copy")?;
         disk.save_copy(child, root)?;
-        assert_eq!(Head::read(&backend.store, "live")?.current(), revision);
+        assert_eq!(
+            Entry::read(&backend.store, "live")?.head.current(),
+            revision
+        );
         disk.write(16, b"after!")?;
         disk.flush()?;
-        let mut current = Head::read(&backend.store, "live")?;
-        let (mut original, _) = current.load(&backend, root, root, true)?;
+        let current = Entry::read(&backend.store, "live")?;
+        let (_, mut original) = current.replay(&backend, root)?;
         let (mut copy, saved) = Disk::open(backend, "copy", root)?;
         assert_eq!(saved.config.memory, 2048);
         let mut buf = [0; 6];
@@ -1139,10 +1164,12 @@ mod tests {
         let unavailable = root.join("missing");
         let writer = disk.clone();
         assert!(disk.frozen(&unavailable).is_err());
-        disk.live = Some(Arc::new(Mutex::new(Head::read(&backend.store, "base")?)));
-        let copy = Head::vacant(&backend.store, "busy")?;
+        disk.live = Some(Arc::new(Mutex::new(
+            Entry::read(&backend.store, "base")?.head,
+        )));
+        let copy = Entry::vacant(&backend.store, "busy")?;
         assert!(disk.save_copy(copy, &unavailable).is_err());
-        assert!(Head::vacant(&backend.store, "busy").is_ok());
+        assert!(Entry::vacant(&backend.store, "busy").is_ok());
         disk.save("done")?;
         drop(writer);
         let (mut reader, _) = Disk::open(backend, "done", root)?;
@@ -1156,8 +1183,8 @@ mod tests {
     fn conflicting_checkpoint_preserves_both_disks() -> Result<()> {
         let (dir, backend, mut disk) = fixture()?;
         let root = dir.path();
-        let mut winner = Head::read(&backend.store, "vm")?;
-        let mut stale = Head::read(&backend.store, "vm")?;
+        let mut winner = Entry::read(&backend.store, "vm")?.head;
+        let mut stale = Entry::read(&backend.store, "vm")?.head;
         stale.config = Config {
             memory: 2070,
             cpus: 3,
@@ -1172,15 +1199,15 @@ mod tests {
         let (_, recovery, error) = stale.checkpoint(&mut disk)?;
         assert!(error.is_some());
         assert!(recovery.starts_with("recovery-"));
-        let backup = Head::read(&backend.store, &recovery)?;
-        assert_ne!(backup.id, stale.id);
-        assert_ne!(backup.id, winner.id);
+        let backup = Entry::read(&backend.store, &recovery)?;
+        assert_ne!(backup.head.id, stale.id);
+        assert_ne!(backup.head.id, winner.id);
         assert_eq!(backup.state(), Some("stopped"));
-        assert_eq!(backup.config.memory, stale.config.memory);
-        assert_eq!(backup.config.cpus, stale.config.cpus);
-        assert_eq!(backup.config.internet, stale.config.internet);
+        assert_eq!(backup.head.config.memory, stale.config.memory);
+        assert_eq!(backup.head.config.cpus, stale.config.cpus);
+        assert_eq!(backup.head.config.internet, stale.config.internet);
         assert_eq!(
-            Head::read(&backend.store, "vm")?.current(),
+            Entry::read(&backend.store, "vm")?.head.current(),
             Some(key.clone())
         );
         for (name, expected) in [("vm", b"winner"), (recovery.as_str(), b"second")] {
@@ -1202,7 +1229,7 @@ mod tests {
         for offset in [0, BLOCK as u64] {
             file.write_all_at(b"changed", offset)?;
         }
-        let slot = |name| Head::vacant(&backend.store, name);
+        let slot = |name| Entry::vacant(&backend.store, name);
         let late = slot("a")?;
         let (a, b) = rayon::join(
             || backend.import(slot("a")?, &file),
@@ -1226,7 +1253,7 @@ mod tests {
             reopened.read(0, &mut data)?;
             assert_eq!(data, expected);
         }
-        Head::read(&backend.store, "a")?.delete(&backend.store)?;
+        Entry::read(&backend.store, "a")?.delete(&backend.store)?;
         assert!(backend.import(late, &file).is_err());
         assert!(slot("a").is_ok());
         for f in fs::read_dir(root.join("blocks"))? {
@@ -1442,7 +1469,7 @@ mod tests {
         let fork = |image| Disk::mapped(backend.clone(), image, root, Load::Resume);
         let mut child = fork(image.clone())?;
         let mut other = fork(image)?;
-        Head::read(&backend.store, "parent")?.delete(&backend.store)?;
+        Entry::read(&backend.store, "parent")?.delete(&backend.store)?;
         drop(parent);
         assert_eq!(child.work.file.metadata()?.blocks(), 0);
         assert_eq!(other.work.file.metadata()?.blocks(), 0);
@@ -1542,10 +1569,10 @@ mod tests {
         assert!(pack(store, &save.path().join("link/inside")).is_err());
         assert!(!root.join("inside").exists());
         disk.save("shared")?;
-        Head::read(store, "base")?.delete(store)?;
+        Entry::read(store, "base")?.delete(store)?;
         disk.write(0, b"temporary")?;
         disk.save("gone")?;
-        Head::read(store, "gone")?.delete(store)?;
+        Entry::read(store, "gone")?.delete(store)?;
         let keys = retained(store)?;
         assert_eq!(keys.len(), 2);
         let block = keys.iter().find(|k| k.starts_with("blocks/")).unwrap();
@@ -1571,7 +1598,7 @@ mod tests {
         let (dir, backend, mut base) = fixture()?;
         let root = dir.path();
         let open = || Disk::open(backend.clone(), "job", root);
-        let read = || Head::read(&backend.store, "job");
+        let read = || Entry::read(&backend.store, "job");
         assert!(open().is_err());
         base.save("job")?;
         let (mut disk, mut first) = open()?;
@@ -1617,7 +1644,7 @@ mod tests {
             disk.commit(key)?;
         }
         assert!(stale.commit(first).is_err());
-        assert!(Head::vacant(&backend.store, "job").is_err());
+        assert!(Entry::vacant(&backend.store, "job").is_err());
         let mut byte = [0];
         open()?.0.read(0, &mut byte)?;
         assert_eq!(byte, [33]);

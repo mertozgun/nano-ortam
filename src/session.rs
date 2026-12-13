@@ -394,6 +394,10 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
     let mut live = Live::new(config);
     let (_alias, tmp) = workspace(home)?;
     let dir = tmp.path();
+    let pending = head
+        .claim()
+        .filter(|_| !recover)
+        .map(|id| home.join(format!("pending/{id}")));
     let (mut disk, phase) = if head.state().is_some() || recover {
         head.load(&backend, home, dir, recover)?
     } else {
@@ -454,7 +458,11 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
             token: disk::id(),
             runner: env::var("ORTAM_RUNNER").ok(),
         };
-        h.advance(&disk)
+        h.advance(&disk)?;
+        if let Some(record) = pending {
+            let _ = fs::remove_file(record);
+        }
+        Ok(())
     };
     let mut vm = launch(dir, &mut live, config.internet, Some(source), claim)
         .with_context(|| format!("starting {name}"))?;

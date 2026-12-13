@@ -11,13 +11,14 @@ case "${1:-}" in
     run sudo apt-get update -qq
     run sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       tigervnc-standalone-server tigervnc-tools novnc websockify tmux \
-      openbox xdotool scrot xclip xterm xfonts-base fonts-dejavu-core
+      curl openbox xdotool scrot xclip xterm xfonts-base fonts-dejavu-core
     run sudo apt-get clean
     ;;
   start)
     run sh -es <<'GUEST'
 sudo -n systemd-run --quiet --collect --unit=desktop --uid="$(id -u)" --working-directory="$HOME" \
   -p RuntimeDirectory=ortam-desktop -p RuntimeDirectoryMode=0700 \
+  -p 'ExecStartPost=/bin/sh -ec "until curl -qfsI -o /dev/null http://127.0.0.1:6080/vnc.html; do sleep .1; done; exec xdotool search --sync --onlyvisible --class ^XTerm$ windowactivate --sync"' \
   --setenv=HOME="$HOME" --setenv=DISPLAY=:99 bash -ec '
   umask 077
   cd "$RUNTIME_DIRECTORY"
@@ -28,28 +29,20 @@ sudo -n systemd-run --quiet --collect --unit=desktop --uid="$(id -u)" --working-
   done
   if cmp -s control watch; then exit 1; fi
   cat control watch | tigervncpasswd -f > roles
-  Xtigervnc :99 -geometry 1024x768 -depth 24 -nolisten tcp -noreset -rfbport -1 \
+  type curl xterm tmux xdotool >/dev/null
+  coproc Xtigervnc :99 -displayfd 3 -geometry 1024x768 -depth 24 -nolisten tcp -noreset -rfbport -1 \
     -rfbunixpath "$PWD/view" -rfbunixmode 0600 -SecurityTypes VncAuth -PasswordFile "$PWD/roles" \
-    -AlwaysShared -AcceptCutText=0 -SendCutText=0 -AcceptSetDesktopSize=0 &
-  server=$!
-  timeout 10 sh -c "until xdotool getdisplaygeometry 2>/dev/null; do sleep .05; done"
+    -AlwaysShared -AcceptCutText=0 -SendCutText=0 -AcceptSetDesktopSize=0 3>&1 >&2
+  read -r display <&"$COPROC"
+  [[ $display = 99 ]]
   websockify --web /usr/share/novnc --unix-target "$PWD/view" 127.0.0.1:6080 &
-  bridge=$!
   cd "$HOME"
-  openbox --startup "xterm -title Workspace -fa \"DejaVu Sans Mono\" -fs 14 -bg \"#152333\" -fg \"#ebf2ff\" -geometry 76x24+32+40 -e tmux new-session -A -s main" &
-  wait -n "$server" "$bridge" "$!"
-'
-for i in $(seq 1 150); do
-  systemctl is-active --quiet desktop || break
-  if xdotool search --onlyvisible --class '^XTerm$' windowactivate >/dev/null 2>&1 &&
-     python3 -c 'import http.client; c = http.client.HTTPConnection("127.0.0.1",6080,timeout=1); c.request("HEAD","/vnc.html"); raise SystemExit(c.getresponse().status != 200)' 2>/dev/null; then
-    exit 0
-  fi
-  sleep .1
-done
-sudo -n systemctl stop desktop || true
-sudo -n journalctl -u desktop -n 15 >&2
-exit 1
+  openbox --startup "xterm -title Workspace -fa \"DejaVu Sans Mono\" -fs 14 -bg \"#152333\" -fg \"#ebf2ff\" -geometry 76x24+80+48 -e tmux new-session -A -s main" &
+  wait -n
+' || {
+  sudo -n journalctl -u desktop -n 15 >&2
+  exit 1
+}
 GUEST
     ;;
   watch|control)

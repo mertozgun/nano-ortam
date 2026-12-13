@@ -578,7 +578,11 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
         };
         let suspend = action == "suspend";
         let deleting = action == "delete";
-        let stop = action != "save" && action != "fork";
+        let stop = match action.as_str() {
+            "stop" | "suspend" | "delete" => true,
+            "save" | "fork" => false,
+            _ => continue,
+        };
         let mut captured = None;
         let mut conflict = None;
         let mut checkpoint = String::new();

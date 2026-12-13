@@ -758,11 +758,9 @@ impl Disk {
         if !state.ready {
             state.hot.extend(low..high);
         }
-        if write {
-            for i in low..high {
-                if replaces(i) {
-                    self.work.slots[i].lock().unwrap().loaded = true;
-                }
+        if write && len >= BLOCK {
+            for slot in &self.work.slots[start.div_ceil(BLOCK)..end / BLOCK] {
+                slot.lock().unwrap().loaded = true;
             }
         }
         operation(&self.work.file).inspect_err(|error| self.fault(error))?;

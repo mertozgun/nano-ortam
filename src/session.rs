@@ -499,12 +499,16 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
         }
     );
     let mut io = Some(io);
-    let mut stopped = false;
+    enum After {
+        Listen,
+        CheckLogin,
+        Release,
+    }
     let mut login = Instant::now();
 
     loop {
         let status = vm.0.try_wait()?;
-        let exited = !stopped && status.is_some();
+        let exited = live.state != "unsaved" && status.is_some();
         let healthy = disk.check().and_then(|_| {
             ensure!(status.is_none_or(|s| s.success()), "VM failed");
             if io.as_ref().is_some_and(|thread| thread.is_finished()) {
@@ -520,7 +524,6 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
             bail!("session failed: {e:#}. Check the last confirmed disk flush before recovery")
         }
         if exited {
-            stopped = true;
             live.state = "unsaved".into();
         }
         if live.state == "unconfirmed" && login.elapsed() >= Duration::from_secs(5) {
@@ -579,123 +582,114 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
             }
             continue;
         };
-        let suspend = action == "suspend";
-        let deleting = action == "delete";
-        let stop = match action.as_str() {
-            "stop" | "suspend" | "delete" => true,
-            "save" | "fork" => false,
-            _ => continue,
-        };
-        let mut captured = None;
-        let mut conflict = None;
-        let mut checkpoint = String::new();
-        let mut freezing = false;
-        let mut result = (|| -> Result<usize> {
+        let mut after = After::Listen;
+        let mut result = (|| -> Result<String> {
             disk.check()?;
-            if deleting {
-                if !stopped {
-                    vm.0.kill()?;
-                    vm.0.wait()?;
-                }
-                let mut h = head.lock().unwrap();
-                h.phase = Phase::Stopped;
-                h.tombstone(&backend.store)
-                    .with_context(|| format!("guest gone, deletion of {name}@{} unconfirmed, check inspect for a remaining claim", live.id))?;
-                return Ok(0);
+            if live.state == "unsaved" && !matches!(action.as_str(), "stop" | "delete") {
+                bail!("use stop to retry checkpoint")
             }
-            if action == "fork" || suspend {
-                ensure!(!stopped, "use stop to retry checkpoint");
-                if suspend {
-                    checked(ssh(dir, &live.port).arg("sync").stdin(Stdio::null()))?;
-                }
-                freezing = true;
-                let mut prepare = |frame| {
-                    portable::Image::prepare(&ram, dir, &live, frame, &machine, &mut previous)
-                };
-                let copy = resume::freeze(dir, !suspend, || {
-                    let frame = portable::Image::capture(dir, !suspend)?;
-                    if !suspend {
-                        return Ok(Some((frame, disk.frozen(dir)?)));
+            match action.as_str() {
+                "delete" => {
+                    if live.state != "unsaved" {
+                        vm.0.kill()?;
+                        vm.0.wait()?;
                     }
-                    let image = prepare(frame)?;
+                    after = After::Release;
                     let mut h = head.lock().unwrap();
-                    disk.snapshot()?;
-                    conflict = h.suspend(&disk, home, image)?;
                     h.phase = Phase::Stopped;
-                    Ok(None)
-                })?;
-                if let Some((frame, branch)) = copy {
-                    let image = prepare(frame)?;
-                    captured = Some(serde_json::to_string(&(
+                    h.tombstone(&backend.store)
+                        .with_context(|| format!("guest gone, deletion of {name}@{} unconfirmed, check inspect for a remaining claim", live.id))?;
+                    Ok(format!("Deleted {name}"))
+                }
+                "save" => {
+                    let child = disk::Head::vacant(&backend.store, &save)?;
+                    checked(ssh(dir, &live.port).arg("sync").stdin(Stdio::null()))?;
+                    let n = disk.save_copy(child, dir)?;
+                    Ok(format!("Saved {save} ({n} changed blocks)"))
+                }
+                "fork" => {
+                    after = After::CheckLogin;
+                    let (frame, branch) = resume::freeze(dir, true, || {
+                        Ok((portable::Image::capture(dir, true)?, disk.frozen(dir)?))
+                    })?;
+                    let image =
+                        portable::Image::prepare(&ram, dir, &live, frame, &machine, &mut previous)?;
+                    let saved = serde_json::to_string(&(
                         branch.store(&backend)?,
                         config,
                         Phase::Suspended(Box::new(image)),
                         &live.id,
-                    ))?);
+                    ))?;
+                    Ok(format!("Captured {saved}"))
                 }
-                return Ok(0);
+                "suspend" => {
+                    checked(ssh(dir, &live.port).arg("sync").stdin(Stdio::null()))?;
+                    after = After::CheckLogin;
+                    let conflict = resume::freeze(dir, false, || {
+                        let frame = portable::Image::capture(dir, false)?;
+                        let image = portable::Image::prepare(
+                            &ram,
+                            dir,
+                            &live,
+                            frame,
+                            &machine,
+                            &mut previous,
+                        )?;
+                        let mut h = head.lock().unwrap();
+                        disk.snapshot()?;
+                        let conflict = h.suspend(&disk, home, image)?;
+                        h.phase = Phase::Stopped;
+                        Ok(conflict)
+                    })?;
+                    after = After::Release;
+                    if let Some(error) = conflict {
+                        return Err(error.context("suspension unconfirmed"));
+                    }
+                    Ok(format!("Suspended {name}"))
+                }
+                "stop" => {
+                    if live.state != "unsaved" {
+                        shutdown(dir, &live, &mut vm)?;
+                        live.state = "unsaved".into();
+                        let _ = record(&live);
+                    }
+                    ensure!(vm.0.wait()?.success(), "guest failed");
+                    #[cfg(target_os = "linux")]
+                    backing.take();
+                    let _ = fs::remove_file(dir.join("memory"));
+                    if let Some(thread) = io.take() {
+                        thread
+                            .join()
+                            .map_err(|_| anyhow::anyhow!("disk worker failed"))??;
+                    }
+                    let mut owner = head.lock().unwrap();
+                    owner.phase = Phase::Stopped;
+                    let (n, target, failed) = owner.checkpoint(&mut disk).with_context(|| {
+                        format!("guest stopped, restore storage and retry ortam stop {name}")
+                    })?;
+                    after = After::Release;
+                    if let Some(error) = failed {
+                        return Err(error.context(format!(
+                            "saved as {target}, latest revision of {name} unconfirmed"
+                        )));
+                    }
+                    Ok(format!("Committed {name} ({n} touched blocks)"))
+                }
+                _ => bail!("unknown control request"),
             }
-            if stop {
-                if !stopped {
-                    shutdown(dir, &live, &mut vm)?;
-                    stopped = true;
-                    live.state = "unsaved".into();
-                    let _ = record(&live);
-                }
-                ensure!(vm.0.wait()?.success(), "guest failed");
-                #[cfg(target_os = "linux")]
-                backing.take();
-                let _ = fs::remove_file(dir.join("memory"));
-                if let Some(thread) = io.take() {
-                    thread
-                        .join()
-                        .map_err(|_| anyhow::anyhow!("disk worker failed"))??;
-                }
-            } else {
-                ensure!(!stopped, "use stop to retry checkpoint");
-                let child = disk::Head::vacant(&backend.store, &save)?;
-                checked(ssh(dir, &live.port).arg("sync").stdin(Stdio::null()))?;
-                return disk.save_copy(child, dir);
-            }
-            let mut owner = head.lock().unwrap();
-            owner.phase = Phase::Stopped;
-            let (count, target, failed) = owner.checkpoint(&mut disk).with_context(|| {
-                format!("guest stopped, restore storage and retry ortam stop {name}")
-            })?;
-            checkpoint = target;
-            conflict = failed;
-            Ok(count)
         })();
-        if freezing && (result.is_err() || !suspend) && !matches!(ready(dir, &live, true), Ok(true))
-        {
+        if matches!(after, After::CheckLogin) && !matches!(ready(dir, &live, true), Ok(true)) {
             let msg = "guest login and clock sync unconfirmed";
-            result = result.context(msg);
+            result = match result {
+                Err(error) => Err(error.context(msg)),
+                Ok(_) => Err(anyhow::anyhow!("{name} login unconfirmed, check ortam ps")),
+            };
             login = Instant::now();
             live.state = "unconfirmed".into();
             let _ = record(&live);
         }
-        let done = stop && result.is_ok() || deleting && vm.0.try_wait()?.is_some();
-        let response = match result {
-            Ok(_) if deleting => format!("Deleted {name}"),
-            Ok(_) if action == "fork" && live.state != "running" => {
-                format!("Error: {name} login unconfirmed, check ortam ps")
-            }
-            Ok(_) if action == "fork" => format!("Captured {}", captured.unwrap()),
-            Ok(_) if suspend => match conflict {
-                Some(e) => format!("Error: suspension unconfirmed: {e:#}"),
-                None => format!("Suspended {name}"),
-            },
-            Ok(n) => match conflict {
-                Some(e) => format!(
-                    "Error: saved as {checkpoint}, latest revision of {name} unconfirmed: {e:#}"
-                ),
-                None if stop => format!("Committed {name} ({n} touched blocks)"),
-                None => format!("Saved {save} ({n} changed blocks)"),
-            },
-            Err(e) => format!("Error: {e:#}"),
-        };
-        let reply = |response: String, release: Option<fs::File>| {
-            drop(release);
+        let response = result.unwrap_or_else(|e| format!("Error: {e:#}"));
+        let reply = || {
             if action != "fork" {
                 let _ = writeln!(std::io::stderr(), "{response}");
             }
@@ -703,14 +697,15 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                 let _ = writeln!(s, "{response}");
             }
         };
-        if done {
+        if matches!(after, After::Release) {
             drop(vm);
             let _ = fs::remove_file(registry);
             drop(tmp);
-            reply(response, Some(guard));
+            drop(guard);
+            reply();
             return Ok(());
         }
-        reply(response, None);
+        reply();
     }
 }
 pub fn tty(args: &[String]) -> bool {

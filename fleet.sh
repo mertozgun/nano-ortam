@@ -10,8 +10,10 @@ export TRACE=$d/trace
 : >"$TRACE"
 chmod 700 "$d"
 openssl rand -hex 32 >"$d/key"
+preview=
 cleanup() {
   result=$?
+  if [ -n "${preview:-}" ];then kill "$preview" 2>/dev/null || true;fi
   unset ORTAM_POOL ORTAM_CONTROLLER DOWN AFTER INCOMPATIBLE
   for h in a b; do
     for vm in $(ORTAM_HOME="$d/$h" "$bin" ps | cut -f1); do ORTAM_HOME="$d/$h" "$bin" delete "$vm" || true;done
@@ -87,6 +89,27 @@ left=$(id left)
 if AFTER=$after "$bin" delete "left@$left";then exit 1;fi
 "$bin" delete "left@$left"
 "$bin" delete middle right
+start_app() {
+  "$bin" exec dev -- systemd-run --user --quiet python3 -m http.server 8123 --bind 127.0.0.1 --directory /home/debian
+  "$bin" exec dev -- python3 - <<'PYTHON'
+import time, urllib.error, urllib.request
+for _ in range(50):
+    try:
+        assert urllib.request.urlopen("http://127.0.0.1:8123/proof", timeout=2).read()==b"state\n"
+        break
+    except urllib.error.URLError:
+        time.sleep(.1)
+else:
+    raise RuntimeError("preview fixture did not start")
+PYTHON
+}
+start_app
+mkfifo "$d/link"
+ORTAM_CONTROLLER=controller "$bin" preview dev 8123 >"$d/link" &
+preview=$!
+read -r link <"$d/link"
+fetch() { curl --noproxy '*' --fail --silent --max-time 15 "$link/proof"; }
+test "$(fetch)" = state
 if AFTER=a "$bin" suspend dev;then exit 1;fi
 "$bin" suspend dev
 test "$(owner dev)" = None
@@ -94,6 +117,7 @@ test "$(owner dev)" = None
 if INCOMPATIBLE=a ORTAM_POOL=a "$bin" up dev;then exit 1;fi
 INCOMPATIBLE=a "$bin" up dev
 test "$(owner dev)" = b
+test "$(fetch)" = state
 test "$("$bin" exec dev -- cat /dev/shm/t)" = live
 "$bin" fork dev left
 if "$bin" delete "left@$left";then exit 1;fi
@@ -107,6 +131,11 @@ test "$(owner dev)" = None
 DOWN=a "$bin" up dev
 test "$(owner dev)" = b
 test "$("$bin" exec dev -- cat proof)" = state
+start_app
+if fetch; then exit 1;fi
+kill "$preview"
+wait "$preview" || true
+preview=
 export ORTAM_POOL=$(python3 -c 'print(",".join(["a","b"]+[f"h{i}" for i in range(98)]))')
 : >"$TRACE"
 pids=""

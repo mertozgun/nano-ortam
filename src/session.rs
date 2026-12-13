@@ -15,7 +15,8 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
-pub const HELP: &str = "ortam up NAME [--from SAVE] [--memory MiB] [--cpus N] [--internet]
+pub const HELP: &str =
+    "ortam up NAME [--from SAVE] [--memory MiB] [--cpus N] [--internet] [--ephemeral]
 ortam exec NAME [--tty] -- COMMAND ... | exec NAME
 ortam read NAME PATH | write NAME PATH < FILE
 ortam preview NAME PORT
@@ -385,10 +386,15 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             }
             "--recover" if recover => {}
             "--internet" => internet = true,
+            "--ephemeral" => live.ephemeral = true,
             _ => bail!("unknown option {opt}"),
         }
     }
     let mut head = disk::Head::read(&backend.store, name)?;
+    ensure!(
+        !live.ephemeral || head.current().is_none(),
+        "computer already exists"
+    );
     let origin = head.base(base)?;
     let mut image = None;
     let tmp = workspace(home)?;
@@ -450,14 +456,16 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         }
         Ok(())
     };
-    let source = if memory.is_some() {
-        resume::Source::Wake
+    let source = if live.ephemeral && branch.is_none() {
+        None
+    } else if memory.is_some() {
+        Some(resume::Source::Wake)
     } else if branch.is_some() {
-        resume::Source::Branch
+        Some(resume::Source::Branch)
     } else {
-        resume::Source::Boot
+        Some(resume::Source::Boot)
     };
-    let mut vm = launch(dir, &mut live, internet, Some(source), claim)
+    let mut vm = launch(dir, &mut live, internet, source, claim)
         .with_context(|| format!("starting {name}"))?;
 
     disk.check()?;

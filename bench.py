@@ -1,3 +1,4 @@
+from footprint import analyze
 import os,sys,time,json,pathlib,subprocess as sp,statistics,concurrent.futures as cf,shutil,tempfile,signal,secrets
 P=pathlib.Path
 root=P(tempfile.mkdtemp(dir='/tmp'))
@@ -30,7 +31,7 @@ def mem(label):
     total=0
     for p in P('/proc').glob('[0-9]*'):
         try:
-            if (p/'comm').read_text().strip().startswith(('qemu-system','old','new')):
+            if (p/'comm').read_text().strip().startswith(('qemu-system','old','new','nbdfuse')) and os.readlink(p/'cwd').startswith(str(root)):
                 total+=int((p/'smaps_rollup').read_text().split('Pss:')[1].split()[0])
         except OSError:pass
     print('PSS',label,total,'KiB')
@@ -47,12 +48,19 @@ def bench():
     measure('toolchain',install)
     ex('setup','tar','xf','-',input=P('kit.tar').read_bytes())
     measure('golden',lambda:run('stop','setup','kit'))
+    analyze()
+    bin='./new'
+    measure('scratch-boot',lambda:up('setup2','--internet','--ephemeral','--memory','2048'))
+    measure('scratch-toolchain',lambda:print(ex('setup2','sh','-ec','sudo apt-get update -qq && sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git gcc libc6-dev make python3-pip chromium >/dev/null && sudo apt-get clean;df -h /;which chromium')))
+    ex('setup2','tar','xf','-',input=P('kit.tar').read_bytes())
+    measure('scratch-golden',lambda:run('stop','setup2','kit2'))
+    analyze()
     for b in ['./old','./new']:
         if not P(b).exists():continue
         bin=b
         n=b[2:]
         measure('ready',lambda:up(n,'--from','kit','--memory','1536'))
-        print('kvm',sp.check_output(['ps','-C','qemu-system-x86_64','-o','args=']).decode()[:250])
+        q=sp.check_output(['ps','-C','qemu-system-x86_64','-o','args=']).decode(); assert '-accel kvm' in q;print('kvm',q[:250])
         mem('boot')
         step(n,'setup')
         for _ in range(3):step(n,'edit','db')
@@ -67,6 +75,7 @@ def bench():
             print('read',statistics.median(ts),max(ts))
             print(measure('suspend',lambda:run('suspend',n)))
             mem('asleep')
+            analyze()
             measure('wake',lambda:up(n))
             step(n,'db')
         workers=[n+str(i) for i in range(4)]
@@ -95,6 +104,7 @@ def bench():
         measure('stop',lambda:run('stop',n))
         os.environ['ORTAM_HOME']=str(home)
         print(stats())
+        analyze()
 try:
     sp.run(['python3','-u','dev.py','setup','edit','db','edit','db','edit','db','browser'],cwd='kit',check=True)
     bench()

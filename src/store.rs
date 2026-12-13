@@ -207,24 +207,24 @@ impl Store {
         }
     }
 
+    pub fn seal(&self, key: &str, bytes: &[u8]) -> Result<Vec<u8>> {
+        let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
+        let mut wire = Vec::with_capacity(bytes.len() + OVERHEAD);
+        wire.extend_from_slice(&nonce);
+        wire.extend_from_slice(bytes);
+        let tag = self
+            .cipher
+            .encrypt_in_place_detached(&nonce, key.as_bytes(), &mut wire[NONCE..])
+            .map_err(|_| anyhow!("encryption failed"))?;
+        wire.extend_from_slice(&tag);
+        Ok(wire)
+    }
     pub fn put(&self, key: &str, bytes: &[u8]) -> Result<()> {
         ensure!(
             valid(key) && bytes.len() <= MAX_OBJECT,
             "invalid object key or size"
         );
         let reusable = key.starts_with("blocks/");
-        let seal = || -> Result<Vec<u8>> {
-            let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
-            let mut wire = Vec::with_capacity(bytes.len() + OVERHEAD);
-            wire.extend_from_slice(&nonce);
-            wire.extend_from_slice(bytes);
-            let tag = self
-                .cipher
-                .encrypt_in_place_detached(&nonce, key.as_bytes(), &mut wire[NONCE..])
-                .map_err(|_| anyhow!("encryption failed"))?;
-            wire.extend_from_slice(&tag);
-            Ok(wire)
-        };
         match &*self.backend {
             Backend::Local(dir) => {
                 let (folder, name) = key.rsplit_once('/').unwrap_or((".", key));
@@ -240,7 +240,7 @@ impl Store {
                     true
                 } else {
                     let mut temp = tempfile::NamedTempFile::new_in(&parent)?;
-                    temp.write_all(&seal()?)?;
+                    temp.write_all(&self.seal(key, bytes)?)?;
                     temp.as_file().sync_all()?;
                     let staged = temp.path().file_name().context("missing staged name")?;
                     match linkat(&fd, staged, &fd, name, AtFlags::empty())
@@ -260,7 +260,7 @@ impl Store {
                 dir.path().context(Linked)?;
             }
             Backend::Remote(s3) => {
-                if let Err(e) = s3.request(key, Some(&seal()?))
+                if let Err(e) = s3.request(key, Some(&self.seal(key, bytes)?))
                     && (!reusable || !self.get(key).is_ok_and(|stored| stored == bytes))
                 {
                     return Err(e);
@@ -272,7 +272,7 @@ impl Store {
 
     pub fn get(&self, key: &str) -> Result<Vec<u8>> {
         ensure!(valid(key), "invalid object key");
-        let mut wire = match &*self.backend {
+        let wire = match &*self.backend {
             Backend::Local(dir) => {
                 let mut buf = Vec::new();
                 dir.read(key)
@@ -283,6 +283,10 @@ impl Store {
             }
             Backend::Remote(s3) => s3.request(key, None)?,
         };
+        self.unseal(key, wire)
+    }
+
+    pub fn unseal(&self, key: &str, mut wire: Vec<u8>) -> Result<Vec<u8>> {
         ensure!(
             (OVERHEAD..=MAX_WIRE).contains(&wire.len()),
             "invalid encrypted object size for {key}"

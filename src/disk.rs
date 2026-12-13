@@ -90,37 +90,36 @@ impl Backend {
     }
     pub fn for_memory(&self) -> Self {
         Self {
-            cache: None,
-            store: self.store.clone(),
             fetched: Arc::default(),
+            ..self.clone()
         }
     }
     pub fn bytes(&self) -> u64 {
         self.fetched.load(Ordering::Relaxed)
     }
-    fn cache(&self, hash: &str, data: &[u8]) -> Result<()> {
-        let Some(cache) = &self.cache else {
-            return Ok(());
-        };
-        let mut tmp = tempfile::NamedTempFile::new_in(cache)?;
-        tmp.write_all(data)?;
-        tmp.persist(cache.join(hash))?;
-        Ok(())
+    fn slot(&self, block: &str) -> Option<PathBuf> {
+        self.cache.as_ref().map(|dir| dir.join(&block[..3]))
+    }
+    fn cache(&self, block: &str, data: &[u8]) {
+        if let Some(path) = self.slot(block)
+            && let Ok(wire) = self.store.seal(block, data)
+        {
+            let _ = fs::write(path, wire);
+        }
     }
     fn fetch(&self, block: &str) -> Result<Vec<u8>> {
-        let bytes = match self
-            .cache
-            .as_ref()
-            .and_then(|c| fs::read(c.join(block)).ok())
-        {
-            Some(data) if self.store.block_id(&data) == block => data,
-            _ => {
-                let data = self.store.get(&format!("blocks/{block}"))?;
-                self.fetched.fetch_add(data.len() as u64, Ordering::Relaxed);
-                ensure!(self.store.block_id(&data) == block, "wrong block contents");
-                let _ = self.cache(block, &data);
-                data
-            }
+        let cached = self
+            .slot(block)
+            .and_then(|path| fs::read(path).ok())
+            .and_then(|bytes| self.store.unseal(block, bytes).ok());
+        let bytes = if let Some(data) = cached {
+            data
+        } else {
+            let data = self.store.get(&format!("blocks/{block}"))?;
+            self.fetched.fetch_add(data.len() as u64, Ordering::Relaxed);
+            ensure!(self.store.block_id(&data) == block, "wrong block contents");
+            self.cache(block, &data);
+            data
         };
         let data = zstd::bulk::decompress(&bytes, BLOCK)?;
         ensure!(data.len() == BLOCK, "short disk block");
@@ -142,7 +141,7 @@ impl Backend {
         let block = self.store.block_id(&data);
         if known != Some(&block) {
             self.store.put(&format!("blocks/{block}"), &data)?;
-            let _ = self.cache(&block, &data);
+            self.cache(&block, &data);
         }
         Ok(Some(block))
     }
@@ -1258,6 +1257,33 @@ mod tests {
         image.hot.clear();
         image.blocks.clear();
         assert!(Disk::mapped(backend, image, dir.path(), Load::Resume).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn ram_and_disk_share_verified_cache_slots() -> Result<()> {
+        let (dir, backend, _) = fixture()?;
+        let cache = dir.path().join("cache");
+        fs::create_dir(&cache)?;
+        let ram = backend.for_memory();
+        let data = vec![3; BLOCK];
+        let packed = zstd::bulk::compress(&data, 1)?;
+        let block = backend.store.block_id(&packed);
+        backend.store.put(&format!("blocks/{block}"), &packed)?;
+        assert_eq!(ram.fetch(&block)?, data);
+        assert_eq!(ram.bytes(), packed.len() as u64);
+        assert_eq!(backend.fetch(&block)?, data);
+        assert_eq!(backend.bytes(), 0);
+
+        let slot = cache.join(&block[..3]);
+        assert_ne!(fs::read(&slot)?, packed);
+        fs::write(&slot, b"interrupted")?;
+        assert_eq!(backend.fetch(&block)?, data);
+        assert_eq!(backend.bytes(), packed.len() as u64);
+        let other = format!("{}{}", &block[..3], "f".repeat(61));
+        assert!(ram.fetch(&other).is_err());
+        assert_eq!(ram.fetch(&block)?, data);
+        assert_eq!(ram.bytes(), packed.len() as u64);
         Ok(())
     }
 

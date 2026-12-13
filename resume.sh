@@ -258,7 +258,9 @@ for n in 2 3 4 5; do
     if "$bin" fork ../dev copy; then exit 1;fi
     "$bin" fork dev --internet copy
     "$bin" exec copy -- cmp before /proc/sys/kernel/random/boot_id
+    "$bin" exec copy -- resolvectl default-route | grep -q ' yes$'
     "$bin" fork copy --offline nested
+    "$bin" exec nested -- sh -c 'timeout 4 getent ahosts deb.debian.org; test "$?" = 2'
     test "$("$bin" exec nested -- cat sequence)" = 2
     test "$("$bin" exec copy -- cat /run/ortam-id)" != "$("$bin" exec nested -- cat /run/ortam-id)"
     "$bin" inspect copy | python3 -c 'import json,sys; assert json.load(sys.stdin)["config"]["internet"]'

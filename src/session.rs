@@ -194,17 +194,11 @@ fn run_once(name: &str, discard: bool, args: &[String], network: Option<bool>) -
     let backend = Backend::new(&home, false)?;
     let (mut disk, head) = Disk::environment(backend, name, discard, dir)?;
     let io = serve_disk(dir, &disk)?;
-    let config = head.config;
-    let mut live = Live::new(config);
+    let mut live = Live::new(head.config);
+    live.config.internet = network.unwrap_or(live.config.internet);
     seed(dir, &live.session)?;
 
-    let mut vm = launch(
-        dir,
-        &mut live,
-        network.unwrap_or(config.internet),
-        None,
-        || Ok(()),
-    )?;
+    let mut vm = launch(dir, &mut live, None, || Ok(()))?;
     disk.check()?;
     disk.ready();
     let mut child = ChildGuard(guest_command(dir, &live.port, args, false).spawn()?);
@@ -462,8 +456,8 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
         }
         Ok(())
     };
-    let mut vm = launch(dir, &mut live, config.internet, Some(source), claim)
-        .with_context(|| format!("starting {name}"))?;
+    let mut vm =
+        launch(dir, &mut live, Some(source), claim).with_context(|| format!("starting {name}"))?;
 
     disk.check()?;
     disk.ready();
@@ -521,7 +515,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
             let _ = record(&live);
         }
         if live.state == "unconfirmed" && login.elapsed() >= Duration::from_secs(5) {
-            if matches!(ready(dir, &live.port, true), Ok(true)) {
+            if matches!(ready(dir, &live, true), Ok(true)) {
                 live.state = "running".into();
                 let _ = record(&live);
             } else if let Err(err) = resume::recover(dir) {
@@ -662,9 +656,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
             conflict = failed;
             Ok(count)
         })();
-        if freezing
-            && (result.is_err() || !suspend)
-            && !matches!(ready(dir, &live.port, true), Ok(true))
+        if freezing && (result.is_err() || !suspend) && !matches!(ready(dir, &live, true), Ok(true))
         {
             let msg = "guest login and clock sync unconfirmed";
             result = result.context(msg);

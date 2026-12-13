@@ -147,21 +147,19 @@ fn guest_ssh(dir: &Path, port: &str, options: &[&str]) -> Command {
     clean(&mut c);
     c
 }
-fn ready(dir: &Path, port: &str, reset_clock: bool) -> Result<bool> {
-    if !reset_clock {
-        return probe_login(dir, port, "test -e /run/ortam-ready");
-    }
-    if !probe_login(
-        dir,
-        port,
-        "test -e /run/ortam-ready && sudo -n date -u >/dev/null",
-    )? {
-        return Ok(false);
+fn ready(dir: &Path, live: &Live, reset_clock: bool) -> Result<bool> {
+    let probe = format!(
+        r#"test -e /run/ortam-ready && (sudo -n resolvectl default-route "$(cat /sys/class/net/e*/ifindex)" {} || :)"#,
+        live.config.internet
+    );
+    let login = probe_login(dir, &live.port, &probe)?;
+    if !login || !reset_clock {
+        return Ok(login);
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
     probe_login(
         dir,
-        port,
+        &live.port,
         &format!("sudo -n date -u -s @{} >/dev/null", now.as_secs_f64()),
     )
 }
@@ -194,7 +192,6 @@ fn kvm() -> bool {
 fn launch(
     dir: &Path,
     live: &mut Live,
-    internet: bool,
     source: Option<resume::Source>,
     claim: impl FnOnce() -> Result<()>,
 ) -> Result<ChildGuard> {
@@ -247,7 +244,7 @@ fn launch(
         qemu.args(["-device", "virtio-balloon-pci,free-page-reporting=on"]);
     }
     live.port = port.clone();
-    let restrict = if internet { "off" } else { "on" };
+    let restrict = if live.config.internet { "off" } else { "on" };
     let mut vm = ChildGuard(
         clean(&mut qemu)
             .current_dir(dir)
@@ -288,7 +285,7 @@ fn launch(
     let deadline = Instant::now() + Duration::from_secs(if accel == "tcg" { 420 } else { 120 });
     loop {
         ensure!(vm.0.try_wait()?.is_none(), "VM exited before login");
-        match ready(dir, &port, resuming) {
+        match ready(dir, live, resuming) {
             Ok(true) => {
                 live.state = "running".into();
                 break;

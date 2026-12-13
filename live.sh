@@ -1,25 +1,11 @@
 #!/bin/sh
-set -eu
-unset ORTAM_CONTROLLER ORTAM_POOL ORTAM_RUNNER ORTAM_FLEET_STORE
-bin=${BIN:-target/release/ortam}
-image=${1:?pass a Debian genericcloud qcow2}
-d=$(mktemp -d)
-export ORTAM_HOME="$d/a" ORTAM_STORE="$d/store" ORTAM_KEY_FILE="$d/key"
-cleanup() {
-  result=$?
-  chmod 700 "$ORTAM_STORE/blocks" 2>/dev/null || true
-  ORTAM_STORE="$d/isolate" ORTAM_HOME="$d/recovery" "$bin" stop dev >/dev/null 2>&1 || true
-  for home in "$d/a" "$d/b"; do
-    ORTAM_HOME=$home "$bin" stop build >/dev/null 2>&1 || true
-    ORTAM_HOME=$home "$bin" stop earlier >/dev/null 2>&1 || true
-    ORTAM_HOME=$home "$bin" stop dev >/dev/null 2>&1 || true
-  done
-  if [ "$result" -ne 0 ]; then find "$d" -name '*.log' -exec tail -20 {} \; ; fi
-  rm -rf "$d"
+finish() {
+  chmod 700 "$d/store/blocks" 2>/dev/null || true
+  retire a store && retire b store && retire recovery isolate
 }
-trap cleanup EXIT
+. "$(dirname "$0")/testlib.sh"
+export ORTAM_HOME="$d/a" ORTAM_STORE="$d/store"
 mkdir "$ORTAM_STORE"
-openssl rand -hex 32 >"$ORTAM_KEY_FILE"
 "$bin" import base "$image"
 if "$bin" up dev --memory 513; then exit 1; fi
 "$bin" up dev --internet --memory 768 --cpus 1

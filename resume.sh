@@ -1,22 +1,14 @@
 #!/bin/sh
-set -eu
-unset ORTAM_CONTROLLER ORTAM_POOL ORTAM_RUNNER ORTAM_FLEET_STORE
-bin=${BIN:-target/release/ortam}
-image=${1:?pass a Debian genericcloud qcow2}
-d=$(mktemp -d)
-export ORTAM_HOME="$d/h" ORTAM_STORE="$d/store" ORTAM_KEY_FILE="$d/key"
-cleanup() {
-  result=$?
-  chmod 700 "$ORTAM_STORE/env-dev" 2>/dev/null || true
-  ORTAM_STORE="$d/isolate" ORTAM_HOME="$d/recovery" "$bin" stop three >/dev/null 2>&1 || true
-  chmod 700 "$ORTAM_HOME" "$ORTAM_HOME/pending" 2>/dev/null || true
-  chmod 700 "$ORTAM_STORE/blocks" 2>/dev/null || true
-  for vm in broken copy nested afterwake online dev a b c one two three result history earlier; do "$bin" stop "$vm" >/dev/null 2>&1 || true; done
-  if [ "$result" -ne 0 ]; then find "$d" -name '*.log' -exec tail -20 {} \; ; fi
-  rm -rf "$d"
+finish() {
+  chmod 700 "$d/store/env-dev" "$d/store/blocks" 2>/dev/null || true
+  for h in h race rival host4 host5; do
+    chmod 700 "$d/$h" "$d/$h/pending" 2>/dev/null || true
+    retire "$h" store || return 1
+  done
+  retire recovery isolate && retire clean compact
 }
-trap cleanup EXIT
-openssl rand -hex 32 >"$ORTAM_KEY_FILE"
+. "$(dirname "$0")/testlib.sh"
+export ORTAM_HOME="$d/h" ORTAM_STORE="$d/store"
 "$bin" import base "$image"
 "$bin" up dev
 if [ -c /dev/kvm ]; then
@@ -309,8 +301,15 @@ sudo date -u -s '20 seconds ago'
 sudo install -m755 /usr/bin/false /usr/local/bin/resolvectl
 sudo install -m755 /usr/bin/false /usr/local/bin/date
 GUEST
+    chmod 500 "$ORTAM_HOME"
     if "$bin" fork nested broken 2>"$d/clock"; then exit 1;fi
     grep -q 'login unconfirmed' "$d/clock"
+    if "$bin" up nested; then exit 1;fi
+    "$bin" ps >"$d/ps-out"
+    grep '^nested[[:space:]].*unconfirmed' "$d/ps-out"
+    if "$bin" fork nested broken 2>"$d/clock"; then exit 1;fi
+    grep -q 'is unconfirmed' "$d/clock"
+    chmod 700 "$ORTAM_HOME"
     "$bin" exec nested -- sudo rm /usr/local/bin/date
     sleep 7
     check_clock nested
@@ -318,7 +317,7 @@ GUEST
     "$bin" stop nested
     if "$bin" up nested 2>"$d/dns"; then exit 1;fi
     grep -q 'DNS unconfirmed' "$d/dns"
-    "$bin" exec nested -- sh -ec 'sudo rm /usr/local/bin/resolvectl; sudo install -m755 /usr/bin/false /usr/local/bin/systemctl'
+    "$bin" exec nested -- sh -ec 'sudo install -m755 /usr/bin/false /usr/local/bin/systemctl; sudo rm /usr/local/bin/resolvectl'
     sleep 7
     if "$bin" up nested; then exit 1;fi
     "$bin" exec nested -- sudo rm /usr/local/bin/systemctl
@@ -328,6 +327,10 @@ GUEST
     done
     "$bin" up nested
     "$bin" exec nested -- resolvectl default-route | grep -q ' no$'
+    "$bin" exec nested -- sudo install -m755 /usr/bin/false /usr/local/bin/date
+    "$bin" suspend nested
+    if "$bin" up nested --internet; then exit 1; fi
+    "$bin" exec nested -- resolvectl default-route | grep -q ' yes$'
     "$bin" delete nested copy
     sessions=$("$bin" ps)
     test -z "$sessions"

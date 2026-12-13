@@ -1,20 +1,11 @@
 #!/bin/sh
-set -eu
-unset ORTAM_CONTROLLER ORTAM_POOL ORTAM_RUNNER ORTAM_FLEET_STORE
-bin=${BIN:-target/release/ortam}
-image=${1:?pass a Debian genericcloud qcow2}
-d=$(mktemp -d)
-export ORTAM_HOME="$d/home" ORTAM_STORE="$d/store A" ORTAM_KEY_FILE="$d/key"
-cleanup() {
-  result=$?
+finish() {
   chmod 700 "$d/search" 2>/dev/null || true
-  "$bin" delete prep >/dev/null 2>&1 || true
-  if [ "$result" -ne 0 ]; then find "$d" -name '*.log' -exec tail -20 {} \; ; fi
-  rm -rf "$d"
+  retire home 'store A' && retire other 'store B' && retire default default/store default/key
 }
-trap cleanup EXIT
+. "$(dirname "$0")/testlib.sh"
+export ORTAM_HOME="$d/home" ORTAM_STORE="$d/store A"
 mkdir "$ORTAM_STORE"
-openssl rand -hex 32 >"$ORTAM_KEY_FILE"
 mkdir -p "$d/search/private"
 chmod 111 "$d/search"
 test ! -r "$d/search"

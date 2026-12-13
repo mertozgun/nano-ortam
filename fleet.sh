@@ -1,30 +1,12 @@
 #!/bin/sh
-set -eu
-bin=$(command -v "${BIN:-target/release/ortam}")
-image=${1:?pass a Debian genericcloud qcow2}
-d=$(mktemp -d)
-case "$bin" in /*) ;; *) bin=$PWD/$bin;; esac
-export LAB=$d ORTAM_HOME=$d/controller ORTAM_STORE=$d/store ORTAM_KEY_FILE=$d/key
-unset ORTAM_CONTROLLER ORTAM_POOL ORTAM_RUNNER ORTAM_FLEET_STORE
-export TRACE=$d/trace
-: >"$TRACE"
-chmod 700 "$d"
-openssl rand -hex 32 >"$d/key"
-preview=
-cleanup() {
-  result=$?
-  if [ -n "${preview:-}" ];then kill "$preview" 2>/dev/null || true;fi
-  unset ORTAM_POOL ORTAM_CONTROLLER DOWN AFTER INCOMPATIBLE
-  for h in a b; do
-    rows=$(ORTAM_HOME="$d/$h" "$bin" ps) || { echo "Cannot list $h, kept $d" >&2; exit 1; }
-    for vm in $(printf '%s\n' "$rows" | cut -f1); do
-      ORTAM_HOME="$d/$h" "$bin" delete "$vm" || { echo "Cannot delete $vm on $h, kept $d" >&2; exit 1; }
-    done
-  done
-  if [ "$result" -ne 0 ]; then tail -30 "$TRACE"; find "$d" -name '*.log' -exec tail -12 {} \; ; fi
-  rm -rf "$d"
+finish() {
+  if [ -n "${preview:-}" ]; then kill "$preview" 2>/dev/null || true; fi
+  retire a store && retire b store
 }
-trap cleanup EXIT
+. "$(dirname "$0")/testlib.sh"
+export LAB=$d ORTAM_HOME=$d/controller ORTAM_STORE=$d/store TRACE=$d/trace
+: >"$TRACE"
+preview=
 "$bin" import base "$image"
 "$bin" pack "$d/other"
 mkdir "$d/bin"

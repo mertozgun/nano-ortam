@@ -546,8 +546,11 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         .map(|img| img.stage(&ram, dir, live.memory))
         .transpose()?;
     #[cfg(target_os = "linux")]
+    let writable = !live.ephemeral || branch.is_some() && !live.private_memory();
+    #[cfg(target_os = "linux")]
     let mut backing = (memory.is_none()
-        && (!live.ephemeral || branch.is_some() && !live.private_memory()))
+        && writable
+        && env::var_os("ORTAM_MEMFD").as_deref() == Some("1".as_ref()))
     .then(|| volatile_ram(dir))
     .transpose()?;
     if let Some(saved) = &branch {

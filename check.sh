@@ -80,7 +80,8 @@ export ORTAM_HOME="$d/default" AWS_SESSION_TOKEN=dummy
 "$bin" import base "$image"
 test -f "$ORTAM_HOME/key"
 if "$bin" up prep --ephemeral; then exit 1; fi
-"$bin" run prep -- sh -ec 'echo prepared > task; sync'
+"$bin" run prep --internet -- sh -ec 'echo prepared > task; sync'
+"$bin" inspect prep | python3 -c 'import json,sys; assert not json.load(sys.stdin)["config"]["internet"]'
 "$bin" save prep tools
 "$bin" delete prep
 if "$bin" inspect prep; then exit 1; fi

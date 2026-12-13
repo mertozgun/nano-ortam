@@ -191,17 +191,20 @@ fn run_once(name: &str, discard: bool, args: &[String], network: Option<bool>) -
     let (_alias, tmp) = workspace(&home)?;
     let dir = tmp.path();
     let backend = Backend::new(&home, false)?;
-    let (mut disk, mut head) = Disk::environment(backend, name, discard, dir)?;
+    let (mut disk, head) = Disk::environment(backend, name, discard, dir)?;
     let io = serve_disk(dir, &disk)?;
-    if let Some(internet) = network {
-        head.config.internet = internet;
-    }
     let config = head.config;
     let mut live = Live::new(config);
     seed(dir, &live.session)?;
     live.balloon = kvm();
 
-    let mut vm = launch(dir, &mut live, config.internet, None, || Ok(()))?;
+    let mut vm = launch(
+        dir,
+        &mut live,
+        network.unwrap_or(config.internet),
+        None,
+        || Ok(()),
+    )?;
     disk.check()?;
     disk.ready();
     let mut child = ChildGuard(guest_command(dir, &live.port, args, false).spawn()?);
@@ -545,6 +548,17 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
         let mut freezing = false;
         let mut result = (|| -> Result<usize> {
             disk.check()?;
+            if deleting {
+                if !stopped {
+                    vm.0.kill()?;
+                    vm.0.wait()?;
+                }
+                let mut h = head.lock().unwrap();
+                h.phase = Phase::Stopped;
+                h.tombstone(&backend.store)
+                    .with_context(|| format!("guest gone, deletion of {name}@{} unconfirmed, check inspect for a remaining claim", live.id))?;
+                return Ok(0);
+            }
             if action == "fork" || suspend {
                 ensure!(!stopped, "use stop to retry checkpoint");
                 if suspend {
@@ -591,10 +605,6 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                 checked(ssh(dir, &live.port).arg("sync").stdin(Stdio::null()))?;
             }
             let mut owner = head.lock().unwrap();
-            if deleting {
-                owner.tombstone(&backend.store)?;
-                return Ok(0);
-            }
             if !stop {
                 return owner.save(&mut disk, &save, home);
             }
@@ -616,7 +626,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
             live.state = "unconfirmed".into();
             let _ = record(&live);
         }
-        let done = stop && result.is_ok();
+        let done = stop && result.is_ok() || deleting && vm.0.try_wait()?.is_some();
         let response = match result {
             Ok(_) if deleting => format!("Deleted {name}"),
             Ok(_) if action == "fork" && live.state != "running" => {

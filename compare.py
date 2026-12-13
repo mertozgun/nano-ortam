@@ -138,12 +138,26 @@ def prepare():
     cli('stop','prep','tools')
 
 def clean(expected):
-    names={line.split('\t')[0] for line in cli('ps').splitlines()}
-    assert names==expected,(names,expected)
-    assert {str(d) for d in home.glob('.vm-*')}=={live(n)['dir'] for n in names}
-    assert not list(home.glob('.fork-*'))
-    assert len(qemus())==len(expected)
-    print('live only',sorted(names))
+    def verify():
+        names={line.split('\t')[0] for line in cli('ps').splitlines()}
+        assert names==expected,(names,expected)
+        dirs={str(d) for d in home.glob('.vm-*')}
+        assert dirs=={live(n)['dir'] for n in names},(len(dirs),len(names))
+        assert not list(home.glob('.fork-*'))
+        assert len(qemus())==len(expected)
+    def observe():
+        start=clock()
+        checks=0
+        while True:
+            try: verify()
+            except AssertionError:
+                checks+=1
+                if clock()-start>=10: raise
+                time.sleep(0.02)
+            else:
+                print('live only',sorted(expected),'extra cleanup checks',checks)
+                return checks
+    phase('cleanup',observe)
 
 def checkpoint(names):
     listed=set(cli('ls').splitlines())

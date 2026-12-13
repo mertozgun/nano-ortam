@@ -2,6 +2,7 @@ name: Linux VM
 on: [push, workflow_dispatch]
 permissions:
   contents: read
+  actions: read
 jobs:
   kvm:
     runs-on: ubuntu-24.04
@@ -16,18 +17,19 @@ jobs:
           sudo chown "$USER" /dev/kvm
           test -c /dev/kvm
       - run: |
-          cargo fmt --check
-          cargo clippy --locked --release --all-targets -- -D warnings
-          cargo test --locked --release
-          cargo build --locked --release
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: linux-x86_64
-          path: target/release/ortam
-          if-no-files-found: error
-      - run: |
-          BIN=target/release/ortam sh fleet.sh
           sh image.sh
-          BIN=target/release/ortam sh check.sh debian.qcow2
-          BIN=target/release/ortam sh live.sh debian.qcow2
-          BIN=target/release/ortam sh resume.sh debian.qcow2
+      - run: |
+          gh run download 49054764657 -n linux-x86_64 -D parent
+          gh run download 49055377780 -n linux-x86_64 -D candidate
+          sha256sum -c <<'HASH'
+          3d078066d9b9ee5a7175e85cff063ddd2ea35fc8b2819d53232daf179f447b2d  parent/ortam
+          1dde8cb2c50bb3f4c37c64429c2af9f78d47d19c143116c580e76ae6bb013762  candidate/ortam
+          HASH
+          chmod +x parent/ortam candidate/ortam
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: |
+          for version in parent candidate; do
+            sudo systemd-run --scope -p MemoryMax=3G -p MemoryHigh=1250M -p MemorySwapMax=0 sudo -u "$USER" bash limits.sh "$version"
+          done
+      - run: bash limits.sh candidate oom

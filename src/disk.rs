@@ -116,21 +116,65 @@ impl Backend {
         self.copy(name, &self.image(file)?, Config::default())
     }
     pub fn image(&self, file: &File) -> Result<Manifest> {
+        Frame::raw(file.try_clone()?)?.store(self)
+    }
+}
+
+pub struct Frame {
+    file: File,
+    manifest: Manifest,
+    changes: Vec<usize>,
+}
+impl Frame {
+    pub fn raw(file: File) -> Result<Self> {
         let len = file.metadata()?.len() as usize;
         ensure!(
             len > 0 && len.is_multiple_of(BLOCK) && len / BLOCK <= MAX_BLOCKS,
             "expected a disk aligned to 2 MiB, at most 128 GiB"
         );
-        let blocks = (0..len / BLOCK)
-            .into_par_iter()
-            .map(|i| self.upload(file, i, None))
-            .collect::<Result<Vec<_>>>()?;
-        Ok(Manifest {
-            version: 2,
-            arch: std::env::consts::ARCH.into(),
-            blocks,
-            hot: vec![],
+        let count = len / BLOCK;
+        Ok(Self {
+            file,
+            changes: (0..count).collect(),
+            manifest: Manifest {
+                version: 2,
+                arch: std::env::consts::ARCH.into(),
+                blocks: vec![None; count],
+                hot: vec![],
+            },
         })
+    }
+
+    pub fn freeze(mut self, dir: &Path) -> Result<Self> {
+        let scratch = tempfile::tempfile_in(dir)?;
+        scratch.set_len(self.file.metadata()?.len())?;
+        self.changes
+            .par_iter()
+            .try_for_each_init(Vec::new, |data, &i| {
+                copy_block(&self.file, &scratch, i, data)
+            })?;
+        self.file = scratch;
+        Ok(self)
+    }
+
+    pub fn store(mut self, backend: &Backend) -> Result<Manifest> {
+        self.upload(backend)?;
+        Ok(self.manifest)
+    }
+
+    fn upload(&mut self, backend: &Backend) -> Result<()> {
+        let updates = self
+            .changes
+            .par_iter()
+            .map(|&i| {
+                let known = self.manifest.blocks[i].as_deref();
+                Ok((i, backend.upload(&self.file, i, known)?))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        for (i, block) in updates {
+            self.manifest.blocks[i] = block;
+        }
+        Ok(())
     }
 }
 
@@ -766,64 +810,48 @@ impl Disk {
         self.update(dir, |_, _| Ok(()))?;
         Ok(self.saved.lock().unwrap().clone())
     }
+    pub fn frozen(&self, dir: &Path) -> Result<Frame> {
+        let saved = self.saved.lock().unwrap();
+        let state = self.state.lock().unwrap();
+        self.frame(&saved, &state)?.freeze(dir)
+    }
+
+    fn frame(&self, saved: &Manifest, state: &State) -> Result<Frame> {
+        self.check()?;
+        let mut manifest = saved.clone();
+        manifest.hot = state.hot.iter().copied().collect();
+        Ok(Frame {
+            manifest,
+            changes: state.dirty.iter().copied().collect(),
+            file: self.work.file.try_clone()?,
+        })
+    }
+
     fn update(
         &mut self,
         dir: &Path,
         commit: impl FnOnce(&Backend, &Manifest) -> Result<()>,
     ) -> Result<usize> {
-        let mut saved = self.saved.lock().unwrap();
-        self.check()?;
-        let mut next = saved.clone();
         let exclusive = Arc::get_mut(&mut self.state).is_some();
-        let copy = if exclusive {
-            self.work.file.try_clone()?
-        } else {
-            let scratch = tempfile::tempfile_in(dir)?;
-            scratch.set_len(self.size())?;
-            scratch
-        };
-        let mut frozen = Vec::new();
-        {
+        let mut saved = self.saved.lock().unwrap();
+        let mut frame = {
             let mut state = self.state.lock().unwrap();
-            self.check()?;
-            let mut data = Vec::new();
-            for &i in &state.dirty {
-                if !exclusive {
-                    copy_block(&self.work.file, &copy, i, &mut data)?;
-                }
-                frozen.push(i);
-            }
-            next.hot = state.hot.iter().copied().collect();
+            let frame = self.frame(&saved, &state)?;
+            let frame = if exclusive { frame } else { frame.freeze(dir)? };
             state.dirty.clear();
-        }
-        let backend = &self.work.backend;
-        let publish = || -> Result<()> {
-            let updates = frozen
-                .par_iter()
-                .map(|&i| {
-                    let slot = &self.work.slots[i];
-                    let known = slot.lock().unwrap().stored.clone();
-                    let block = backend.upload(&copy, i, known.as_deref())?;
-                    slot.lock().unwrap().stored = block.clone();
-                    Ok((i, block))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            for (i, b) in updates {
-                next.blocks[i] = b;
-            }
-            self.check()?;
-            commit(backend, &next)
+            frame
         };
-        match publish() {
-            Ok(()) => {
-                *saved = next;
-                Ok(frozen.len())
-            }
-            Err(e) => {
-                self.state.lock().unwrap().dirty.extend(frozen);
-                Err(e)
-            }
+        let backend = &self.work.backend;
+        let result = frame
+            .upload(backend)
+            .and_then(|_| self.check())
+            .and_then(|_| commit(backend, &frame.manifest));
+        if let Err(e) = result {
+            self.state.lock().unwrap().dirty.extend(frame.changes);
+            return Err(e);
         }
+        *saved = frame.manifest;
+        Ok(frame.changes.len())
     }
     fn transfer(
         &self,
@@ -1340,7 +1368,8 @@ mod tests {
         assert_eq!(count(), before);
         disk.write(pos, b"new!")?;
         assert_eq!(disk.save("parent", root)?, 2);
-        let mut branch = Disk::mapped(backend.clone(), frozen.store(&backend)?, root, Load::Resume)?;
+        let mut branch =
+            Disk::mapped(backend.clone(), frozen.store(&backend)?, root, Load::Resume)?;
         let mut bytes = [0; 4];
         branch.read(pos, &mut bytes)?;
         assert_eq!(&bytes, b"old!");

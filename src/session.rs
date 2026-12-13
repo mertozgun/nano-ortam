@@ -596,20 +596,27 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                     checked(ssh(dir, &live.port).arg("sync").stdin(Stdio::null()))?;
                 }
                 freezing = true;
-                return resume::freeze(dir, !suspend, || {
-                    let img =
-                        portable::Image::prepare(&ram, dir, &live, memory.as_mut(), &machine)?;
-                    if suspend {
-                        let mut h = head.lock().unwrap();
-                        conflict = h.suspend(&mut disk, home, img)?;
-                        h.phase = Phase::Stopped;
+                return resume::freeze(dir, |restart| {
+                    let frame = portable::Image::capture(dir, memory.as_ref(), !suspend)?;
+                    let branch = if suspend {
+                        None
                     } else {
+                        let branch = disk.frozen(dir)?;
+                        restart()?;
+                        Some(branch)
+                    };
+                    let img = portable::Image::prepare(&ram, dir, &live, frame, &machine)?;
+                    if let Some(branch) = branch {
                         captured = Some(serde_json::to_string(&(
-                            disk.snapshot(home)?,
+                            branch.store(&backend)?,
                             config,
                             Phase::Suspended(Box::new(img)),
                             &live.id,
                         ))?);
+                    } else {
+                        let mut h = head.lock().unwrap();
+                        conflict = h.suspend(&mut disk, home, img)?;
+                        h.phase = Phase::Stopped;
                     }
                     Ok(0)
                 });

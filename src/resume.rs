@@ -96,20 +96,17 @@ pub fn start(dir: &Path, source: Source, claim: impl FnOnce() -> Result<()>) -> 
     m.call("cont", json!({})).context("execution unconfirmed")?;
     Ok(())
 }
-pub fn freeze(dir: &Path, restart: bool, save: impl FnOnce() -> Result<usize>) -> Result<usize> {
+pub fn freeze(
+    dir: &Path,
+    save: impl FnOnce(&mut dyn FnMut() -> Result<()>) -> Result<usize>,
+) -> Result<usize> {
     let mut m = Monitor::open(dir)?;
     m.share_memory()?;
     let result = m
         .call("stop", json!({}))
         .and_then(|_| m.require_paused())
         .and_then(|_| m.migrate("migrate"))
-        .and_then(|_| save())
-        .and_then(|n| {
-            if restart {
-                m.call("cont", json!({}))?;
-            }
-            Ok(n)
-        });
+        .and_then(|_| save(&mut || m.call("cont", json!({})).map(|_| ())));
     if result.is_err() {
         drop(m);
         recover(dir)?;
@@ -185,7 +182,7 @@ fn failed_vm_cannot_publish_or_consume_a_checkpoint() -> Result<()> {
                 })
                 .unwrap_err()
             } else {
-                freeze(dir, true, || panic!("published failed VM")).unwrap_err()
+                freeze(dir, |_| panic!("published failed VM")).unwrap_err()
             };
             drop(UnixStream::connect(dir.join("qmp"))?);
             server.join().unwrap();

@@ -78,17 +78,43 @@ impl Image {
         ensure!(ram.size() == u64::from(memory) << 20, "wrong RAM size");
         Memory::open(dir, ram)
     }
+    pub fn capture(dir: &Path, mapped: Option<&Memory>, restart: bool) -> Result<disk::Frame> {
+        #[cfg(target_os = "linux")]
+        if let Some(m) = mapped {
+            fs::File::options()
+                .read(true)
+                .write(true)
+                .open(dir.join("memory"))?
+                .sync_all()?;
+            return m.disk.frozen(dir);
+        }
+        let path = dir.join("memory");
+        #[cfg(target_os = "macos")]
+        {
+            let _ = mapped;
+            if restart {
+                let copy = dir.join("paused");
+                fs::copy(path, &copy)?;
+                let file = fs::File::open(&copy)?;
+                fs::remove_file(copy)?;
+                return disk::Frame::raw(file);
+            }
+        }
+        let ram = disk::Frame::raw(fs::File::open(path)?)?;
+        #[cfg(target_os = "linux")]
+        if restart {
+            return ram.freeze(dir);
+        }
+        Ok(ram)
+    }
     pub fn prepare(
         backend: &Backend,
         dir: &Path,
         live: &Live,
-        mapped: Option<&mut Memory>,
+        frame: disk::Frame,
         machine: &str,
     ) -> Result<Self> {
-        let memory = match mapped {
-            Some(m) => m.snapshot(dir, backend)?,
-            None => backend.image(&fs::File::open(dir.join("memory"))?)?,
-        };
+        let memory = frame.store(backend)?;
         let files = FILES.map(|_| format!("pages/{}", disk::id()));
         FILES
             .into_par_iter()
@@ -117,9 +143,6 @@ impl Memory {
     fn open(dir: &Path, ram: Disk) -> Result<Self> {
         ram.materialize(&fs::File::create(dir.join("memory"))?)?;
         Ok(Self)
-    }
-    fn snapshot(&mut self, dir: &Path, backend: &Backend) -> Result<Manifest> {
-        backend.image(&fs::File::open(dir.join("memory"))?)
     }
     pub fn ready(&self) {}
     pub fn check(&self) -> Result<()> {
@@ -170,14 +193,6 @@ impl Memory {
         }
         std::os::unix::fs::symlink("pages/memory", dir.join("memory"))?;
         Ok(memory)
-    }
-    fn snapshot(&mut self, dir: &Path, _backend: &Backend) -> Result<Manifest> {
-        fs::File::options()
-            .read(true)
-            .write(true)
-            .open(dir.join("memory"))?
-            .sync_all()?;
-        self.disk.snapshot(dir)
     }
     pub fn ready(&self) {
         self.disk.ready()

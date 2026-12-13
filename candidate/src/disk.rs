@@ -226,7 +226,7 @@ pub enum Phase {
 type Record = (Manifest, Config, Phase);
 
 pub struct Head {
-    initial: Option<Record>,
+    initial: Option<Manifest>,
     pub config: Config,
     depth: u8,
     pub phase: Phase,
@@ -234,18 +234,36 @@ pub struct Head {
     revision: u64,
 }
 impl Head {
+    fn revision(key: &str) -> Result<u64> {
+        let n = key.parse::<u64>().context("invalid revision")?;
+        ensure!(
+            key == format!("{n:020}") && n < u64::MAX,
+            "invalid revision"
+        );
+        Ok(n)
+    }
     pub fn read(store: &Store, name: &str) -> Result<Self> {
         let directory = format!("env-{name}");
-        let revision = match store.first(&directory)? {
-            Some(key) => {
-                let n = key.parse::<u64>().context("invalid revision")?;
-                ensure!(
-                    key == format!("{n:020}") && n < u64::MAX,
-                    "invalid revision"
-                );
-                n
+        let mut selected = store.first(&directory)?;
+        let (revision, bytes) = loop {
+            let Some(key) = selected else {
+                break (u64::MAX, None);
+            };
+            match store.get(&format!("{directory}/{key}")) {
+                Ok(data) => break (Self::revision(&key)?, Some(data)),
+                Err(error)
+                    if !store.remote()
+                        && error
+                            .downcast_ref::<std::io::Error>()
+                            .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+                {
+                    selected = store.first(&directory)?;
+                    if selected.as_ref().is_none_or(|next| next >= &key) {
+                        return Err(error);
+                    }
+                }
+                Err(error) => return Err(error),
             }
-            None => u64::MAX,
         };
         let mut head = Self {
             directory,
@@ -255,8 +273,7 @@ impl Head {
             config: Config::default(),
             phase: Phase::Stopped,
         };
-        if let Some(key) = head.current() {
-            let bytes = store.get(&key)?;
+        if let Some(bytes) = bytes {
             let record: Record = match bytes.as_slice() {
                 b"null" => return Ok(head),
                 [0, n @ 1..=MAX_DELTAS, ..] => {
@@ -272,23 +289,29 @@ impl Head {
                 _ => serde_json::from_slice(&bytes)?,
             };
             head.config = record.1;
-            head.initial = Some(record);
+            head.initial = Some(record.0);
+            head.phase = record.2;
         }
         Ok(head)
     }
     pub fn state(&self) -> Option<&'static str> {
-        self.initial.as_ref().map(|(_, _, phase)| match phase {
+        self.initial.as_ref().map(|_| match self.phase {
             Phase::Running(_) => "claimed",
             Phase::Stopped => "stopped",
             Phase::Suspended(_) => "suspended",
         })
     }
     pub fn delete(&self, store: &Store) -> Result<()> {
-        match self.initial.as_ref().map(|r| &r.2) {
+        match self.initial.as_ref().map(|_| &self.phase) {
             None => Ok(()),
             Some(Phase::Running(_)) => anyhow::bail!("computer claimed, stop it before deleting"),
-            Some(_) => store.put(&self.next()?, b"null"),
+            Some(_) => self.tombstone(store),
         }
+    }
+    pub fn tombstone(&self, store: &Store) -> Result<()> {
+        store.put(&self.next()?, b"null")?;
+        self.retire(store);
+        Ok(())
     }
     pub fn current(&self) -> Option<String> {
         (self.revision != u64::MAX).then(|| format!("{}/{:020}", self.directory, self.revision))
@@ -322,14 +345,15 @@ impl Head {
     ) -> Result<(Disk, Phase)> {
         let store = &backend.store;
         let depth = self.depth;
-        let (_, _, phase) = self.initial.as_ref().context("no computer to recover")?;
-        if !recover && let Phase::Running(token) = phase {
+
+        if !recover && let Phase::Running(token) = &self.phase {
             ensure!(
                 home.join(format!("pending/{token}")).try_exists()?,
                 "computer already claimed; fence the runner before disk recovery"
             );
         }
-        let (mut manifest, _, mut state) = self.initial.take().unwrap();
+        let mut manifest = self.initial.take().context("no computer to recover")?;
+        let mut state = std::mem::replace(&mut self.phase, Phase::Stopped);
         if recover {
             ensure!(!matches!(state, Phase::Stopped), "computer already stopped");
             state = Phase::Stopped;

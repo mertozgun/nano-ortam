@@ -1,8 +1,11 @@
 import concurrent.futures as cf
+import threading,monitor,atexit
 import json, os, secrets, shutil, subprocess as sp, sys, tempfile, time
 from pathlib import Path as P
 
 root=P(tempfile.mkdtemp(dir='/tmp'))
+threading.Thread(target=monitor.monitor,args=(root,),daemon=True).start()
+atexit.register(monitor.logs,root)
 key=root/'key'
 key.write_text(secrets.token_hex(32))
 os.environ['ORTAM_KEY_FILE']=str(key)
@@ -55,6 +58,9 @@ def batch(names,label,fn):
         output=fn(n)
         return clock()-start,output.decode() if isinstance(output,bytes) else output
     start=clock()
+    print('start',binary,len(names),label,start)
+    with open('results-times.jsonl','a') as f:
+        print(json.dumps([binary,len(names),label,start]),file=f)
     before=cpu()
     with cf.ThreadPoolExecutor(len(names)) as pool:
         results=list(pool.map(one,names))
@@ -107,10 +113,10 @@ def trial(count):
         task('verify',lambda n:command(n,'python3','-c',"import sqlite3; c=sqlite3.connect('tasks.db'); assert c.execute('select count(*) from t').fetchone()==(300,); assert c.execute('pragma integrity_check').fetchone()==('ok',)"))
     task('stop',lambda n:run('stop',n))
 
-use('seed',sys.argv[1])
+use('seed','./old')
 batch(['prep'],'prepare',lambda _:prepare())
 seed=store
-for count in (1,4,8):
+for count in map(int,os.getenv('COUNTS','1,4,8').split(',')):
     use('empty','native')
     trial(count)
     programs=sys.argv[1:]

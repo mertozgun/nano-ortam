@@ -81,7 +81,7 @@ fn bind(path: &Path, name: &str, host: &str) -> Result<String> {
 fn owner(hosts: &[&str], args: &[String]) -> Result<String> {
     let cmd = args[0].as_str();
     ensure!(cmd != "import", "import the image on a runner");
-    if matches!(cmd, "run" | "ls" | "inspect" | "delete") {
+    if matches!(cmd, "run" | "ls" | "inspect") {
         return choose(hosts);
     }
     ensure!(
@@ -113,7 +113,7 @@ fn owner(hosts: &[&str], args: &[String]) -> Result<String> {
         "owner of {name} is outside this pool"
     );
     if cmd == "fork" {
-        let (_, children) = session::branches(name, &args[2..])?;
+        let (_, children, _) = session::branches(name, &args[2..])?;
         for child in children {
             if let Ok(owner) = fs::read_to_string(path.join(child)) {
                 ensure!(owner == host, "{child} belongs to another runner");
@@ -171,6 +171,40 @@ pub fn route(args: &[String]) -> Result<ExitCode> {
             _ => args,
         };
         ensure!(!remote.is_empty(), "{}", session::HELP);
+        if let [cmd, names @ ..] = remote
+            && cmd == "delete"
+            && !names.is_empty()
+        {
+            for name in names {
+                session::valid(name)?;
+            }
+            for name in names {
+                let guard = session::lock(root, name)?;
+                guard.lock()?;
+                let record = root.join("owners").join(name);
+                let host = if record.try_exists()? {
+                    fs::read_to_string(&record)?
+                } else {
+                    choose(&hosts)?
+                };
+                ensure!(
+                    hosts.contains(&host.as_str()),
+                    "owner of {name} is outside this pool"
+                );
+                ensure!(
+                    ssh(&host, false)
+                        .arg(format!("ortam delete '{name}'"))
+                        .status()?
+                        .success(),
+                    "deletion of {name} unconfirmed"
+                );
+                if record.try_exists()? {
+                    fs::remove_file(record)?;
+                    fs::File::open(root.join("owners"))?.sync_all()?;
+                }
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
         if remote == ["ps"] {
             let rows: Vec<_> = hosts.par_iter().map(|host| probe(host)).collect();
             for list in rows.iter().flatten() {

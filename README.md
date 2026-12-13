@@ -3,10 +3,12 @@
 Give an agent a Linux computer with a permanent name. Join it, leave it running or put it away. [Set up Ortam](#first-run) once.
 
 ```sh
-ortam up dev
+ortam up dev --internet
 ortam exec dev
 # Exit the shell or detach from tmux.
 ortam suspend dev
+ortam fork dev --offline trial
+ortam delete trial
 ortam up dev
 ```
 
@@ -32,6 +34,8 @@ Preview prints one local URL on stdout. Keep the command running. It forwards up
 Use a trusted workstation and trusted guests. Other local clients can reach loopback ports. A preview gives access to everything served on that port. Use a separate browser profile without sensitive cookies. Never expose the listener publicly.
 
 ## First run
+
+**0.16 requires a fresh store and working directory.** Finish old sessions with the matching release and export any files you need first. Never mix versions in one store.
 
 Use trusted images, runners and workloads in one trust domain. The guest has sudo. Allow several GiB of free space.
 
@@ -80,12 +84,14 @@ ortam up review --from winner
 
 | Command | What it does |
 | --- | --- |
-| `up dev` | Resume a suspension or boot the latest disk. New names start from `base`. |
+| `up dev` | Check a running computer, resume a suspension or boot the latest disk. New names start from `base`. |
 | `up prep --ephemeral` | Use a fresh name. Plain stop discards everything. Use `stop prep SAVE` to keep files. No suspend or fork. |
 | `exec dev -- COMMAND` | Work in the live VM. Even a failed command can leave useful edits. |
 | `save dev draft` | Save files and keep running. Open a copy with `up review --from draft`. |
 | `stop dev [SAVE]` | Shut down and commit files. Processes end. |
 | `suspend dev` | Pause work and release the VM. The name now holds files, memory and device state. |
+| `inspect dev` | Read JSON with the durable state, configuration and revision. A claim alone cannot prove liveness. |
+| `delete a b` | Shut down and remove each named computer. Saves and local templates remain. Shared storage is not erased. |
 | `run dev -- COMMAND` | Run on a stopped or new computer. Commit only on success. |
 | `run --from draft -- COMMAND` | Test a copy. Throw away all writes. |
 
@@ -93,38 +99,41 @@ Use lowercase names with digits, dots, underscores or hyphens. Start with a lett
 
 **For repeated calls, use `exec dev -- COMMAND`.** Each command starts a new process. Bare `exec dev` joins the shared shell when tmux is installed. Timers, background work and connections continue while the VM runs. Ortam never infers that a quiet guest is safe to pause.
 
-**For isolated jobs, use run.** Stop the computer first. A running or suspended computer rejects named jobs. Standard input, output, error and status pass through. Reserve 125 for runner errors and 255 for SSH failures. Lost replies leave completion uncertain. Check results before replaying side effects.
+**For isolated jobs, use run.** Stop the computer first. Jobs inherit the computer’s settings. Use `run --offline dev -- COMMAND` or `run --internet --from draft -- COMMAND` for a one-off override. A running or suspended computer rejects named jobs. Standard input, output, error and status pass through. Reserve 125 for runner errors and 255 for SSH failures. Lost replies leave completion uncertain. Check results before replaying side effects.
 
 ```sh
 git archive HEAD | ortam run ci -- sh -ec 'tar -xf - && python3 -m unittest discover'
 ```
 
+Deletion proceeds one name at a time. After a lost reply check `inspect` and `ps` before retrying. Reusing a name starts fresh. A later delete by name affects the replacement.
+
 Concurrent writers starting from the same disk compete for one next revision. Only one can win. A conflicting live save can still be recovered by its printed save name. Check `ls` before relying on it.
 
 ## Resource limits and recovery
 
-- `up` defaults to `--memory 1024 --cpus 2` and restricted networking. `--internet` also exposes host-reachable services, potentially including metadata. Enable it only for trusted work.
-- On KVM, isolated jobs and internet-enabled guests report unused pages to the host. Offline live computers retain fork support. Private memory copies must keep their pages intact.
+- New computers start with 1,024 MiB, two CPUs and restricted networking. Set even `--memory` in MiB and `--cpus` on a new or stopped computer. Settings survive shutdown, suspend and disk recovery.
+- Use `--internet` or `--offline` on boot, wake or fork. Forks inherit the parent policy by default. **Internet access can also reach private services and host metadata.** Use trusted workloads only. Reconnect external sessions after wake or fork.
+- KVM jobs and internet boots report unused pages. A memory image keeps its virtual devices even if its network policy changes. Workers with page reporting need separate writable RAM.
 - A persistent VM waits for the store on every dirty disk flush. Use a durable filesystem on independent storage for databases. **S3 is expensive for frequent commits.** A single SQLite transaction can require several round trips and several small objects. A local directory on a disposable disk dies with that disk.
 - A successful `exec` can leave data buffered in Linux. Use application transactions with full synchronization or `fsync` files and their containing directories. `ortam write` syncs the destination filesystem. A failed command can leave durable edits. Stop applications for a consistent backup. Only `suspend` preserves processes.
 - A failed disk flush can end the session. Check `$ORTAM_HOME/NAME.log` and the recovered data before retrying. An unconfirmed write may have reached storage. For `unsaved`, fix storage and follow the printed retry command.
 - Each flush stores compressed changes in 4 KiB pages. More than 4,096 changed pages or a full chain of 128 records forces a synchronous checkpoint of dirty 2 MiB blocks. Sparse writes can make this slow. Directory stores reclaim superseded change records after publication. S3 retains them. Full revisions and unique blocks accumulate on both.
 - After runner loss, rely only on confirmed commits. Disk reads fetch compressed 2 MiB blocks on demand. Keep storage reachable. A read failure can end a session. S3 reads can cache disk blocks locally. Monitor space and object counts. There is no general garbage collector. Preserve all revisions, blocks and claims. Protect runner storage with encryption. Working files, keys and RAM can be plaintext.
-- Suspend needs scratch space for RAM and the working disk. Use even MiB sizes. Background work pauses and external connections can break. Reconnect clients after wake. To change resources or networking, stop and boot again.
+- Suspend needs scratch space for RAM and the working disk. Use even MiB sizes. Background work pauses and external connections can break. Reconnect clients after wake. Stop before resizing.
 
-## Branch a running computer
+## Fork a computer
 
 ```sh
 ortam fork dev left right
-ortam exec left -- sh -c 'echo left > note'
-ortam exec right -- cat note
+ortam fork left --offline experiment
+ortam delete right experiment
 ```
 
-The parent pauses once. Each child inherits the open processes and unsaved files. Writes stay independent. Use a running parent without internet. Forking after wake can read the entire memory image. Allow space for every copy and a temporary snapshot. Check `ps` after partial failure. Successful siblings keep running.
+A running parent pauses once. A suspended parent stays asleep. Both pass processes and unsaved files to independent children. A stopped parent gives each child a fresh boot from its disk. Forking after wake can read the entire memory image. Allow space for every copy and a temporary snapshot. Check `ps` after partial failure. Successful siblings keep running.
 
-For throwaway attempts use `fork dev --ephemeral a b`. Or capture once with `template dev` and reuse with `fork dev --from-template a b` even after stopping dev. Both paths share frozen memory. Temporary workers keep writes on the runner. Plain `stop a` or guest shutdown discards edits. Use `stop b winner` to keep a disk save.
+For throwaway attempts use `fork dev --ephemeral a b`. Or capture once with `template dev` and reuse with `fork dev --from-template a b` even after stopping dev. Temporary forks from a live parent or template can share frozen memory when page reporting is off. Temporary workers keep writes on the runner. Plain `stop a` or guest shutdown discards edits. Use `stop b winner` to keep a disk save.
 
-Forks inherit credentials, application randomness, identities and connections. Linux reseeding requires Python 3 and happens after processes can run. Use fresh boots across identities. Protect `$ORTAM_HOME/dev.template` and any interrupted `.fork-*` copies. Keep templates unchanged during use and retire them before upgrades.
+Memory forks duplicate credentials, application randomness and process state. Linux may retain stale sockets. Linux reseeding requires Python 3 and happens after processes can run. Use fresh boots across identities. Protect `$ORTAM_HOME/dev.template` and any interrupted `.fork-*` copies. Keep templates unchanged during use and retire them before upgrades.
 
 ## Optional desktop
 

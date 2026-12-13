@@ -10,7 +10,7 @@ pub(crate) const FILES: [&str; 4] = ["client", "known", "seed.iso", "devices"];
 #[derive(Serialize, Deserialize)]
 pub struct Image {
     version: u8,
-    pub config: (u32, u32, bool),
+    pub balloon: bool,
     machine: String,
     memory: Manifest,
     files: [String; 4],
@@ -53,7 +53,7 @@ pub fn machine() -> Result<String> {
 }
 
 impl Image {
-    pub fn stage(self, backend: &Backend, dir: &Path) -> Result<Memory> {
+    pub fn stage(self, backend: &Backend, dir: &Path, memory: u32) -> Result<Memory> {
         ensure!(
             self.version == 1 && self.machine == machine()?,
             "incompatible snapshot, QEMU or CPU"
@@ -73,17 +73,13 @@ impl Image {
                 Ok(())
             })?;
         let ram = Disk::mapped(backend.clone(), self.memory, dir, disk::Load::Memory)?;
-        ensure!(
-            ram.size() == u64::from(self.config.0) << 20,
-            "wrong RAM size"
-        );
+        ensure!(ram.size() == u64::from(memory) << 20, "wrong RAM size");
         Memory::open(dir, ram)
     }
     pub fn prepare(
         backend: &Backend,
         dir: &Path,
         live: &Live,
-        internet: bool,
         mapped: Option<&mut Memory>,
         machine: &str,
     ) -> Result<Self> {
@@ -103,7 +99,7 @@ impl Image {
             })?;
         Ok(Self {
             version: 1,
-            config: (live.memory, live.cpus, internet),
+            balloon: live.balloon,
             machine: machine.into(),
 
             memory,

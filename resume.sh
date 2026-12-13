@@ -10,7 +10,7 @@ cleanup() {
   ORTAM_STORE="$d/isolate" ORTAM_HOME="$d/recovery" "$bin" stop three >/dev/null 2>&1 || true
   chmod 700 "$ORTAM_HOME/pending" 2>/dev/null || true
   chmod 700 "$ORTAM_STORE/blocks" 2>/dev/null || true
-  for vm in afterwake online dev a b c one two three result history earlier; do "$bin" stop "$vm" >/dev/null 2>&1 || true; done
+  for vm in copy nested afterwake online dev a b c one two three result history earlier; do "$bin" stop "$vm" >/dev/null 2>&1 || true; done
   if [ "$result" -ne 0 ]; then find "$d" -name '*.log' -exec tail -20 {} \; ; fi
   rm -rf "$d"
 }
@@ -100,6 +100,7 @@ for mode in '' --ephemeral; do
   grep -q 'computer already exists' "$d/conflict"
 done
 "$bin" stop one
+"$bin" save dev before-workers
 before=$("$bin" ls)
 find "$ORTAM_STORE" -type f ! -path "$ORTAM_STORE/env-dev/*" | sort >"$d/files"
 mkdir "$d/inject"
@@ -226,6 +227,23 @@ for n in 2 3 4 5; do
   test -z "$("$bin" ps)"
   if "$bin" exec dev -- true; then exit 1; fi
   if [ "$n" = 2 ]; then
+    "$bin" inspect dev >"$d/suspended"
+    "$bin" fork dev --ephemeral copy
+    test "$("$bin" exec copy -- cat sequence)" = 2
+    "$bin" delete copy
+    test -z "$(find "$ORTAM_HOME" -name '.vm-*')"
+    if "$bin" fork ../dev copy; then exit 1;fi
+    "$bin" fork dev --internet copy
+    "$bin" exec copy -- cmp before /proc/sys/kernel/random/boot_id
+    "$bin" fork copy --offline nested
+    test "$("$bin" exec nested -- cat sequence)" = 2
+    test "$("$bin" exec copy -- cat /run/ortam-id)" != "$("$bin" exec nested -- cat /run/ortam-id)"
+    "$bin" inspect copy | python3 -c 'import json,sys; assert json.load(sys.stdin)["config"]["internet"]'
+    "$bin" inspect nested | python3 -c 'import json,sys; assert not json.load(sys.stdin)["config"]["internet"]'
+    "$bin" delete nested copy
+    test -z "$("$bin" ps)"
+    "$bin" inspect dev | cmp "$d/suspended" -
+    if "$bin" inspect nested; then exit 1; fi
     openssl rand -hex 32 >"$d/wrong"
     if ORTAM_KEY_FILE="$d/wrong" "$bin" up dev; then exit 1; fi
     sleep 4

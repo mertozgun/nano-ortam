@@ -186,6 +186,16 @@ fn confirmed(mut child: ChildGuard, deadline: Instant) -> Result<bool> {
     }
 }
 
+fn kvm() -> bool {
+    cfg!(target_os = "linux") && Path::new("/dev/kvm").exists()
+}
+
+impl Live {
+    fn private_memory(&self) -> bool {
+        self.ephemeral && !self.balloon
+    }
+}
+
 fn launch(
     dir: &Path,
     live: &mut Live,
@@ -205,7 +215,7 @@ fn launch(
     } else {
         let mut vm = Command::new("setpriv");
         vm.args(["--pdeathsig", "TERM", &system]);
-        if Path::new("/dev/kvm").exists() {
+        if kvm() {
             (vm, "kvm", "host")
         } else {
             let _ = writeln!(
@@ -222,7 +232,7 @@ fn launch(
     let resuming = matches!(source, Some(resume::Source::Branch | resume::Source::Wake));
     let branch = matches!(source, Some(resume::Source::Branch));
     if !live.ephemeral || branch {
-        let mapping = if live.ephemeral {
+        let mapping = if live.private_memory() {
             "share=off,readonly=on,rom=off"
         } else {
             "share=on"
@@ -243,7 +253,8 @@ fn launch(
             qemu.args(["-incoming", "defer"]);
         }
     }
-    if accel == "kvm" && (internet || (live.ephemeral && !branch)) {
+    if live.balloon {
+        ensure!(accel == "kvm", "this memory image requires KVM");
         qemu.args(["-device", "virtio-balloon-pci,free-page-reporting=on"]);
     }
     live.port = port.clone();

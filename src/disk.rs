@@ -200,6 +200,22 @@ pub struct Disk {
     state: Arc<Mutex<State>>,
     saved: Arc<Mutex<Manifest>>,
 }
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub struct Config {
+    pub memory: u32,
+    pub cpus: u32,
+    pub internet: bool,
+}
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            memory: 1024,
+            cpus: 2,
+            internet: false,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub enum Phase {
     Stopped,
@@ -207,38 +223,101 @@ pub enum Phase {
     Suspended(Box<crate::portable::Image>),
 }
 
+type Record = (Manifest, Config, Phase);
+
 pub struct Head {
+    initial: Option<Manifest>,
+    pub config: Config,
     depth: u8,
     pub phase: Phase,
     directory: String,
     revision: u64,
 }
 impl Head {
+    fn revision(key: &str) -> Result<u64> {
+        let n = key.parse::<u64>().context("invalid revision")?;
+        ensure!(
+            key == format!("{n:020}") && n < u64::MAX,
+            "invalid revision"
+        );
+        Ok(n)
+    }
     pub fn read(store: &Store, name: &str) -> Result<Self> {
         let directory = format!("env-{name}");
-        let revision = match store.first(&directory)? {
-            Some(key) => {
-                let n = key.parse::<u64>().context("invalid revision")?;
-                ensure!(
-                    key == format!("{n:020}") && n < u64::MAX,
-                    "invalid revision"
-                );
-                n
+        let mut selected = store.first(&directory)?;
+        let (revision, bytes) = loop {
+            let Some(key) = selected else {
+                break (u64::MAX, None);
+            };
+            match store.get(&format!("{directory}/{key}")) {
+                Ok(data) => break (Self::revision(&key)?, Some(data)),
+                Err(error)
+                    if !store.remote()
+                        && error
+                            .downcast_ref::<std::io::Error>()
+                            .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+                {
+                    selected = store.first(&directory)?;
+                    if selected.as_ref().is_none_or(|next| next >= &key) {
+                        return Err(error);
+                    }
+                }
+                Err(error) => return Err(error),
             }
-            None => u64::MAX,
         };
-        Ok(Self {
+        let mut head = Self {
             directory,
             depth: 0,
             revision,
+            initial: None,
+            config: Config::default(),
             phase: Phase::Stopped,
+        };
+        if let Some(bytes) = bytes {
+            let record: Record = match bytes.as_slice() {
+                b"null" => return Ok(head),
+                [0, n @ 1..=MAX_DELTAS, ..] => {
+                    ensure!(
+                        revision < u64::MAX - u64::from(*n),
+                        "invalid revision chain"
+                    );
+                    head.depth = *n;
+                    let record: Record = serde_json::from_slice(&store.get(&head.basis())?)?;
+                    ensure!(matches!(record.2, Phase::Running(_)), "unexpected delta");
+                    record
+                }
+                _ => serde_json::from_slice(&bytes)?,
+            };
+            head.config = record.1;
+            head.initial = Some(record.0);
+            head.phase = record.2;
+        }
+        Ok(head)
+    }
+    pub fn state(&self) -> Option<&'static str> {
+        self.initial.as_ref().map(|_| match self.phase {
+            Phase::Running(_) => "claimed",
+            Phase::Stopped => "stopped",
+            Phase::Suspended(_) => "suspended",
         })
+    }
+    pub fn delete(&self, store: &Store) -> Result<()> {
+        match self.initial.as_ref().map(|_| &self.phase) {
+            None => Ok(()),
+            Some(Phase::Running(_)) => anyhow::bail!("computer claimed, stop it before deleting"),
+            Some(_) => self.tombstone(store),
+        }
+    }
+    pub fn tombstone(&self, store: &Store) -> Result<()> {
+        store.put(&self.next()?, b"null")?;
+        self.retire(store);
+        Ok(())
     }
     pub fn current(&self) -> Option<String> {
         (self.revision != u64::MAX).then(|| format!("{}/{:020}", self.directory, self.revision))
     }
     pub fn base(&self, from: Option<&str>) -> Result<String> {
-        match (from, self.current()) {
+        match (from, self.initial.as_ref().map(|_| self.key(0))) {
             (Some(_), Some(_)) => anyhow::bail!("computer already exists, choose a new name"),
             (None, Some(key)) => Ok(key),
             (save, None) => Ok(save.unwrap_or("base").to_owned()),
@@ -265,34 +344,23 @@ impl Head {
         recover: bool,
     ) -> Result<(Disk, Phase)> {
         let store = &backend.store;
-        let latest = store.get(&self.current().context("no computer to recover")?)?;
-        let depth = match latest.as_slice() {
-            [0, n @ 1..=MAX_DELTAS, ..] => *n,
-            _ => 0,
-        };
-        ensure!(
-            self.revision < u64::MAX - u64::from(depth),
-            "invalid revision chain"
-        );
-        let (mut manifest, mut state): (Manifest, Phase) = if depth == 0 {
-            serde_json::from_slice(&latest)?
-        } else {
-            serde_json::from_slice(&store.get(&self.key(depth))?)?
-        };
-        ensure!(
-            depth == 0 || matches!(state, Phase::Running(_)),
-            "unexpected delta"
-        );
+        let depth = self.depth;
+
+        if !recover && let Phase::Running(token) = &self.phase {
+            ensure!(
+                home.join(format!("pending/{token}")).try_exists()?,
+                "computer already claimed; fence the runner before disk recovery"
+            );
+        }
+        let mut manifest = self.initial.take().context("no computer to recover")?;
+        let mut state = std::mem::replace(&mut self.phase, Phase::Stopped);
         if recover {
             ensure!(!matches!(state, Phase::Stopped), "computer already stopped");
             state = Phase::Stopped;
         } else if let Phase::Running(token) = state {
             let pending = format!("pending/{token}");
-            ensure!(
-                home.join(&pending).try_exists()?,
-                "computer already claimed; fence the runner before disk recovery"
-            );
-            (manifest, state) = serde_json::from_slice(&store.pending(home).get(&pending)?)?;
+            (manifest, self.config, state) =
+                serde_json::from_slice(&store.pending(home).get(&pending)?)?;
         }
         let load = if matches!(state, Phase::Suspended(_)) {
             Load::Resume
@@ -306,13 +374,7 @@ impl Head {
             for batch in history.chunks(8) {
                 let records = batch
                     .par_iter()
-                    .map(|&back| {
-                        if back == 0 {
-                            Ok(latest.clone())
-                        } else {
-                            store.get(&self.key(back))
-                        }
-                    })
+                    .map(|&back| store.get(&self.key(back)))
                     .collect::<Result<Vec<_>>>()?;
                 for (&back, data) in batch.iter().zip(records) {
                     ensure!(data.starts_with(&[0, depth - back]), "broken disk history");
@@ -332,7 +394,6 @@ impl Head {
             disk.state.lock().unwrap().ready = false;
             disk.snapshot(dir)?;
         }
-        self.depth = depth;
         Ok((disk, state))
     }
     fn flush(&mut self, disk: &mut Disk) -> Result<()> {
@@ -368,7 +429,7 @@ impl Head {
     fn publish(&mut self, backend: &Backend, manifest: &Manifest) -> Result<()> {
         backend.store.put(
             &self.next()?,
-            &serde_json::to_vec(&(manifest, &self.phase))?,
+            &serde_json::to_vec(&(manifest, self.config, &self.phase))?,
         )?;
         self.retire(&backend.store);
         self.revision -= 1;
@@ -419,7 +480,8 @@ impl Head {
         let key = format!("pending/{token}");
         let mut unconfirmed = None;
         disk.update(home, |backend, manifest| {
-            let data = serde_json::to_vec(&(manifest, Phase::Suspended(Box::new(image))))?;
+            let data =
+                serde_json::to_vec(&(manifest, self.config, Phase::Suspended(Box::new(image))))?;
             let local = backend.store.pending(home).put(&key, &data);
             if let Err(e) = &local
                 && !e.is::<crate::store::Linked>()
@@ -478,7 +540,7 @@ impl Disk {
         };
         let bytes = backend.store.get(&key)?;
         let m = if name.contains('/') {
-            serde_json::from_slice::<(Manifest, Phase)>(&bytes)?.0
+            serde_json::from_slice::<Record>(&bytes)?.0
         } else {
             serde_json::from_slice(&bytes)?
         };
@@ -497,7 +559,7 @@ impl Disk {
     ) -> Result<(Self, Head)> {
         let mut head = Head::read(&backend.store, name)?;
         let base = head.base(from)?;
-        let disk = if head.current().is_some() {
+        let disk = if head.initial.is_some() {
             let (disk, state) = head.load(&backend, dir, dir, false)?;
             ensure!(
                 matches!(state, Phase::Stopped),
@@ -1261,6 +1323,29 @@ mod tests {
             reopened.read(at, &mut bytes)?;
             assert_eq!(&bytes, expected);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn deleted_names_do_not_accept_stale_writers() -> Result<()> {
+        let (dir, backend, _) = fixture()?;
+        let root = dir.path();
+        let open = || Disk::environment(backend.clone(), "job", None, root);
+        let read = || Head::read(&backend.store, "job");
+        let (mut disk, mut first) = open()?;
+        first.config.memory = 768;
+        disk.commit(first, root)?;
+        let (mut stale, head) = open()?;
+        assert_eq!(head.config.memory, 768);
+        let old = read()?;
+        old.delete(&backend.store)?;
+        assert!(read()?.state().is_none());
+        let (mut fresh, new) = open()?;
+        assert_eq!(new.config.memory, 1024);
+        fresh.commit(new, root)?;
+        assert!(stale.commit(head, root).is_err());
+        assert!(old.delete(&backend.store).is_err());
+        assert_eq!(read()?.state(), Some("stopped"));
         Ok(())
     }
 

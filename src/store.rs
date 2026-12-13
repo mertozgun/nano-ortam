@@ -78,6 +78,18 @@ impl Store {
         matches!(*self.backend, Backend::Remote(_))
     }
 
+    pub fn identity(&self) -> Result<String> {
+        use std::os::unix::fs::MetadataExt;
+        let location = match &*self.backend {
+            Backend::Local(path) => {
+                let meta = fs::metadata(path)?;
+                format!("local/{}/{}", meta.dev(), meta.ino())
+            }
+            Backend::Remote(s3) => format!("{}{}", s3.bucket_url, s3.prefix),
+        };
+        Ok(self.block_id(location.as_bytes()))
+    }
+
     pub fn block_id(&self, bytes: &[u8]) -> String {
         let mut mac = self.address.clone();
         mac.update(bytes);

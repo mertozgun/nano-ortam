@@ -49,6 +49,11 @@ test "$(cat "$d/owners/dev")" = b
 test "$(cat "$d/owners/attempt")" = a
 "$bin" stop dev
 test ! -e "$d/owners/dev"
+if RESULT=255 "$bin" delete left; then exit 1; fi
+test "$(cat "$d/owners/left")" = a
+"$bin" delete left right
+test ! -e "$d/owners/left"
+test ! -e "$d/owners/right"
 export ORTAM_POOL=$(python3 -c 'print(",".join(f"h{i}" for i in range(100)))')
 : >"$TRACE"
 "$bin" up one

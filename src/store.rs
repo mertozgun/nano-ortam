@@ -106,20 +106,35 @@ impl Store {
         Ok(())
     }
 
-    pub fn open() -> Result<Self> {
-        let path = setting("ORTAM_STORE")?;
-        let root = match path.strip_prefix("s3://") {
-            Some(target) => Backend::Remote(S3::open(target.trim_end_matches('/'))?),
-            None => {
-                ensure!(
-                    !path.contains("://"),
-                    "expected a local directory or s3://bucket/prefix"
-                );
-                Backend::Local(path.into())
-            }
-        };
+    pub fn open(home: &std::path::Path, import: bool) -> Result<Self> {
+        let (root, key) =
+            if env::var_os("ORTAM_STORE").is_none() && env::var_os("ORTAM_KEY_FILE").is_none() {
+                let path = home.join("store");
+                let key = home.join("key");
+                if import && !path.try_exists()? && !key.try_exists()? {
+                    let mut temp = tempfile::NamedTempFile::new_in(home)?;
+                    temp.write_all(hex::encode(Aes256Gcm::generate_key(&mut OsRng)).as_bytes())?;
+                    temp.as_file().sync_all()?;
+                    temp.persist_noclobber(&key)?;
+                    fs::File::open(home)?.sync_all()?;
+                }
+                (Backend::Local(path), key)
+            } else {
+                let path = setting("ORTAM_STORE")?;
+                let root = match path.strip_prefix("s3://") {
+                    Some(target) => Backend::Remote(S3::open(target.trim_end_matches('/'))?),
+                    None => {
+                        ensure!(
+                            !path.contains("://"),
+                            "expected a local directory or s3://bucket/prefix"
+                        );
+                        Backend::Local(path.into())
+                    }
+                };
+                (root, PathBuf::from(setting("ORTAM_KEY_FILE")?))
+            };
         let key =
-            fs::read_to_string(setting("ORTAM_KEY_FILE")?).context("reading ORTAM_KEY_FILE")?;
+            fs::read_to_string(&key).with_context(|| format!("reading key {}", key.display()))?;
         let mut bytes = [0; 32];
         hex::decode_to_slice(key.trim(), &mut bytes)
             .context("expected 64 hex digits in ORTAM_KEY_FILE")?;
@@ -212,9 +227,22 @@ impl Store {
         Ok(wire)
     }
 
+    pub fn computers(&self) -> Result<Vec<String>> {
+        let mut names = self
+            .list("", false)?
+            .into_iter()
+            .filter_map(|path| {
+                let name = path.strip_prefix("env-")?;
+                crate::session::valid(name).ok()?;
+                Some(name.to_owned())
+            })
+            .collect::<Vec<_>>();
+        names.sort_unstable();
+        Ok(names)
+    }
     pub fn list_saves(&self) -> Result<Vec<String>> {
         let mut names = self.list("saves", false)?;
-        names.retain(|name| valid(name) && !name.starts_with('.') && !name.contains('/'));
+        names.retain(|name| crate::session::valid(name).is_ok());
         names.sort_unstable();
         Ok(names)
     }
@@ -232,15 +260,20 @@ impl Store {
                 let mut keys = Vec::new();
                 for f in fs::read_dir(path)? {
                     let f = f?;
-                    if !f.file_name().as_encoded_bytes().starts_with(b".")
-                        && f.file_type()?.is_file()
-                    {
-                        let key = f.file_name().to_string_lossy().into_owned();
-                        if !first || keys.is_empty() {
-                            keys.push(key);
-                        } else if key < keys[0] {
-                            keys[0] = key;
+                    let key = f.file_name().to_string_lossy().into_owned();
+                    let kind = f.file_type()?;
+                    if directory.is_empty() {
+                        if !kind.is_dir() || !key.starts_with("env-") || self.first(&key)?.is_none()
+                        {
+                            continue;
                         }
+                    } else if !kind.is_file() || key.starts_with('.') {
+                        continue;
+                    }
+                    if !first || keys.is_empty() {
+                        keys.push(key);
+                    } else if key < keys[0] {
+                        keys[0] = key;
                     }
                 }
                 keys
@@ -385,15 +418,27 @@ impl S3 {
             next_continuation_token: Option<String>,
             #[serde(default)]
             contents: Vec<Item>,
+            #[serde(default)]
+            common_prefixes: Vec<Item>,
         }
         #[derive(Deserialize)]
         struct Item {
-            #[serde(rename = "Key")]
+            #[serde(rename = "Key", alias = "Prefix")]
             key: String,
         }
-        let prefix = format!("{}{directory}/", self.prefix);
+        let prefix = if directory.is_empty() {
+            self.prefix.clone()
+        } else {
+            format!("{}{directory}/", self.prefix)
+        };
         let mut enc = Easy::new();
-        let limit = if first { "max-keys=1&" } else { "" };
+        let limit = if first {
+            "max-keys=1&"
+        } else if directory.is_empty() {
+            "delimiter=%2F&"
+        } else {
+            ""
+        };
         let tail = format!(
             "list-type=2&{limit}prefix={}",
             enc.url_encode(prefix.as_bytes())
@@ -402,17 +447,24 @@ impl S3 {
         let mut keys = Vec::new();
         loop {
             let page: Page = quick_xml::de::from_reader(self.request(&query, None)?.as_slice())?;
-            for item in page.contents {
+            let items = if directory.is_empty() {
+                page.common_prefixes
+            } else {
+                page.contents
+            };
+            for item in items {
                 let key = match page.encoding_type.as_deref() {
                     None => item.key,
                     Some("url") => String::from_utf8(enc.url_decode(&item.key))?,
                     Some(other) => anyhow::bail!("unsupported S3 key encoding {other}"),
                 };
-                keys.push(
-                    key.strip_prefix(&prefix)
-                        .context("unexpected S3 prefix")?
-                        .to_owned(),
-                );
+                let key = key.strip_prefix(&prefix).context("unexpected S3 prefix")?;
+                let key = if directory.is_empty() {
+                    key.strip_suffix('/').context("invalid S3 folder")?
+                } else {
+                    key
+                };
+                keys.push(key.to_owned());
             }
             if first || !page.is_truncated {
                 return Ok(keys);
@@ -493,6 +545,16 @@ mod tests {
                     200,
                     "<ListBucketResult><EncodingType>url</EncodingType><IsTruncated>false</IsTruncated><Contents><Key>trial%2Fenv-job%2F00</Key></Contents></ListBucketResult>",
                 ),
+                (
+                    "GET",
+                    200,
+                    "<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>a+b</NextContinuationToken><CommonPrefixes><Prefix>trial/env-dev/</Prefix></CommonPrefixes></ListBucketResult>",
+                ),
+                (
+                    "GET",
+                    200,
+                    "<ListBucketResult><EncodingType>url</EncodingType><IsTruncated>false</IsTruncated><CommonPrefixes><Prefix>trial%2Fblocks%2F</Prefix></CommonPrefixes></ListBucketResult>",
+                ),
                 ("PUT", 0, ""),
                 ("PUT", 412, ""),
                 ("GET", 200, "data"),
@@ -509,7 +571,14 @@ mod tests {
                 while !headers.ends_with("\r\n\r\n") {
                     ensure!(reader.read_line(&mut headers)? > 0);
                 }
-                if body.starts_with("<ListBucketResult>") {
+                if body.contains("trial%2Fblocks") {
+                    ensure!(headers.starts_with("GET /bucket/?continuation-token=a%2Bb&list-type=2&delimiter=%2F&prefix=trial%2F "));
+                } else if body.contains("<CommonPrefixes>") {
+                    ensure!(
+                        headers
+                            .starts_with("GET /bucket/?list-type=2&delimiter=%2F&prefix=trial%2F ")
+                    );
+                } else if body.starts_with("<ListBucketResult>") {
                     ensure!(headers.starts_with(
                         "GET /bucket/?list-type=2&max-keys=1&prefix=trial%2Fenv-job%2F "
                     ));
@@ -547,6 +616,7 @@ mod tests {
         assert_eq!(s3.list("env-job", true)?, ["01"]);
         s3.request("env-job/00", Some(b"data"))?;
         assert_eq!(s3.list("env-job", true)?, ["00"]);
+        assert_eq!(s3.list("", false)?, ["env-dev", "blocks"]);
         s3.request("env-job/next", Some(b"data"))?;
         server.join().unwrap()
     }

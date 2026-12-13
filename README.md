@@ -1,6 +1,6 @@
 # nano Ortam
 
-Give an agent a Linux computer with a permanent name. Join it, leave it running or put it away.
+Give an agent a Linux computer with a permanent name. Join it, leave it running or put it away. [Set up Ortam](#first-run) once.
 
 ```sh
 ortam up dev
@@ -10,7 +10,7 @@ ortam suspend dev
 ortam up dev
 ```
 
-The second `up` continues the same Linux session, even on a different compatible runner. Reconnect with `ortam exec dev`. Use `stop dev` when you only need files. Use `ps` to see live computers.
+The second `up` continues the same Linux session, even on a different compatible runner. Reconnect with `ortam exec dev`. Use `stop dev` when you only need files. Use `ortam ls` to find computers and saves. Use `ortam ps` to see what’s running.
 
 ## Join a running computer
 
@@ -33,7 +33,7 @@ Use a trusted workstation and trusted guests. Other local clients can reach loop
 
 ## First run
 
-Use trusted images, runners and workloads in one trust domain. The guest has sudo. Allow several GiB of free space. **v0.13 changes the storage format.** Start with a new store, key and runner directory.
+Use trusted images, runners and workloads in one trust domain. The guest has sudo. Allow several GiB of free space.
 
 On Ubuntu 24.04 x86-64, enable access to `/dev/kvm` and `/dev/fuse`. Software emulation can take minutes.
 
@@ -44,22 +44,44 @@ sudo apt install qemu-system-x86 qemu-utils libnbd-bin fuse3 genisoimage openssh
 On Apple Silicon, install QEMU 11.1 or later with Homebrew. Build with stable Rust using `cargo install --locked --path .`. [Releases](https://github.com/mertozgun/nano-ortam/releases) also include binaries and scripts. The Mac binary has an ad hoc signature and lacks notarization.
 
 ```sh
-export ORTAM_HOME="$HOME/.ortam13"
-export ORTAM_STORE="$ORTAM_HOME/store"
-export ORTAM_KEY_FILE="$ORTAM_HOME/key"
-mkdir -m 700 "$ORTAM_HOME"
-(umask 077 && set -C && openssl rand -hex 32 > "$ORTAM_KEY_FILE")
 sh image.sh
 ortam import base debian.qcow2
+ortam up dev
+ortam exec dev -- uname -a
 ```
 
-Keep the exports. Back up the key separately. Matching compressed blocks share an encrypted object. Reusing the key reveals block equality across stores. Losing it makes the store unreadable. Import the verified Debian 13 image once per store. Use separate stores for different CPU architectures.
+By default, import creates a private `~/.nano-ortam` directory with a random `key` and encrypted `store`. Back up the key separately. Losing it makes the store unreadable. A local disk does not survive losing the host. Set `ORTAM_HOME` to change the working directory. To use an external store, set both `ORTAM_STORE` and `ORTAM_KEY_FILE`. Keep different CPU architectures in separate stores. Matching blocks share an object. Reusing the key reveals block equality across stores.
+
+## Prepare a project once
+
+The base image includes Python, but no Git or compiler. Use a temporary machine for repeatable setup. It makes no durable changes until you explicitly save. If the runner dies during setup, start again.
+
+```sh
+ortam up prep --internet --ephemeral
+ortam exec prep -- sudo apt-get update
+ortam exec prep -- sudo apt-get install -y --no-install-recommends git gcc libc6-dev make
+ortam exec prep -- git clone --depth 1 --branch v1.3.1 https://github.com/madler/zlib
+ortam stop prep tools
+ortam up project --from tools
+ortam exec project -- sh -ec 'cd zlib && ./configure --static && make -j2 && make test'
+```
+
+`project` is persistent and offline. Branch it for competing attempts. Each attempt starts with the compiled tree and running processes. Discard one and keep the other's files.
+
+```sh
+ortam fork project --ephemeral left right
+ortam exec right -- sh -ec 'cd zlib && make test'
+ortam stop left
+ortam stop right winner
+ortam up review --from winner
+```
 
 ## Which work survives?
 
 | Command | What it does |
 | --- | --- |
 | `up dev` | Resume a suspension or boot the latest disk. New names start from `base`. |
+| `up prep --ephemeral` | Use a fresh name. Plain stop discards everything. Use `stop prep SAVE` to keep files. No suspend or fork. |
 | `exec dev -- COMMAND` | Work in the live VM. Even a failed command can leave useful edits. |
 | `save dev draft` | Save files and keep running. Open a copy with `up review --from draft`. |
 | `stop dev [SAVE]` | Shut down and commit files. Processes end. |
@@ -67,7 +89,7 @@ Keep the exports. Back up the key separately. Matching compressed blocks share a
 | `run dev -- COMMAND` | Run on a stopped or new computer. Commit only on success. |
 | `run --from draft -- COMMAND` | Test a copy. Throw away all writes. |
 
-Use lowercase names with digits, dots, underscores or hyphens. Start with a letter, digit or underscore. Use `saves` to list named snapshots. Disk flushes and plain `stop` advance the computer without creating snapshot names. If another writer wins, look for the recovery name in the error. Both `up` and named `run` accept `--from SAVE` only for a new name.
+Use lowercase names with digits, dots, underscores or hyphens. Start with a letter, digit or underscore. Each `ls` row gives the type and name separated by a tab. Use `up NAME` for a computer and `up NEW --from NAME` for a save. Disk flushes and plain `stop` advance the computer without creating snapshot names. If another writer wins, look for the recovery name in the error. Both `up` and named `run` accept `--from SAVE` only for a new name.
 
 **For repeated calls, use `exec dev -- COMMAND`.** Each command starts a new process. Bare `exec dev` joins the shared shell when tmux is installed. Timers, background work and connections continue while the VM runs. Ortam never infers that a quiet guest is safe to pause.
 
@@ -77,7 +99,7 @@ Use lowercase names with digits, dots, underscores or hyphens. Start with a lett
 git archive HEAD | ortam run ci -- sh -ec 'tar -xf - && python3 -m unittest discover'
 ```
 
-Concurrent writers starting from the same disk compete for one next revision. Only one can win. A conflicting live save can still be recovered by its printed save name. Check `saves` before relying on it.
+Concurrent writers starting from the same disk compete for one next revision. Only one can win. A conflicting live save can still be recovered by its printed save name. Check `ls` before relying on it.
 
 ## Resource limits and recovery
 
@@ -107,7 +129,7 @@ Forks inherit credentials, application randomness, identities and connections. L
 ## Optional desktop
 
 ```sh
-ortam up setup --internet
+ortam up setup --internet --ephemeral
 sh desktop.sh setup install
 ortam stop setup desktop
 ortam up work --from desktop
@@ -119,15 +141,16 @@ sh desktop.sh work type -- 'echo hello' > typed.png
 sh desktop.sh work key Return > after.png
 ```
 
-Run watch and control in separate terminals. Open each printed link in a browser. The optional desktop shares tmux session `main` with `ortam exec work`. The agent can use xdotool actions and PNG screenshots on display `:99`. Browser viewers connect to the same display. Close the tab to leave. Run `ortam exec work -- sudo systemctl stop desktop` to end the display and invalidate both passwords. This can end a tmux server started by the desktop. Detach by closing the tab to keep working.
+After a click, wait for the expected page state before acting again. The immediate screenshot may precede the update. Reopen previews after wake. Run watch and control in separate terminals. Open each printed link in a browser. The optional desktop shares tmux session `main` with `ortam exec work`. The agent can use xdotool actions and PNG screenshots on display `:99`. Browser viewers connect to the same display. Close the tab to leave. Run `ortam exec work -- sudo systemctl stop desktop` to end the display and invalidate both passwords. This can end a tmux server started by the desktop. Detach by closing the tab to keep working.
 
 Keep the links private. Each contains a VNC password in the URL fragment. Watch blocks remote input at the display server. Control gives shell access and allows concurrent input. Agree on who types before taking over. The application owns that handoff. Browser history, the guest and anyone with CLI access must be trusted. Fork and suspend copy credentials in memory. These links are for one trusted group, unsuitable for tenant authorization.
 
 ## Run across servers
 
-Give each runner a private local home and the same store and key. Use a shared filesystem or a private S3 bucket with HTTPS, path-style access, ordered strongly consistent listing and conditional creates. Set scoped read, write and list credentials in `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. Live VMs cannot refresh temporary credentials.
+Give each runner a private local home and the same store and key. Generate a 64-digit hex key once with `openssl rand -hex 32` and keep its file private. Use a shared filesystem or a private S3 bucket with HTTPS, path-style access, ordered strongly consistent listing and conditional creates. Set scoped read, write and list credentials in `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. Live VMs cannot refresh temporary credentials.
 
 ```sh
+export ORTAM_KEY_FILE=/path/to/shared-key
 export ORTAM_STORE=s3://YOUR-BUCKET/amd64
 export AWS_ENDPOINT_URL_S3=https://nbg1.your-objectstorage.com
 export AWS_REGION=nbg1
@@ -139,7 +162,7 @@ Use a pool of compatible runners. The controller picks a runner on first start a
 
 ### What happens if a runner fails?
 
-A single encrypted revision holds the disk and the computer’s state. Each persistent `up` or `fork` claims the next revision before any guest instruction runs. Two runners racing to wake the same session cannot both win. Keep one strongly consistent store with conditional creation and the same key. Match Ortam, QEMU, OS, CPU and accelerator. Linux fetches RAM on demand and prefetches likely pages. macOS reads the entire image.
+The latest encrypted revision identifies the computer’s state and any disk changes needed to recover it. Each persistent `up` or `fork` claims the next revision before any guest instruction runs. Two runners racing to wake the same session cannot both win. Keep one strongly consistent store with conditional creation and the same key. Match Ortam, QEMU, OS, CPU and accelerator. Linux fetches RAM on demand and prefetches likely pages. macOS reads the entire image.
 
 1. If suspend fails, check `ps` on the source. If the guest is running, fix storage and retry suspend. If the VM stopped, retry `up dev` there. Keep its home directory for the encrypted recovery record.
 2. A lost reply can leave an outstanding claim. Check the original runner first. If `ps` shows `unconfirmed`, login and clock sync are still retrying. An unreachable runner may still be executing.

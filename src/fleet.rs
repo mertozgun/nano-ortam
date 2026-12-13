@@ -81,7 +81,7 @@ fn bind(path: &Path, name: &str, host: &str) -> Result<String> {
 fn owner(hosts: &[&str], args: &[String]) -> Result<String> {
     let cmd = args[0].as_str();
     ensure!(cmd != "import", "import the image on a runner");
-    if matches!(cmd, "run" | "saves") {
+    if matches!(cmd, "run" | "ls") {
         return choose(hosts);
     }
     ensure!(

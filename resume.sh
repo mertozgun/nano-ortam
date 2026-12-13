@@ -67,7 +67,7 @@ def probe(name):
 with concurrent.futures.ThreadPoolExecutor(4) as pool:
     assert len(set(pool.map(probe, ["one", "two", "three", "dev"]))) == 4
 PYTHON
-test "$("$bin" saves)" = base
+test "$("$bin" ls)" = "$(printf 'computer\tdev\ncomputer\tone\ncomputer\tthree\ncomputer\ttwo\nsave\tbase')"
 for vm in one two three; do
   test "$(ask "$vm")" = "${first% *} 2"
   test "$(ask "$vm")" = "${first% *} 3"
@@ -100,7 +100,7 @@ for mode in '' --ephemeral; do
   grep -q 'computer already exists' "$d/conflict"
 done
 "$bin" stop one
-before=$("$bin" saves)
+before=$("$bin" ls)
 find "$ORTAM_STORE" -type f ! -path "$ORTAM_STORE/env-dev/*" | sort >"$d/files"
 mkdir "$d/inject"
 cat >"$d/inject/ssh" <<'SSH'
@@ -144,18 +144,18 @@ for i in $(seq 1 30); do
   sleep 1
 done
 if "$bin" ps | grep '^[ab][[:space:]]' >/dev/null; then exit 1; fi
-test "$("$bin" saves)" = "$before"
+test "$("$bin" ls)" = "$before"
 find "$ORTAM_STORE" -type f ! -path "$ORTAM_STORE/env-dev/*" | sort | cmp "$d/files" -
 test "$("$bin" exec dev -- cat branch)" = dev
 test "$("$bin" exec c -- cat branch)" = c
-"$bin" saves >"$d/files-before-stop"
+"$bin" ls >"$d/files-before-stop"
 if "$bin" stop c winner; then exit 1; fi
 for i in $(seq 1 30); do
   if "$bin" ps | grep '^c[[:space:]].*unsaved'; then break; fi
   sleep 1
 done
 "$bin" ps | grep '^c[[:space:]].*unsaved'
-"$bin" saves | cmp "$d/files-before-stop" -
+"$bin" ls | cmp "$d/files-before-stop" -
 "$bin" stop c winner
 "$bin" up result --from winner
 test "$("$bin" exec result -- cat branch)" = c
@@ -290,6 +290,7 @@ reject_publication
 test ! -w "$ORTAM_STORE/env-dev"
 chmod 700 "$ORTAM_STORE/env-dev"
 test -z "$("$bin" ps)"
+"$bin" ls | grep -Fx "$(printf 'computer\tdev')"
 record=$(find "$ORTAM_HOME/pending" -type f)
 test -f "$record"
 if ORTAM_HOME="$d/rival" "$bin" up dev; then exit 1; fi

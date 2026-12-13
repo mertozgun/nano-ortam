@@ -49,6 +49,7 @@ if "$bin" up Dev; then exit 1;fi
 if ORTAM_CONTROLLER=controller "$bin" --pool a,b up bypass; then exit 1;fi
 if ORTAM_CONTROLLER=controller "$bin" --host a up bypass; then exit 1;fi
 if (unset ORTAM_POOL; "$bin" --controller up missing);then exit 1;fi
+test "$(ORTAM_CONTROLLER=standalone "$bin" ls)" = base
 if "$bin" --controller __run dev;then exit 1;fi
 if WRONG=b "$bin" ps;then exit 1;fi
 if ORTAM_POOL=b WRONG=b "$bin" fork base misplaced;then exit 1;fi

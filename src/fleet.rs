@@ -137,7 +137,7 @@ pub fn route(args: &[String]) -> Result<ExitCode> {
         let host = host.to_str().context("invalid controller")?;
         destination(host)?;
         return Err(ssh(host, session::tty(args))
-            .arg(format!("ortam --controller {}", shell_words(args)))
+            .arg(format!("ortam {}", shell_words(args)))
             .exec()
             .into());
     }
@@ -148,10 +148,6 @@ pub fn route(args: &[String]) -> Result<ExitCode> {
     for host in &hosts {
         destination(host)?;
     }
-    let args = match args {
-        [flag, rest @ ..] if flag == "--controller" => rest,
-        _ => args,
-    };
     let home = session::home()?;
     let store = Store::open(&home, false)?;
     let realm = store.identity()?;

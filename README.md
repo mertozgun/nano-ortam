@@ -1,189 +1,184 @@
 # nano Ortam
 
-Give an agent a Linux computer with a permanent name. Join it, leave it running or put it away. [Set up Ortam](#first-run) once.
+Give an agent a Linux computer it can leave and return to. [Set up a host](#set-up-one-host) once.
 
 ```sh
 ortam up dev --internet
-ortam exec dev
-# Exit the shell or detach from tmux.
+ortam exec dev -- sh -c 'echo first > note'
 ortam suspend dev
-ortam fork dev --offline trial
-ortam delete trial
 ortam up dev
+ortam read dev note
 ```
 
-The second `up` continues the same Linux session, even on a different compatible runner. Reconnect with `ortam exec dev`. Use `stop dev` when you only need files. Use `ortam ls` to find computers and saves. Use `ortam ps` to see what’s running.
+The last command prints `first`. Suspension also keeps running processes. Use `stop` instead when you only need files. Leave the computer running to keep timers, servers and connections active. Ortam never infers that a quiet computer is safe to suspend.
 
-## Join a running computer
+Use Ortam only with trusted users, guests and operators. The guest has sudo. Internet access can reach private services and host metadata. Keep unrelated customers on separate infrastructure.
 
-| I want to | Command |
-| --- | --- |
-| Run a tool and get its exit status | `ortam exec dev -- python3 test.py` |
-| Copy bytes in or out | `ortam write dev report < report` or `ortam read dev report > copy` |
-| Join the shared shell | `ortam exec dev` |
-| Open a new client of a running app | `ortam preview dev 8000` |
-| See the agent’s existing screen | `sh desktop.sh dev watch` |
-| Send keyboard and pointer input | `sh desktop.sh dev control` |
+## Set up one host
 
-Pass arguments individually. Use `-- sh -c '...'` for shell syntax. File paths are relative to the guest home or absolute. Write stages stdin locally and replaces the destination after checking the byte count. Existing regular files retain permission bits. A symlink is replaced. A failed producer can still send a short but complete stdin stream.
+**0.17 requires a fresh store and working directory.** Finish old sessions with their original release and export files you need first.
 
-Install tmux in the image for a reconnectable terminal. On a networked Debian guest run `ortam exec dev -- sudo apt-get update` then `ortam exec dev -- sudo apt-get install -y tmux`. Detach with Ctrl-B then D. Without tmux you get a temporary shell. Use `ortam exec dev --tty -- COMMAND` for a separate interactive process. Piped stdin stays a byte stream.
-
-Preview prints one local URL on stdout. Keep the command running. It forwards up to 32 simultaneous TCP connections to the guest’s loopback port. The URL signals a ready listener. The app must already be serving. Reopen after restarting the computer. Ctrl-C disconnects clients and leaves the app running.
-
-Use a trusted workstation and trusted guests. Other local clients can reach loopback ports. A preview gives access to everything served on that port. Use a separate browser profile without sensitive cookies. Never expose the listener publicly.
-
-## First run
-
-**0.16 requires a fresh store and working directory.** Finish old sessions with the matching release and export any files you need first. Never mix versions in one store.
-
-Use trusted images, runners and workloads in one trust domain. The guest has sudo. Allow several GiB of free space.
-
-On Ubuntu 24.04 x86-64, enable access to `/dev/kvm` and `/dev/fuse`. Software emulation can take minutes.
+On Ubuntu 24.04 x86-64, give your user access to `/dev/kvm`. Software emulation can take minutes.
 
 ```sh
-sudo apt install qemu-system-x86 qemu-utils libnbd-bin fuse3 genisoimage openssh-client curl libdigest-sha-perl util-linux libcurl4-openssl-dev pkg-config
+sudo apt install qemu-system-x86 qemu-utils genisoimage openssh-client curl libdigest-sha-perl util-linux
 ```
 
-On Apple Silicon, install QEMU 11.1 or later with Homebrew. Build with stable Rust using `cargo install --locked --path .`. [Releases](https://github.com/mertozgun/nano-ortam/releases) also include binaries and scripts. The Mac binary has an ad hoc signature and lacks notarization.
+On Apple Silicon, install QEMU 11.1 or later with Homebrew. The Mac release has an ad hoc signature and lacks notarization.
+
+Download your host binary, `image.sh`, and optionally `desktop.sh` from [Releases](https://github.com/mertozgun/nano-ortam/releases). Verify `SHA256SUMS`, make the binary executable, and put it on your PATH as `ortam`. To build from source, install the libcurl development headers and pkg-config, then use stable Rust and `cargo install --locked --path .`.
 
 ```sh
 sh image.sh
 ortam import base debian.qcow2
-ortam up dev
+ortam up dev --internet
 ortam exec dev -- uname -a
 ```
 
-By default, import creates a private `~/.nano-ortam` directory with a random `key` and encrypted `store`. Back up the key separately. Losing it makes the store unreadable. A local disk does not survive losing the host. Set `ORTAM_HOME` to change the working directory. To use an external store, set both `ORTAM_STORE` and `ORTAM_KEY_FILE`. Keep different CPU architectures in separate stores. Matching blocks share an object. Reusing the key reveals block equality across stores.
+The guest is Debian 13 with Python. Keep `base` stopped. Each new name starts with a copy of its disk. The first import creates a private `~/.nano-ortam` directory with a random `key` and an encrypted `store`. Back up the key separately. Losing it makes the store unreadable. To survive host loss, [use independent storage](#run-across-servers).
 
-## Prepare a project once
-
-The base image includes Python, but no Git or compiler. Use a temporary machine for repeatable setup. It makes no durable changes until you explicitly save. If the runner dies during setup, start again.
+## Fork a working project
 
 ```sh
-ortam up prep --internet --ephemeral
-ortam exec prep -- sudo apt-get update
-ortam exec prep -- sudo apt-get install -y --no-install-recommends git gcc libc6-dev make
-ortam exec prep -- git clone --depth 1 --branch v1.3.1 https://github.com/madler/zlib
-ortam stop prep tools
-ortam up project --from tools
-ortam exec project -- sh -ec 'cd zlib && ./configure --static && make -j2 && make test'
+ortam exec dev -- sudo apt-get update
+ortam exec dev -- sudo apt-get install -y --no-install-recommends git gcc libc6-dev make tmux
+ortam exec dev -- git clone --depth 1 --branch v1.3.1 https://github.com/madler/zlib
+ortam exec dev -- sh -ec 'cd zlib && ./configure --static && make -j2 && make test'
+ortam suspend dev
+ortam fork dev --offline a b
+ortam fork a --internet a1 a2
+ortam exec a1 -- sh -ec 'cd zlib && make test'
+ortam delete b a2
+ortam ls
 ```
 
-`project` is persistent and offline. Branch it for competing attempts. Each attempt starts with the compiled tree and running processes. Discard one and keep the other's files.
+Leave `dev` suspended to fork it again without waking it. Each child has its own files, processes, and network policy. Keep working on `a1` under its own name. To copy just the files, run `ortam save a1 review` then `ortam up review`.
 
-```sh
-ortam fork project --ephemeral left right
-ortam exec right -- sh -ec 'cd zlib && make test'
-ortam stop left
-ortam stop right winner
-ortam up review --from winner
-```
+On Debian, check `systemctl list-timers` before making many copies. If `apt-listchanges.timer` is enabled, run `ortam exec dev -- sudo systemctl start apt-listchanges.service` before suspension. This finishes Debian's one-time package scan once for the whole group.
 
-## Which work survives?
+## Join a running computer
 
-| Command | What it does |
+Run `ortam up dev` to return to the original. It resumes the same computer, even if a different server starts it.
+
+| Task | Command |
 | --- | --- |
-| `up dev` | Check a running computer, resume a suspension or boot the latest disk. New names start from `base`. |
-| `up prep --ephemeral` | Use a fresh name. Plain stop discards everything. Use `stop prep SAVE` to keep files. No suspend or fork. |
-| `exec dev -- COMMAND` | Work in the live VM. Even a failed command can leave useful edits. |
-| `save dev draft` | Save files and keep running. Open a copy with `up review --from draft`. |
-| `stop dev [SAVE]` | Shut down and commit files. Processes end. |
-| `suspend dev` | Pause work and release the VM. The name now holds files, memory and device state. |
-| `inspect dev` | Read JSON with the durable state, configuration and revision. A claim alone cannot prove liveness. |
-| `delete a b` | Shut down and remove each named computer. Saves and local templates remain. Shared storage is not erased. |
-| `run dev -- COMMAND` | Run on a stopped or new computer. Commit only on success. |
-| `run --from draft -- COMMAND` | Test a copy. Throw away all writes. |
+| Join the shared shell with tmux installed | `ortam exec dev` |
+| Start a separate interactive process | `ortam exec dev --tty -- bash` |
+| Run a command and get its exit status | `ortam exec dev -- python3 --version` |
+| Copy files | `ortam write dev report < report` or `ortam read dev report > copy` |
+| Open a new connection to an app | `ortam preview dev 8000` |
+| Watch the existing display | `sh desktop.sh dev watch` |
+| Send keyboard and pointer input | `sh desktop.sh dev control` |
 
-Use lowercase names with digits, dots, underscores or hyphens. Start with a letter, digit or underscore. Each `ls` row gives the type and name separated by a tab. Use `up NAME` for a computer and `up NEW --from NAME` for a save. Disk flushes and plain `stop` advance the computer without creating snapshot names. If another writer wins, look for the recovery name in the error. Both `up` and named `run` accept `--from SAVE` only for a new name.
-
-**For repeated calls, use `exec dev -- COMMAND`.** Each command starts a new process. Bare `exec dev` joins the shared shell when tmux is installed. Timers, background work and connections continue while the VM runs. Ortam never infers that a quiet guest is safe to pause.
-
-**For isolated jobs, use run.** Stop the computer first. Jobs inherit the computer’s settings. Use `run --offline dev -- COMMAND` or `run --internet --from draft -- COMMAND` for a one-off override. A running or suspended computer rejects named jobs. Standard input, output, error and status pass through. Reserve 125 for runner errors and 255 for SSH failures. Lost replies leave completion uncertain. Check results before replaying side effects.
+With tmux installed, press Ctrl-B then D to detach. Rejoin with `ortam exec dev`. Without tmux you get a temporary shell. An ordinary command can end when the connection drops. For a job you can leave and check later, keep its log and exit status in the guest.
 
 ```sh
-git archive HEAD | ortam run ci -- sh -ec 'tar -xf - && python3 -m unittest discover'
+ortam exec dev -- tmux new-session -d -s build 'make -C zlib test > build.log 2>&1; echo $? > build.status'
+ortam read dev build.log
+ortam read dev build.status
 ```
 
-Deletion proceeds one name at a time. After a lost reply check `inspect` and `ps` before retrying. Reusing a name starts fresh. A later delete by name affects the replacement.
+The status file appears when the job finishes. Use a fresh filename for each job. Join a longer build while it runs with `ortam exec dev --tty -- tmux attach -t build`.
 
-Concurrent writers starting from the same disk compete for one next revision. Only one can win. A conflicting live save can still be recovered by its printed save name. Check `ls` before relying on it.
+Pass arguments individually. Use `-- sh -c '...'` for shell syntax. Piped stdin stays a byte stream.
 
-## Resource limits and recovery
+Paths start at the guest home unless absolute. `write` stages stdin locally, checks the byte count, replaces the destination, and syncs its filesystem. Existing regular files retain permission bits. A symlink gets replaced. A failed producer can still send a short but complete stdin stream.
 
-- New computers start with 1,024 MiB, two CPUs and restricted networking. Set even `--memory` in MiB and `--cpus` on a new or stopped computer. Settings survive shutdown, suspend and disk recovery.
-- Use `--internet` or `--offline` on boot, wake or fork. Forks inherit the parent policy by default. **Internet access can also reach private services and host metadata.** Use trusted workloads only. Reconnect external sessions after wake or fork.
-- On Linux runners with reserved RAM, set `ORTAM_MEMFD=1` in the runner environment to keep writable RAM off the filesystem on boot and live forks. This requires access to the runner’s file descriptors through `/proc`. Budget for each guest, concurrent forks and disk caches below the memory pressure limit. Without swap, exceeding that limit can stall work for minutes or kill a VM. Leave it unset for file-backed RAM on constrained hosts.
-- KVM jobs and internet boots report unused pages. A memory image keeps its virtual devices even if its network policy changes. Workers with page reporting need separate writable RAM.
-- A persistent VM waits for the store on every dirty disk flush. Use a durable filesystem on independent storage for databases. **S3 is expensive for frequent commits.** A single SQLite transaction can require several round trips and several small objects. A local directory on a disposable disk dies with that disk.
-- A successful `exec` can leave data buffered in Linux. Use application transactions with full synchronization or `fsync` files and their containing directories. `ortam write` syncs the destination filesystem. A failed command can leave durable edits. Stop applications for a consistent backup. Only `suspend` preserves processes.
-- A failed disk flush can end the session. Check `$ORTAM_HOME/NAME.log` and the recovered data before retrying. An unconfirmed write may have reached storage. For `unsaved`, fix storage and follow the printed retry command.
-- Each flush stores compressed changes in 4 KiB pages. More than 4,096 changed pages or a full chain of 128 records forces a synchronous checkpoint of dirty 2 MiB blocks. Sparse writes can make this slow. Directory stores reclaim superseded change records after publication. S3 retains them. Full revisions and unique blocks accumulate on both.
-- After runner loss, rely only on confirmed commits. Disk reads fetch compressed 2 MiB blocks on demand. Keep storage reachable. A read failure can end a session. S3 reads can cache disk blocks locally. Monitor space and object counts. There is no general garbage collector. Preserve all revisions, blocks and claims. Protect runner storage with encryption. Working files, keys and RAM can be plaintext.
-- Suspend needs scratch space for RAM and the working disk. Use even MiB sizes. Background work pauses and external connections can break. Reconnect clients after wake. Stop before resizing.
+Preview prints one local URL. Keep the command running. Up to 32 simultaneous TCP connections reach the guest's loopback port. The URL confirms the listener is ready. Start the app separately. Existing connections can break on suspension. The same listener accepts new connections after wake. Reopen after a cold boot.
 
-## Fork a computer
+Other local clients can reach loopback ports. Use a separate browser profile without sensitive cookies. Never expose the listener publicly.
+
+## Choose what survives
+
+| Command | Result |
+| --- | --- |
+| `up dev` | Leave a running computer alone, resume a suspension, boot the latest disk, or create a missing name. |
+| `suspend dev` | Release compute and keep files, memory, and device state. |
+| `stop dev` | Shut down Linux and keep files. Processes end. |
+| `save dev draft` | Make a stopped copy of the disk. Keep the source in its current state. |
+| `fork dev a b` | Start independent copies. A live parent pauses once. A suspended parent stays asleep. A stopped parent gives each child a fresh boot. |
+| `delete a b` | End each live session and retire its name. Shared blocks stay in storage until you pack it. |
+
+Use lowercase letters, digits, dots, underscores, and hyphens. Start with a letter, digit, or underscore. New names default to 1,024 MiB, two CPUs, and restricted networking. Set even `--memory` in MiB (512 to 65,536) and `--cpus` (1 to 64) on a new or stopped computer. Settings survive shutdown. Set `--internet` or `--offline` on boot, wake, or fork. Forks inherit the parent's policy by default.
+
+Use `exec` for repeated work. Failed commands can leave useful edits.
+
+For a job that should commit files only on success, start with a stopped computer.
 
 ```sh
-ortam fork dev left right
-ortam fork left --offline experiment
-ortam delete right experiment
+ortam save dev trial
+ortam run trial -- sh -ec 'cd zlib && make test'
+ortam run trial --discard -- sh -ec 'cd zlib && make clean'
 ```
 
-A running parent pauses once. A suspended parent stays asleep. Both pass processes and unsaved files to independent children. A stopped parent gives each child a fresh boot from its disk. Forking after wake can read the entire memory image. Allow space for every copy and a temporary snapshot. Check `ps` after partial failure. Successful siblings keep running.
+Each job boots separately. `--discard` leaves the disk unchanged. Add `--internet` or `--offline` before `--` to override networking for one job. Jobs do not appear in `ps`. Two jobs can both execute before one loses its commit. Deletion prevents a late commit but cannot cancel a job. Exit 125 can indicate an Ortam error and 255 an SSH failure.
 
-For throwaway attempts use `fork dev --ephemeral a b`. Or capture once with `template dev` and reuse with `fork dev --from-template a b` even after stopping dev. Temporary forks from a live parent or template can share frozen memory when page reporting is off. Temporary workers keep writes on the runner. Plain `stop a` or guest shutdown discards edits. Use `stop b winner` to keep a disk save.
+## Handle interruptions
 
-Memory forks duplicate credentials, application randomness and process state. Linux may retain stale sockets. Linux reseeding requires Python 3 and happens after processes can run. Use fresh boots across identities. Protect `$ORTAM_HOME/dev.template` and any interrupted `.fork-*` copies. Keep templates unchanged during use and retire them before upgrades.
+Use `ls` for names and `ps` for live sessions. Check the exit code before trusting either list. Use `inspect dev` for JSON with the computer ID, settings, revision, and storage state. A claim reserves one writer. It cannot prove the writer is alive.
 
-## Optional desktop
+1. After an interrupted fork, inspect each child. Successful siblings keep running. Use `up` on a published stopped or suspended child. A refused wake can leave the suspension intact. If execution might have begun, the claim remains and recovery can lose memory.
+2. Before retrying an operation, pin its target with `NAME@ID`, as in `ortam delete "dev@$id"` with the ID from the original inspection. A repeated delete accepts an absent name and rejects a replacement. A plain name refers to whoever holds it now.
+3. Check results before replaying a command. A lost reply can hide a completed operation. External effects can outlive a rollback or deletion.
+
+## Add a desktop
 
 ```sh
-ortam up setup --internet --ephemeral
-sh desktop.sh setup install
-ortam stop setup desktop
-ortam up work --from desktop
+ortam up work --internet
+sh desktop.sh work install
 sh desktop.sh work start
 sh desktop.sh work watch
-sh desktop.sh work control
-sh desktop.sh work screen > before.png
-sh desktop.sh work type -- 'echo hello' > typed.png
-sh desktop.sh work key Return > after.png
 ```
 
-After a click, wait for the expected page state before acting again. The immediate screenshot may precede the update. Reopen previews after wake. Run watch and control in separate terminals. Open each printed link in a browser. The optional desktop shares tmux session `main` with `ortam exec work`. The agent can use xdotool actions and PNG screenshots on display `:99`. Browser viewers connect to the same display. Close the tab to leave. Run `ortam exec work -- sudo systemctl stop desktop` to end the display and invalidate both passwords. This can end a tmux server started by the desktop. Detach by closing the tab to keep working.
+Open the printed link. In a separate terminal, run `sh desktop.sh work control` for input access. Both viewers see the same display. Close the tab to disconnect. The agent can run `sh desktop.sh work screen > screen.png` or `sh desktop.sh work key Return > after.png`. A screenshot can precede the update. The terminal shares tmux session `main` with `ortam exec work`.
 
-Keep the links private. Each contains a VNC password in the URL fragment. Watch blocks remote input at the display server. Control gives shell access and allows concurrent input. Agree on who types before taking over. The application owns that handoff. Browser history, the guest and anyone with CLI access must be trusted. Fork and suspend copy credentials in memory. These links are for one trusted group, unsuitable for tenant authorization.
+Keep the links private. Each contains a VNC password. The display server blocks watch input. Control gives shell access and allows concurrent input. The application decides who types. Run `ortam exec work -- sudo systemctl stop desktop` to end the display and invalidate both passwords. This can end a tmux server started by the desktop.
 
 ## Run across servers
 
-Give each runner a private local home and the same store and key. Generate a 64-digit hex key once with `openssl rand -hex 32` and keep its file private. Use a shared filesystem or a private S3 bucket with HTTPS, path-style access, ordered strongly consistent listing and conditional creates. Set scoped read, write and list credentials in `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. Live VMs cannot refresh temporary credentials.
+For one remote host, install Ortam there, set it up as above and set `ORTAM_CONTROLLER=host` on your client. Use a verified SSH alias. Try `ortam ls`. The client needs only Ortam and SSH. For frequent commands, [reuse SSH connections](https://man.openbsd.org/ssh_config#ControlMaster) with a private control socket per destination.
+
+### Use a pool
+
+Give each runner a private `ORTAM_HOME`. Put the same store and key in the noninteractive SSH environment of every runner and controller. Create the shared key once with `(umask 077 && openssl rand -hex 32 > key)` in a new private directory. Import on one runner. Keep CPU architectures in separate stores.
+
+Use an independent filesystem with durable sync and atomic hard links, or a private S3 bucket with HTTPS, path-style access, ordered strongly consistent listing, and conditional creates. For S3, set scoped read, write, and list credentials in `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. Live computers cannot refresh temporary credentials.
 
 ```sh
 export ORTAM_KEY_FILE=/path/to/shared-key
 export ORTAM_STORE=s3://YOUR-BUCKET/amd64
-export AWS_ENDPOINT_URL_S3=https://nbg1.your-objectstorage.com
-export AWS_REGION=nbg1
+export AWS_ENDPOINT_URL_S3=https://fsn1.your-objectstorage.com
+export AWS_REGION=fsn1
 ```
 
-Import on one runner. Configure one trusted controller with verified SSH aliases, `ORTAM_POOL=a,b` and a private persistent absolute `ORTAM_HOME`. Initialize once with `mkdir -m 700 -p "$ORTAM_HOME" "$ORTAM_HOME/owners"`. Back up that directory. Configure noninteractive SSH environments. Leave pool and controller variables unset on runners. Set `ORTAM_CONTROLLER=controller` on clients.
+Set `ORTAM_POOL=a,b` on each controller and `ORTAM_CONTROLLER=controller` on clients. Leave both unset on runners. Keep runner aliases stable. A replacement controller reads ownership from storage. Use the same Ortam release everywhere.
 
-Use a pool of compatible runners. The controller picks a runner on first start and after confirmed stop or suspend. Live forks follow the parent. Template forks stay on the runner that captured the template. If its creation reply is lost, halt placement changes and verify the template on that runner. Restore the controller’s `owners/.template-NAME` file with the exact runner alias and no newline before using it. Jobs can run anywhere. Use one controller and avoid direct starts on managed runners. A failed start can reserve a name. Each preview connection uses one SSH channel per hop. If concurrent browsers exceed the session limit on a shared SSH connection, use the OpenSSH default of separate connections for that alias.
+Placement samples reachable runners and compares configured RAM. Reserve capacity separately. On Linux, guest RAM competes with other processes for memory. Leave headroom for bursts and use host limits appropriate for the workload. A wake or fork loads all saved RAM before execution. Disk blocks load on demand. Allow space for the working disk, the download cache on S3 runners, and temporary copies. Each preview connection uses an SSH channel per hop. Protect runner disks with encryption. Keys, RAM, and working files can be plaintext. Reusing an encryption key reveals block equality across stores.
 
-### What happens if a runner fails?
+### Recover from a failed runner
 
-The latest encrypted revision identifies the computer’s state and any disk changes needed to recover it. Each persistent `up` or `fork` claims the next revision before any guest instruction runs. Two runners racing to wake the same session cannot both win. Keep one strongly consistent store with conditional creation and the same key. Match Ortam, QEMU, OS, CPU and accelerator. Linux fetches RAM on demand and prefetches likely pages. macOS reads the entire image.
+Live computers wait for storage on dirty disk flushes. Treat stored objects as immutable. Ortam can reuse a confirmed block without reading it again. A missing or damaged block can prevent recovery. A successful command can leave buffered data. Use full database synchronization or sync files and their containing directories. Stop writers for an application-consistent backup. S3 can take several round trips for one database transaction. A storage failure can end execution.
 
-1. If suspend fails, check `ps` on the source. If the guest is running, fix storage and retry suspend. If the VM stopped, retry `up dev` there. Keep its home directory for the encrypted recovery record.
-2. A lost reply can leave an outstanding claim. Check the original runner first. If `ps` shows `unconfirmed`, login and clock sync are still retrying. An unreachable runner may still be executing.
-3. **Manual recovery only.** Shut down the previous runner and prevent restart before repointing its SSH alias. After fencing, `up dev --recover` boots the latest committed disk and abandons process state. This bypasses any newer local recovery record. Try ordinary `up` on the source first. Disk recovery skips RAM compatibility checks and still requires the same CPU architecture. Uncommitted edits can be lost. Check external effects before repeating work. Never roll back revision history. If the controller loses its directory, halt starts and reconcile ownership first.
+1. Check `ps` and `$ORTAM_HOME/NAME.log` on the source. Keep that directory for pending suspensions. Restore write access if startup status failed. The computer can remain active while the runner retries publication. For `unconfirmed`, let any current operation finish, then try `exec` to repair the guest. The runner retries missing login, clock and DNS checks. When systemd-resolved is active, a failed route update keeps the guest accessible and warns on `run`. For `stopping`, check Linux with `exec` if it is still reachable and retry `stop`. For `unsaved`, fix storage and retry `stop`.
+2. An unreachable runner may still execute. **Power it off and prevent restart before taking over a claim.** For an incompatible suspension, try a matching OS, CPU, accelerator, and QEMU first.
+3. To give up memory and keep the last confirmed disk, run `ortam inspect dev`, then `ortam recover dev TOKEN` using its `recovery` value. This also abandons any newer local recovery record. The token guards against a changed claim or suspension. It cannot prove a runner is dead.
+4. Recovery leaves a stopped computer. You can now `save`, `delete`, or pack even a disk that cannot boot. Use `ortam up dev` for a fresh boot. If the reply was lost, inspect again before doing anything else.
 
-## Verify
+Memory copies include credentials, application randomness, and sockets. Guest processes can run before Linux reseeding. Use fresh boots across identities. Reconnect external sessions after wake or fork.
 
-Run these checks as an unprivileged user. They exercise permission failures.
+### Reclaim storage
+
+Disk and memory share encrypted 2 MiB blocks. Flushes store compressed 4 KiB changes. Full revisions and superseded objects accumulate. To reclaim them, stop or suspend all computers and prevent every client and runner from publishing during maintenance.
+
+1. Run `ortam pack /new/empty-path` on a host with direct store access and no pool configured. The destination must not exist. Allow space for a second copy. Claims block packing.
+2. Verify the retained computers and test recovery in isolation. Keep the same key. For S3, copy the complete packed directory to a fresh prefix.
+3. Point every participant at the new store before allowing writes. Retire the old store separately. Never let both copies accept writes.
+
+## Verify the build
+
+Run the tests as an unprivileged user. They exercise permission failures.
 
 ```sh
 cargo test --locked --release
-BIN=ortam sh fleet.sh
-for suite in check live resume; do BIN=ortam sh "$suite.sh" debian.qcow2 || exit 1; done
+for suite in check live resume fleet; do BIN=ortam sh "$suite.sh" debian.qcow2 || exit 1; done
 ```

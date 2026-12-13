@@ -1,8 +1,9 @@
 use super::*;
 use crate::{
-    disk::{self, Backend, Config, Disk, Phase},
+    disk::{self, Backend, Config, Disk, Phase, Publication},
     store::Store,
 };
+use rayon::prelude::*;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -15,30 +16,52 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
-pub const HELP: &str =
-    "ortam up NAME [--from SAVE] [--memory MiB] [--cpus N] [--internet | --offline] [--ephemeral]
+pub const HELP: &str = "ortam up NAME [--memory MiB] [--cpus N] [--internet | --offline]
 ortam exec NAME [--tty] -- COMMAND ... | exec NAME
 ortam read NAME PATH | write NAME PATH < FILE
 ortam preview NAME PORT
-ortam ps | inspect NAME | delete NAME ...
-ortam save NAME SAVE | stop NAME [SAVE]
-ortam suspend NAME | up NAME --recover
-ortam fork NAME [--ephemeral | --from-template] [--internet | --offline] CHILD ...
-ortam template NAME
-ortam run [--internet | --offline] NAME [--from SAVE] -- COMMAND ...
-ortam run [--internet] --from SAVE -- COMMAND ...
-ortam import SAVE IMAGE.qcow2 | ls";
+ortam ps | inspect NAME | delete NAME[@ID] ...
+ortam save NAME COPY | stop NAME
+ortam suspend NAME | recover NAME TOKEN
+ortam fork NAME [--internet | --offline] CHILD ...
+ortam run NAME [--discard] [--internet | --offline] -- COMMAND ...
+ortam ls | import NAME IMAGE.qcow2 | pack NEW_DIRECTORY";
+
+#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub enum Status {
+    #[default]
+    Starting,
+    Login,
+    Checking {
+        clock: bool,
+        dns: bool,
+    },
+    Running,
+    Stopping,
+    Unsaved,
+}
+
+impl std::fmt::Display for Status {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Starting => "starting",
+            Self::Login | Self::Checking { .. } => "unconfirmed",
+            Self::Running => "running",
+            Self::Stopping => "stopping",
+            Self::Unsaved => "unsaved",
+        })
+    }
+}
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Live {
-    pub memory: u32,
-    pub cpus: u32,
-    pub balloon: bool,
+    pub session: String,
+    id: String,
+    pub config: Config,
     pub port: String,
     pub dir: PathBuf,
     store: String,
-    pub state: String,
-    pub ephemeral: bool,
+    pub state: Status,
 }
 
 pub(crate) fn home() -> Result<PathBuf> {
@@ -68,6 +91,21 @@ pub(crate) fn valid(name: &str) -> Result<()> {
     );
     Ok(())
 }
+pub(crate) fn target(arg: &str) -> Result<(&str, Option<&str>)> {
+    let (name, id) = match arg.split_once('@') {
+        Some((name, id)) => {
+            ensure!(
+                id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit()),
+                "invalid computer id"
+            );
+            (name, Some(id))
+        }
+        None => (arg, None),
+    };
+    valid(name)?;
+    Ok((name, id))
+}
+
 pub(crate) fn lock(home: &Path, name: &str) -> Result<fs::File> {
     valid(name)?;
     Ok(fs::File::options()
@@ -76,40 +114,52 @@ pub(crate) fn lock(home: &Path, name: &str) -> Result<fs::File> {
         .append(true)
         .open(home.join(format!("{name}.lock")))?)
 }
+fn runner_holds(file: &fs::File) -> Result<bool> {
+    match file.try_lock_shared() {
+        Err(fs::TryLockError::WouldBlock) => Ok(true),
+        Ok(()) => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
 fn current(home: &Path, name: &str) -> Result<Live> {
     local(home, name)?.with_context(|| format!("{name} is not running"))
 }
-fn local(home: &Path, name: &str) -> Result<Option<Live>> {
-    let f = lock(home, name)?;
-    match f.try_lock_shared() {
-        Err(fs::TryLockError::WouldBlock) => {}
-        Ok(()) => return Ok(None),
-        Err(e) => return Err(e.into()),
+fn local(home: &Path, key: &str) -> Result<Option<Live>> {
+    let (name, expected) = target(key)?;
+    if !runner_holds(&lock(home, name)?)? {
+        return Ok(None);
     }
-    let vm: Live = serde_json::from_slice(
-        &fs::read(home.join(format!("{name}.live"))).context("runner is starting")?,
-    )?;
+    let registry =
+        fs::File::open(home.join(format!("{name}.live"))).context("runner is starting")?;
+    let mut vm: Live = serde_json::from_reader(BufReader::new(&registry))?;
+    if vm.state == Status::Running && !runner_holds(&registry)? {
+        vm.state = Status::Login;
+    }
     ensure!(
         vm.store == Store::open(home, false)?.identity()?,
         "runner is using a different store"
     );
+    ensure!(
+        expected.is_none_or(|id| id == vm.id),
+        "{name} has been replaced"
+    );
     Ok(Some(vm))
 }
-fn start(home: &Path, name: &str, args: &[String]) -> Result<()> {
-    valid(name)?;
+fn start(home: &Path, key: &str, args: &[String]) -> Result<()> {
+    let (name, _) = target(key)?;
     let log = home.join(format!("{name}.log"));
     let mut runner = Command::new(env::current_exe()?);
-    if env::var("ORTAM_STORE").is_ok_and(|s| s.starts_with("s3://")) {
-        if env::var_os("RAYON_NUM_THREADS").is_none() {
-            runner.env("RAYON_NUM_THREADS", "16");
-        }
-        #[cfg(all(target_os = "linux", target_env = "gnu"))]
-        if env::var_os("MALLOC_MMAP_THRESHOLD_").is_none() {
-            runner.env("MALLOC_MMAP_THRESHOLD_", "131072");
-        }
+    if env::var("ORTAM_STORE").is_ok_and(|s| s.starts_with("s3://"))
+        && env::var_os("RAYON_NUM_THREADS").is_none()
+    {
+        runner.env("RAYON_NUM_THREADS", "16");
+    }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if env::var_os("MALLOC_MMAP_THRESHOLD_").is_none() {
+        runner.env("MALLOC_MMAP_THRESHOLD_", "131072");
     }
     let mut child = runner
-        .args(["__run", name])
+        .args(["__run", key])
         .args(args)
         .process_group(0)
         .stdin(Stdio::null())
@@ -137,81 +187,65 @@ fn start(home: &Path, name: &str, args: &[String]) -> Result<()> {
 impl Live {
     fn new(config: Config) -> Self {
         Self {
-            cpus: config.cpus,
-            memory: config.memory,
+            session: disk::id(),
+            config,
             ..Self::default()
         }
     }
 }
-fn workspace(home: &Path) -> std::io::Result<tempfile::TempDir> {
-    tempfile::Builder::new()
-        .prefix(".vm-")
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in(home)
+fn workspace(home: &Path) -> Result<(Option<tempfile::TempDir>, tempfile::TempDir)> {
+    let mut builder = tempfile::Builder::new();
+    builder.permissions(fs::Permissions::from_mode(0o700));
+    let alias = (home.as_os_str().len() > 78)
+        .then(|| builder.tempdir_in("/tmp"))
+        .transpose()?;
+    let root = match &alias {
+        Some(dir) => {
+            let link = dir.path().join("home");
+            std::os::unix::fs::symlink(home, &link)?;
+            link
+        }
+        None => home.to_owned(),
+    };
+    Ok((alias, builder.prefix(".vm-").tempdir_in(root)?))
 }
 fn serve_disk(dir: &Path, disk: &Disk) -> Result<std::thread::JoinHandle<Result<()>>> {
-    let socket = UnixListener::bind(dir.join("disk.sock"))
-        .context("binding disk socket, use a short ORTAM_HOME path")?;
+    let socket = UnixListener::bind(dir.join("disk.sock"))?;
     let device = disk.clone();
-    Ok(std::thread::spawn(move || {
-        nbd::serve(socket, device.size(), device)
-    }))
+    Ok(std::thread::spawn(move || nbd::serve(socket, device)))
 }
 fn guest_command(dir: &Path, port: &str, args: &[String], tty: bool) -> Command {
     let mut c = guest_ssh(dir, port, if tty { &["-t"] } else { &["-T"] });
     c.arg(fleet::shell_words(args));
     c
 }
-enum Run<'a> {
-    Disposable(&'a str),
-    Environment(&'a str, Option<&'a str>),
-}
-fn run_once(source: Run<'_>, args: &[String], network: Option<bool>) -> Result<ExitCode> {
+fn run_once(name: &str, discard: bool, args: &[String], network: Option<bool>) -> Result<ExitCode> {
     let home = home()?;
-    let tmp = workspace(&home)?;
+    let (_alias, tmp) = workspace(&home)?;
     let dir = tmp.path();
     let backend = Backend::new(&home, false)?;
-    let (mut disk, commit) = match source {
-        Run::Disposable(base) => {
-            valid(base)?;
-            (Disk::open(backend, base, dir, false)?, None)
-        }
-        Run::Environment(name, from) => {
-            valid(name)?;
-            if let Some(base) = from {
-                valid(base)?;
-            }
-            let (disk, head) = Disk::environment(backend, name, from, dir)?;
-            (disk, Some((name, head)))
-        }
-    };
+    let (mut disk, head) = Disk::open(backend, name, dir)?;
     let io = serve_disk(dir, &disk)?;
-    seed(dir)?;
-    let config = commit.as_ref().map(|(_, h)| h.config).unwrap_or_default();
-    let mut live = Live::new(config);
-    live.balloon = kvm();
-    live.ephemeral = true;
-    let mut vm = launch(
-        dir,
-        &mut live,
-        network.unwrap_or(config.internet),
-        None,
-        || Ok(()),
-    )?;
+    let mut live = Live::new(head.config);
+    live.config.internet = network.unwrap_or(live.config.internet);
+    seed(dir, &live.session)?;
+
+    let mut vm = launch(dir, &mut live, None, || Ok(()))?;
     disk.check()?;
     disk.ready();
+    if live.state != Status::Running {
+        let _ = writeln!(std::io::stderr(), "Guest DNS route unconfirmed");
+    }
     let mut child = ChildGuard(guest_command(dir, &live.port, args, false).spawn()?);
     loop {
         disk.check()?;
         if let Some(status) = child.0.try_wait()? {
             disk.check()?;
-            if status.success()
-                && let Some((name, head)) = commit
-            {
-                shutdown(dir, &live, &mut vm)?;
+            if status.success() && !discard {
+                sync_guest(dir, &live, Some(&mut vm))?;
                 io.join()
                     .map_err(|_| anyhow::anyhow!("disk worker failed"))??;
-                disk.commit(head, &home)?;
+                disk.commit(head)?;
                 let _ = writeln!(std::io::stderr(), "Committed {name}");
             }
             return Ok(ExitCode::from(status.code().unwrap_or(255) as u8));
@@ -220,32 +254,10 @@ fn run_once(source: Run<'_>, args: &[String], network: Option<bool>) -> Result<E
     }
 }
 
-fn copy_machine(from: &Path, to: &Path, private: bool) -> Result<()> {
-    for file in portable::FILES {
-        fs::copy(from.join(file), to.join(file))?;
-    }
-    let source = from.join("memory");
-    let target = to.join("memory");
-    if private {
-        fs::hard_link(source, target)?;
-    } else if cfg!(target_os = "linux") {
-        checked(
-            Command::new("cp")
-                .args(["--sparse=always", "--reflink=never", "--"])
-                .arg(source)
-                .arg(target),
-        )?;
-    } else {
-        fs::copy(source, target)?;
-    }
-    Ok(())
-}
-
 #[cfg(target_os = "linux")]
-fn volatile_ram(dir: &Path) -> Result<std::os::fd::OwnedFd> {
-    use rustix::fs::{MemfdFlags, memfd_create};
+fn volatile_ram(dir: &Path) -> Result<fs::File> {
     use std::os::{fd::AsRawFd, unix::fs::symlink};
-    let ram = memfd_create("ortam-ram", MemfdFlags::CLOEXEC)?;
+    let ram = disk::ram()?;
     symlink(
         format!("/proc/{}/fd/{}", std::process::id(), ram.as_raw_fd()),
         dir.join("memory"),
@@ -253,45 +265,39 @@ fn volatile_ram(dir: &Path) -> Result<std::os::fd::OwnedFd> {
     Ok(ram)
 }
 
-fn stage_local(saved: &Path, dir: &Path, live: &Live, disk: &Disk) -> Result<()> {
-    ensure!(
-        fs::read_to_string(saved.join("disk"))? == disk.fingerprint()?,
-        "disk checkpoint mismatch"
-    );
-    ensure!(
-        fs::metadata(saved.join("memory"))?.len() == u64::from(live.memory) << 20,
-        "invalid memory size"
-    );
-    copy_machine(saved, dir, live.private_memory())
+#[derive(Debug, Serialize, Deserialize)]
+enum Control {
+    Delete,
+    Save(String),
+    Fork,
+    Suspend,
+    Stop,
 }
 
-fn request(vm: &Live, action: &str, target: &str, expected: &str) -> Result<String> {
-    let mut socket = UnixStream::connect(vm.dir.join("control"))?;
-    write!(socket, "{action} {target}")?;
+fn request(vm: &Live, action: Control) -> Result<String> {
+    let socket = UnixStream::connect(vm.dir.join("control"))?;
+    serde_json::to_writer(&socket, &action)?;
     socket.shutdown(std::net::Shutdown::Write)?;
-    let mut msg = String::new();
-    socket.read_to_string(&mut msg)?;
-    ensure!(msg.starts_with(expected), "{action} unconfirmed: {msg}");
-    let _ = write!(std::io::stderr(), "{msg}");
+    let result: Result<String, String> = serde_json::from_reader(BufReader::new(socket))
+        .with_context(|| format!("{action:?} unconfirmed"))?;
+    let msg = result.map_err(anyhow::Error::msg)?;
+    if !matches!(action, Control::Fork) {
+        let _ = writeln!(std::io::stderr(), "{msg}");
+    }
     Ok(msg)
 }
 
-pub(crate) fn branches<'a>(
-    name: &str,
-    children: &'a [String],
-) -> Result<(&'static str, &'a [String], Option<&'a String>)> {
-    valid(name)?;
-    let (mode, children) = match children {
-        [flag, rest @ ..] if flag == "--ephemeral" => ("--private-branch", rest),
-        [flag, rest @ ..] if flag == "--from-template" => ("--template-branch", rest),
-        _ => ("--branch", children),
-    };
-    let (children, network) = match children {
+fn policy(args: &[String]) -> (&[String], Option<bool>) {
+    match args {
         [flag, rest @ ..] if matches!(flag.as_str(), "--internet" | "--offline") => {
-            (rest, Some(flag))
+            (rest, Some(flag == "--internet"))
         }
-        _ => (children, None),
-    };
+        _ => (args, None),
+    }
+}
+fn branches<'a>(name: &str, children: &'a [String]) -> Result<(&'a [String], Option<bool>)> {
+    let (name, _) = target(name)?;
+    let (children, network) = policy(children);
     ensure!(!children.is_empty(), "{HELP}");
     for (i, child) in children.iter().enumerate() {
         valid(child)?;
@@ -300,185 +306,85 @@ pub(crate) fn branches<'a>(
             "expected distinct child names"
         );
     }
-    Ok((mode, children, network))
+    Ok((children, network))
 }
 
-fn capture(home: &Path, name: &str) -> Result<(tempfile::TempDir, bool)> {
-    let parent = current(home, name)?;
-    ensure!(
-        !parent.ephemeral && parent.state == "running",
-        "expected a running computer"
-    );
-    let temp = tempfile::Builder::new()
-        .prefix(&format!(".fork-{}", disk::id()))
-        .rand_bytes(0)
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in(home)?;
-    let token = temp.path().file_name().unwrap().to_str().unwrap();
-    let capture = request(&parent, "fork", token, "Captured ")?;
-    Ok((temp, capture.trim_end().ends_with(", parent running")))
+fn capture(home: &Path, name: &str) -> Result<String> {
+    request(&current(home, name)?, Control::Fork)
 }
 
-fn template(home: &Path, name: &str) -> Result<()> {
-    valid(name)?;
-    let path = home.join(format!("{name}.template"));
-    ensure!(!path.try_exists()?, "template already exists");
-    let (temp, running) = capture(home, name)?;
-    ensure!(running, "parent unconfirmed, check ortam ps");
-    for entry in fs::read_dir(temp.path())? {
-        fs::File::open(entry?.path())?.sync_all()?;
-    }
-    fs::File::open(temp.path())?.sync_all()?;
-    fs::rename(temp.path(), path)?;
-    fs::File::open(home)
-        .and_then(|f| f.sync_all())
-        .context("template published but local durability unconfirmed")?;
-    Ok(())
-}
-
-fn fork(home: &Path, name: &str, children: &[String]) -> Result<()> {
-    use rayon::prelude::*;
-    let (mode, children, network) = branches(name, children)?;
-    for child in children {
-        lock(home, child)?
-            .try_lock_shared()
-            .with_context(|| format!("{child} already in use"))?;
-    }
-    let stored = if mode != "--template-branch" && local(home, name)?.is_none() {
-        let store = Store::open(home, false)?;
-        let parent = disk::Head::read(&store, name)?;
-        ensure!(
-            matches!(parent.state(), Some("stopped" | "suspended")),
-            "no stopped or suspended computer to fork"
-        );
-        parent.current()
-    } else {
-        None
-    };
-    let captured = if mode == "--template-branch" || stored.is_some() {
-        None
-    } else {
-        Some(capture(home, name)?)
-    };
-    let token = match &captured {
-        Some((temp, _)) => temp.path().file_name().unwrap().to_str().unwrap(),
-        None => name,
-    };
-    let mut args = match stored {
-        Some(key) => vec![
-            if mode == "--branch" {
-                "--stored-branch"
+fn fork(home: &Path, name: &str, args: &[String], pool: &[&str]) -> Result<()> {
+    let (children, network) = branches(name, args)?;
+    let backend = Backend::new(home, false)?;
+    let targets = children
+        .par_iter()
+        .map(|name| disk::Entry::vacant(&backend.store, name))
+        .collect::<Result<Vec<_>>>()?;
+    let parent = disk::Entry::read(&backend.store, name)?;
+    let realm = backend.store.identity()?;
+    let (manifest, mut config, mut phase, _): disk::Record =
+        if matches!(parent.head().phase, Phase::Running { .. }) {
+            let key = format!("{}@{}", target(name)?.0, parent.head().id);
+            let reply = if pool.is_empty() {
+                capture(home, &key)?
             } else {
-                "--stored-private"
-            }
-            .into(),
-            key,
-        ],
-        None => vec![mode.into(), token.into()],
-    };
-    args.extend(network.cloned());
+                let runner = fleet::owner(pool, parent.head())?;
+                fleet::query(runner, &realm, &["__capture".into(), key])?
+            };
+            serde_json::from_str(&reply)?
+        } else {
+            parent.snapshot()?
+        };
+    if let Some(internet) = network {
+        config.internet = internet;
+    }
+    if let Phase::Suspended(ref mut image) = phase {
+        image.session = None;
+    }
+    let places = fleet::place(pool, &realm, &phase, children.len(), config.memory)?;
     let failures = children
         .par_iter()
-        .map(|child| match start(home, child, &args) {
-            Ok(()) => 0,
-            Err(e) => {
-                let _ = writeln!(std::io::stderr(), "{child}: {e:#}");
-                1
+        .zip(targets)
+        .enumerate()
+        .map(|(i, (name, mut child))| {
+            child.config = config;
+            child.phase = phase.clone();
+            let launch = child.publish(&backend, &manifest).and_then(|_| {
+                let key = format!("{name}@{}", child.id);
+                if let Some(host) = places.get(i) {
+                    fleet::apply(host, &realm, &["up".into(), key])
+                } else {
+                    start(home, &key, &[])
+                }
+            });
+            if let Err(e) = launch {
+                eprintln!("{name}@{}: {e:#}", child.id);
+                return 1;
             }
+            0
         })
         .sum::<usize>();
     ensure!(
         failures == 0,
-        "{failures} starts unconfirmed, check ortam ps"
-    );
-    ensure!(
-        captured.is_none_or(|(_, running)| running),
-        "children ready but parent unconfirmed, check ortam ps"
+        "{failures} forks unconfirmed. Inspect each child. Use up for a stopped or suspended child. For a claim, check the runner and use recover only after fencing it"
     );
     Ok(())
 }
 
-fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
-    let started = Instant::now();
-    let guard = lock(home, name)?;
-    guard.try_lock().context("name already in use")?;
-    let registry = home.join(format!("{name}.live"));
-    if registry.try_exists()? {
-        fs::remove_file(&registry)?;
-    }
-    let mut base = None;
-    let backend = Backend::new(home, false)?;
-    let mut head = disk::Head::read(&backend.store, name)?;
-    let mut config = head.config;
+fn configure(mut config: Config, args: &[String]) -> Result<Config> {
     let mut network = None;
-    let mut resize = false;
-    let mut live = Live::new(config);
-    let mut inherited = None;
-    let mut branch = None;
-    let recover = args == ["--recover"];
     let mut opts = args.iter();
     while let Some(opt) = opts.next() {
         match opt.as_str() {
-            "--from" => {
-                let save = opts.next().context("expected save name")?;
-                valid(save)?;
-                base = Some(save.clone());
-            }
             "--memory" => {
-                resize = true;
                 config.memory = opts.next().context("expected MiB")?.parse()?;
             }
             "--cpus" => {
-                resize = true;
                 config.cpus = opts.next().context("expected CPU count")?.parse()?;
             }
-            "--branch" | "--private-branch" | "--template-branch"
-                if args[0] == *opt
-                    && (args.len() == 2
-                        || (args.len() == 3
-                            && matches!(args[2].as_str(), "--internet" | "--offline"))) =>
-            {
-                let saved = if opt == "--template-branch" {
-                    let name = opts.next().context("missing template name")?;
-                    valid(name)?;
-                    home.join(format!("{name}.template"))
-                } else {
-                    let token = opts
-                        .next()
-                        .and_then(|s| s.strip_prefix(".fork-"))
-                        .context("missing fork token")?;
-                    valid(token)?;
-                    home.join(format!(".fork-{token}"))
-                };
-                let (cfg, balloon, origin): (Config, bool, String) =
-                    serde_json::from_slice(&fs::read(saved.join("config"))?)?;
-                config = cfg;
-                live.balloon = balloon;
-                base = Some(origin);
-                live.ephemeral = opt != "--branch";
-                branch = Some(saved);
-            }
-            "--stored-branch" | "--stored-private" if args[0] == *opt => {
-                live.ephemeral = opt == "--stored-private";
-                let key = opts.next().context("missing parent")?;
-                let (manifest, cfg, phase): (disk::Manifest, Config, Phase) =
-                    serde_json::from_slice(&backend.store.get(key)?)?;
-                ensure!(
-                    !matches!(phase, Phase::Running(_)),
-                    "cannot copy a running claim"
-                );
-                config = cfg;
-                inherited = Some((manifest, phase));
-                base = Some("base".into());
-            }
-            "--recover" if recover => {}
             "--internet" | "--offline" => {
                 ensure!(network.is_none(), "choose one network policy");
                 network = Some(opt == "--internet");
-            }
-            "--ephemeral" => {
-                live.ephemeral = true;
-                base.get_or_insert_with(|| "base".into());
             }
             _ => bail!("unknown option {opt}"),
         }
@@ -492,142 +398,155 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             && (1..=64).contains(&config.cpus),
         "expected even memory in MiB (512..65536) and 1..64 CPUs"
     );
-    live.memory = config.memory;
-    live.cpus = config.cpus;
-    let internet = config.internet;
-    let origin = head.base(base.as_deref())?;
-    let tmp = workspace(home)?;
-    let dir = tmp.path();
-    let copied = inherited.is_some();
-    let (mut disk, phase) = if let Some((manifest, phase)) = inherited {
-        let load = if matches!(phase, Phase::Suspended(_)) {
-            disk::Load::Resume
-        } else {
-            disk::Load::Boot
-        };
-        (Disk::mapped(backend.clone(), manifest, dir, load)?, phase)
-    } else if head.state().is_some() || recover {
-        head.load(&backend, home, dir, recover)?
-    } else {
-        (
-            Disk::open(backend.clone(), &origin, dir, branch.is_some())?,
-            Phase::Stopped,
-        )
-    };
-    head.config = config;
-    let image = if let Phase::Suspended(saved) = phase {
-        ensure!(!resize, "stop the computer before resizing");
-        live.balloon = saved.balloon;
-        Some(saved)
-    } else {
-        if branch.is_none() {
-            live.balloon = kvm() && (internet || live.ephemeral);
+    Ok(config)
+}
+
+fn rejoin<T>(live: &mut Live, captured: Result<T>) -> Result<T> {
+    if matches!(sync_clock(&live.dir, live), Ok(true)) {
+        if let Status::Checking { dns, .. } = live.state {
+            live.state = if dns {
+                Status::Checking { clock: false, dns }
+            } else {
+                Status::Running
+            };
         }
-        None
+        return captured;
+    }
+    live.state = Status::Login;
+    captured.context("guest login and clock sync unconfirmed")?;
+    bail!("guest login unconfirmed, check ortam ps")
+}
+
+fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
+    let (name, _) = target(key)?;
+    let started = Instant::now();
+    let guard = lock(home, name)?;
+    guard.try_lock().context("name already in use")?;
+    let registry = home.join(format!("{name}.live"));
+    if registry.try_exists()? {
+        fs::remove_file(&registry)?;
+    }
+    let backend = Backend::new(home, false)?;
+    let entry = disk::Entry::read(&backend.store, key)?;
+    let runner = env::var("ORTAM_RUNNER")
+        .ok()
+        .or_else(|| entry.head().runner().map(str::to_owned));
+    let (_alias, tmp) = workspace(home)?;
+    let dir = tmp.path();
+    let pending = entry
+        .head()
+        .claim()
+        .map(|id| home.join(format!("pending/{id}")));
+    let (mut head, mut disk, phase) = entry.attach(&backend, home, dir)?;
+    let config = configure(head.config, args)?;
+    let mut live = Live::new(config);
+    live.id = head.id.clone();
+    let (image, source) = if let Phase::Suspended(saved) = phase {
+        ensure!(
+            config.memory == head.config.memory && config.cpus == head.config.cpus,
+            "stop the computer before resizing"
+        );
+        let source = if let Some(id) = &saved.session {
+            live.session.clone_from(id);
+            resume::Source::Wake
+        } else {
+            resume::Source::Branch
+        };
+        (Some(saved), source)
+    } else {
+        seed(dir, &live.session)?;
+        (None, resume::Source::Boot)
     };
-    let head = (!live.ephemeral).then(|| Arc::new(Mutex::new(head)));
-    disk.live = head.clone();
+    let original = std::mem::replace(&mut head.config, config);
+    let head = Arc::new(Mutex::new(head));
+    disk.live = Some(head.clone());
     live.dir = dir.into();
     live.store = backend.store.identity()?;
-    let record = |live: &Live| -> Result<()> {
+    let mut published = None;
+    let record = |live: &Live, published: &mut Option<(Status, fs::File)>| -> Result<()> {
+        if matches!(published, Some((state, _)) if *state == live.state) {
+            return Ok(());
+        }
+        *published = None;
         let mut temp = tempfile::NamedTempFile::new_in(home)?;
+        temp.as_file().try_lock()?;
         serde_json::to_writer(temp.as_file_mut(), live)?;
-        temp.persist(&registry)?;
+        *published = Some((live.state, temp.persist(&registry)?));
         Ok(())
     };
-    live.state = "starting".into();
-    record(&live)?;
+    record(&live, &mut published)?;
     ensure!(
         env::var_os("AWS_SESSION_TOKEN").is_none() || !backend.store.remote(),
         "live sessions require long-lived S3 credentials"
     );
     let ram = backend.for_memory();
-    let mut memory = image
-        .map(|img| img.stage(&ram, dir, live.memory))
-        .transpose()?;
     #[cfg(target_os = "linux")]
-    let writable = !live.ephemeral || branch.is_some() && !live.private_memory();
-    #[cfg(target_os = "linux")]
-    let mut backing = (memory.is_none()
-        && writable
-        && env::var_os("ORTAM_MEMFD").as_deref() == Some("1".as_ref()))
-    .then(|| volatile_ram(dir))
-    .transpose()?;
-    if let Some(saved) = &branch {
-        stage_local(saved, dir, &live, &disk)?;
-        disk.inherit(saved)?;
-        if !live.ephemeral {
-            disk.snapshot(home)?;
-        }
-    } else if memory.is_none() {
-        seed(dir)?;
+    let mut backing = Some(volatile_ram(dir)?);
+    if let Some(saved) = &image {
+        saved.stage(&ram, dir, live.config.memory)?;
     }
     let io = serve_disk(dir, &disk)?;
     let listener = UnixListener::bind(dir.join("control"))?;
     listener.set_nonblocking(true)?;
     let machine = portable::machine()?;
     let claim = || -> Result<()> {
-        if let Some(h) = &head {
-            let mut h = h.lock().unwrap();
-            h.phase = Phase::Running(disk::id());
-            h.advance(&disk)?;
+        let mut h = head.lock().unwrap();
+        h.phase = Phase::Running {
+            token: disk::id(),
+            runner,
+        };
+        h.advance(&disk)?;
+        if let Some(record) = pending {
+            let _ = fs::remove_file(record);
         }
         Ok(())
     };
-    let source = if live.ephemeral && branch.is_none() && memory.is_none() {
-        None
-    } else if memory.is_some() {
-        Some(if copied {
-            resume::Source::Branch
-        } else {
-            resume::Source::Wake
-        })
-    } else if branch.is_some() {
-        Some(resume::Source::Branch)
-    } else {
-        Some(resume::Source::Boot)
+    let mut vm = match launch(dir, &mut live, Some(source), claim) {
+        Ok(vm) => vm,
+        Err(error) => {
+            if error.is::<resume::StillPaused>()
+                && let Some(saved) = image
+            {
+                let mut h = head.lock().unwrap();
+                h.config = original;
+                if let Publication::Unconfirmed(failed) = h.suspend(&disk, home, *saved, false)? {
+                    return Err(failed.context("wake refused, suspension unconfirmed"));
+                }
+                return Err(error.context("wake refused, suspension retained"));
+            }
+            return Err(error.context(format!("starting {name}")));
+        }
     };
-    let mut vm = launch(dir, &mut live, internet, source, claim)
-        .with_context(|| format!("starting {name}"))?;
+    let mut previous = image.map(|saved| saved.memory);
 
     disk.check()?;
     disk.ready();
-    if let Some(m) = &memory {
-        m.check()?;
-        m.ready();
-    }
-    record(&live)?;
-    let status = if live.state == "running" {
+    let status = if let Err(error) = record(&live, &mut published) {
+        let _ = writeln!(std::io::stderr(), "publishing runner status: {error:#}");
+        "Guest active, runner status unconfirmed. Check ps for"
+    } else if live.state == Status::Running {
         "Ready"
     } else {
-        "Resumed with login and clock unconfirmed, retry exec for"
+        "Guest active, login, clock or DNS unconfirmed. Try exec on"
     };
     let _ = writeln!(
         std::io::stdout(),
         "{status} {name} in {:.2}s, {} compressed block bytes fetched{}",
         started.elapsed().as_secs_f64(),
         backend.bytes(),
-        if memory.is_some() {
+        if previous.is_some() {
             format!(", {} compressed RAM bytes fetched", ram.bytes())
         } else {
             String::new()
         }
     );
     let mut io = Some(io);
-    let mut stopped = false;
-    let mut shutdown_requested = false;
     let mut login = Instant::now();
 
     loop {
         let status = vm.0.try_wait()?;
-        let exited = !stopped && status.is_some();
+        let exited = live.state != Status::Unsaved && status.is_some();
         let healthy = disk.check().and_then(|_| {
-            if !stopped
-                && status.is_none_or(|s| !s.success())
-                && let Some(m) = &memory
-            {
-                m.check()?;
-            }
             ensure!(status.is_none_or(|s| s.success()), "VM failed");
             if io.as_ref().is_some_and(|thread| thread.is_finished()) {
                 io.take()
@@ -641,27 +560,30 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             let _ = fs::remove_file(registry);
             bail!("session failed: {e:#}. Check the last confirmed disk flush before recovery")
         }
-        if exited && live.ephemeral && !shutdown_requested {
-            fs::remove_file(&registry)?;
-            return Ok(());
-        }
         if exited {
-            stopped = true;
-            live.state = "unsaved".into();
-            let _ = record(&live);
+            live.state = Status::Unsaved;
         }
-        if live.state == "unconfirmed" && login.elapsed() >= Duration::from_secs(5) {
-            if matches!(ready(dir, &live.port, true), Ok(true)) {
-                live.state = "running".into();
-                let _ = record(&live);
-            } else if let Err(err) = resume::recover(dir) {
-                let _ = writeln!(
-                    std::io::stderr(),
-                    "checking guest after failed login: {err:#}"
-                );
+        if login.elapsed() >= Duration::from_secs(5) {
+            if live.state == Status::Login {
+                if matches!(
+                    probe_login(dir, &live.port, "test -e /run/ortam-ready"),
+                    Ok(true)
+                ) {
+                    live.state = Status::Checking {
+                        clock: true,
+                        dns: true,
+                    };
+                } else if let Err(err) = resume::recover(dir) {
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "checking guest after failed login: {err:#}"
+                    );
+                }
             }
+            confirm(dir, &mut live);
             login = Instant::now();
         }
+        let _ = record(&live, &mut published);
         let mut client = if exited {
             None
         } else {
@@ -676,40 +598,24 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                 }
             }
         };
-        let (action, save) = if let Some(s) = client.as_mut() {
-            let mut line = String::new();
+        let action = if let Some(s) = client.as_mut() {
+            let mut input = Vec::new();
             if s.set_nonblocking(false).is_err()
                 || s.set_read_timeout(Some(Duration::from_secs(3))).is_err()
-                || s.take(256).read_to_string(&mut line).is_err()
+                || s.take(257).read_to_end(&mut input).is_err()
             {
                 continue;
             }
-            let Some((action, target)) = line.split_once(' ') else {
-                continue;
-            };
-            if line == "discard .ephemeral" && live.ephemeral {
-                drop(vm);
-                memory.take();
-                fs::remove_file(&registry)?;
-                tmp.close()?;
-                drop(guard);
-                writeln!(s, "Discarded {name}")?;
-                return Ok(());
-            }
-            let target = if action == "fork" {
-                let Some(token) = target.strip_prefix(".fork-") else {
-                    continue;
-                };
-                token
-            } else {
-                target
-            };
-            if valid(target).is_err() {
+            if input.len() > 256 {
+                let _ = std::io::copy(s, &mut std::io::sink());
                 continue;
             }
-            (action.to_owned(), target.to_owned())
-        } else if !live.ephemeral && exited {
-            ("stop".to_owned(), name.to_owned())
+            let Ok(action) = serde_json::from_slice(&input) else {
+                continue;
+            };
+            action
+        } else if exited {
+            Control::Stop
         } else {
             let mut control = [PollFd::new(&listener, PollFlags::IN)];
             let timeout = Timespec {
@@ -723,157 +629,137 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             }
             continue;
         };
-        let suspend = action == "suspend";
-        let deleting = action == "delete";
-        let automatic = client.is_none() || action == "commit" || deleting;
-        let stop = action == "stop" || action == "commit" || suspend || deleting;
-        let mut conflict = None;
-        let mut checkpoint = String::new();
-        let mut freezing = false;
-        let mut result = (|| -> Result<usize> {
+        let mut release = false;
+        let result = (|| -> Result<String> {
             disk.check()?;
-            if !automatic && stop && !suspend {
-                backend.store.available(&save)?;
+            if matches!(live.state, Status::Stopping | Status::Unsaved)
+                && !matches!(action, Control::Stop | Control::Delete)
+            {
+                bail!("shutdown incomplete, retry stop")
             }
-            if action == "fork" {
-                ensure!(
-                    !live.ephemeral && !stopped,
-                    "fork needs a running persistent computer"
-                );
-                let path = home.join(format!(".fork-{save}"));
-                freezing = true;
-                return resume::freeze(dir, true, || {
-                    let basis = head
-                        .as_ref()
-                        .context("missing computer")?
-                        .lock()
-                        .unwrap()
-                        .basis();
-                    fs::write(
-                        path.join("config"),
-                        serde_json::to_vec(&(config, live.balloon, basis))?,
-                    )?;
-                    fs::write(path.join("disk"), disk.fingerprint()?)?;
-                    disk.capture(&path)?;
-                    copy_machine(dir, &path, false)?;
-                    Ok(0)
-                });
+            if !matches!(action, Control::Save(_)) {
+                published = None;
             }
-            if suspend {
-                ensure!(
-                    !live.ephemeral && !stopped,
-                    "temporary workers cannot suspend"
-                );
-                checked(ssh(dir, &live.port).arg("sync").stdin(Stdio::null()))?;
-                freezing = true;
-                return resume::freeze(dir, false, || {
-                    let img =
-                        portable::Image::prepare(&ram, dir, &live, memory.as_mut(), &machine)?;
-                    let mut h = head.as_ref().context("missing computer")?.lock().unwrap();
-                    conflict = h.suspend(&mut disk, home, img)?;
+            match &action {
+                Control::Delete => {
+                    if live.state != Status::Unsaved {
+                        vm.0.kill()?;
+                        vm.0.wait()?;
+                    }
+                    release = true;
+                    let mut h = head.lock().unwrap();
                     h.phase = Phase::Stopped;
-                    Ok(0)
-                });
-            }
-            if stop {
-                if !stopped {
-                    shutdown_requested = true;
-                    shutdown(dir, &live, &mut vm)?;
-                    stopped = true;
-                    live.state = "unsaved".into();
-                    let _ = record(&live);
+                    h.tombstone(&backend.store)
+                        .with_context(|| format!("guest gone, deletion of {name}@{} unconfirmed, check inspect for a remaining claim", live.id))?;
+                    Ok(format!("Deleted {name}"))
                 }
-                ensure!(vm.0.wait()?.success(), "guest failed");
-                memory = None;
-                #[cfg(target_os = "linux")]
-                backing.take();
-                let _ = fs::remove_file(dir.join("memory"));
-                if let Some(thread) = io.take() {
-                    thread
-                        .join()
-                        .map_err(|_| anyhow::anyhow!("disk worker failed"))??;
+                Control::Save(save) => {
+                    let child = disk::Entry::vacant(&backend.store, save)?;
+                    sync_guest(dir, &live, None)?;
+                    let n = disk.save_copy(child, dir)?;
+                    Ok(format!("Saved {save} ({n} changed blocks)"))
                 }
-            } else {
-                ensure!(!stopped, "use stop to retry checkpoint");
-                checked(ssh(dir, &live.port).arg("sync").stdin(Stdio::null()))?;
-            }
-            let mut owner = head.as_ref().map(|h| h.lock().unwrap());
-            if deleting {
-                owner
-                    .as_ref()
-                    .context("missing computer")?
-                    .tombstone(&backend.store)?;
-                return Ok(0);
-            }
-            if stop && let Some(h) = owner.as_mut() {
-                h.phase = Phase::Stopped;
-            }
-            let result = if automatic {
-                owner
-                    .as_mut()
-                    .context("missing computer")?
-                    .checkpoint(&mut disk, home)
-            } else {
-                match owner.as_mut() {
-                    Some(h) => h.save(&mut disk, &save, home),
-                    None => disk.save(&save, home),
+                Control::Fork => {
+                    ensure!(live.state == Status::Running, "{name} is {}", live.state);
+                    let capture = resume::freeze(dir, true, || {
+                        Ok((portable::Image::capture(dir, true)?, disk.frozen(dir)?))
+                    });
+                    let (frame, branch) = rejoin(&mut live, capture)?;
+                    let _ = record(&live, &mut published);
+                    let image =
+                        portable::Image::prepare(&ram, dir, &live, frame, &machine, &mut previous)?;
+                    Ok(serde_json::to_string(&(
+                        branch.store(&backend)?,
+                        config,
+                        Phase::Suspended(Box::new(image)),
+                        &live.id,
+                    ))?)
                 }
-                .map(|count| (count, save.clone(), None))
-            };
-            let (count, target, failed) = result.with_context(|| {
-                if stopped {
-                    let suffix = if automatic { "" } else { " NEW_NAME" };
-                    format!("guest stopped, restore storage and retry ortam stop {name}{suffix}")
-                } else {
-                    "checkpoint failed".to_owned()
+                Control::Suspend => {
+                    sync_guest(dir, &live, None)?;
+                    let publication = resume::freeze(dir, false, || {
+                        let frame = portable::Image::capture(dir, false)?;
+                        let image = portable::Image::prepare(
+                            &ram,
+                            dir,
+                            &live,
+                            frame,
+                            &machine,
+                            &mut previous,
+                        )?;
+                        let mut h = head.lock().unwrap();
+                        disk.stage()?;
+                        let publication = h.suspend(&disk, home, image, true)?;
+                        h.phase = Phase::Stopped;
+                        Ok(publication)
+                    });
+                    let publication = match publication {
+                        Ok(saved) => saved,
+                        Err(error) => return rejoin(&mut live, Err(error)),
+                    };
+                    release = true;
+                    if let Publication::Unconfirmed(error) = publication {
+                        return Err(error.context("suspension unconfirmed"));
+                    }
+                    Ok(format!("Suspended {name}"))
                 }
-            })?;
-            checkpoint = target;
-            conflict = failed;
-            Ok(count)
+                Control::Stop => {
+                    if live.state != Status::Unsaved {
+                        if live.state == Status::Login {
+                            resume::recover(dir)?;
+                        }
+                        live.state = Status::Stopping;
+                        sync_guest(dir, &live, Some(&mut vm))?;
+                        live.state = Status::Unsaved;
+                        let _ = record(&live, &mut published);
+                    }
+                    ensure!(vm.0.wait()?.success(), "guest failed");
+                    #[cfg(target_os = "linux")]
+                    backing.take();
+                    let _ = fs::remove_file(dir.join("memory"));
+                    if let Some(thread) = io.take() {
+                        thread
+                            .join()
+                            .map_err(|_| anyhow::anyhow!("disk worker failed"))??;
+                    }
+                    let mut owner = head.lock().unwrap();
+                    owner.phase = Phase::Stopped;
+                    let (n, target, publication) =
+                        owner.checkpoint(&mut disk).with_context(|| {
+                            format!("guest stopped, restore storage and retry ortam stop {name}")
+                        })?;
+                    release = true;
+                    if let Publication::Unconfirmed(error) = publication {
+                        return Err(error.context(format!(
+                            "saved as {target}, latest revision of {name} unconfirmed"
+                        )));
+                    }
+                    Ok(format!("Committed {name} ({n} touched blocks)"))
+                }
+            }
         })();
-        if freezing
-            && (result.is_err() || !suspend)
-            && !matches!(ready(dir, &live.port, true), Ok(true))
-        {
-            let msg = "guest login and clock sync unconfirmed";
-            result = result.context(msg);
-            login = Instant::now();
-            live.state = "unconfirmed".into();
-            let _ = record(&live);
+        if !release {
+            let _ = record(&live, &mut published);
         }
-        let done = stop && result.is_ok();
-        let response = match result {
-            Ok(_) if deleting => format!("Deleted {name}"),
-            Ok(_) if action == "fork" => format!("Captured {name}, parent {}", live.state),
-            Ok(_) if suspend => match conflict {
-                Some(e) => format!("Error: suspension unconfirmed: {e:#}"),
-                None => format!("Suspended {name}"),
-            },
-            Ok(n) => match conflict {
-                Some(e) => format!(
-                    "Error: saved as {checkpoint}, latest revision of {name} unconfirmed: {e:#}"
-                ),
-                None if automatic => format!("Committed {name} ({n} touched blocks)"),
-                None => format!("Saved {save} ({n} changed blocks)"),
-            },
-            Err(e) => format!("Error: {e:#}"),
-        };
-        let reply = |response: String, release: Option<fs::File>| {
-            drop(release);
-            let _ = writeln!(std::io::stderr(), "{response}");
-            if let Some(mut s) = client {
-                let _ = writeln!(s, "{response}");
+        let response = result.map_err(|e| format!("{e:#}"));
+        let reply = || {
+            if !matches!(action, Control::Fork) {
+                let msg = response.as_ref().unwrap_or_else(|e| e);
+                let _ = writeln!(std::io::stderr(), "{msg}");
+            }
+            if let Some(s) = client {
+                let _ = serde_json::to_writer(std::io::BufWriter::new(s), &response);
             }
         };
-        if done {
+        if release {
             drop(vm);
             let _ = fs::remove_file(registry);
-
-            reply(response, Some(guard));
+            drop(tmp);
+            drop(guard);
+            reply();
             return Ok(());
         }
-        reply(response, None);
+        reply();
     }
 }
 pub fn tty(args: &[String]) -> bool {
@@ -881,26 +767,14 @@ pub fn tty(args: &[String]) -> bool {
         && std::io::stdin().is_terminal()
 }
 
-pub fn dispatch(args: &[String]) -> Result<ExitCode> {
+pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
     match args {
-        [cmd, opts @ ..] if cmd == "run" => {
-            let (opts, network) = match opts {
-                [flag, rest @ ..] if matches!(flag.as_str(), "--internet" | "--offline") => {
-                    (rest, Some(flag == "--internet"))
-                }
-                _ => (opts, None),
-            };
-            let (source, args) = match opts {
-                [flag, save, sep, _, ..] if flag == "--from" && sep == "--" => {
-                    (Run::Disposable(save), &opts[3..])
-                }
-                [name, sep, _, ..] if sep == "--" => (Run::Environment(name, None), &opts[2..]),
-                [name, flag, save, sep, _, ..] if flag == "--from" && sep == "--" => {
-                    (Run::Environment(name, Some(save)), &opts[4..])
-                }
-                _ => bail!("{HELP}"),
-            };
-            return Ok(run_once(source, args, network).unwrap_or_else(|e| {
+        [cmd, name, opts @ ..] if cmd == "run" => {
+            let discard = opts.first().is_some_and(|s| s == "--discard");
+            let (rest, network) = policy(&opts[usize::from(discard)..]);
+            ensure!(rest.len() > 1 && rest[0] == "--", "{HELP}");
+            let args = &rest[1..];
+            return Ok(run_once(name, discard, args, network).unwrap_or_else(|e| {
                 let _ = writeln!(std::io::stderr(), "ortam run: {e:#}");
                 ExitCode::from(125)
             }));
@@ -909,7 +783,7 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
             valid(name)?;
             let home = home()?;
             let backend = Backend::new(&home, true)?;
-            backend.store.available(name)?;
+            let target = disk::Entry::vacant(&backend.store, name)?;
             let dir = tempfile::Builder::new()
                 .permissions(fs::Permissions::from_mode(0o700))
                 .tempdir()?;
@@ -920,89 +794,127 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
                     .arg(fs::canonicalize(image)?)
                     .arg(&raw),
             )?;
-            backend.import(name, &fs::File::open(raw)?)?;
+            backend.import(target, &fs::File::open(raw)?)?;
+        }
+        [cmd, dir] if cmd == "pack" => {
+            disk::pack(&Store::open(&home()?, false)?, Path::new(dir))?;
         }
         [cmd] if cmd == "ls" => {
             let store = Store::open(&home()?, false)?;
-            for name in store.computers()? {
-                if disk::Head::read(&store, &name)?.state().is_none() {
-                    continue;
-                }
-                println!("computer\t{name}");
+            let names = store.computers()?;
+            if names.is_empty() {
+                store.confirm_store()?;
             }
-            for name in store.list_saves()? {
-                println!("save\t{name}");
+            let names = names
+                .into_par_iter()
+                .map(|name| Ok(disk::Entry::read(&store, &name)?.state().map(|_| name)))
+                .collect::<Result<Vec<_>>>()?;
+            for name in names.into_iter().flatten() {
+                writeln!(std::io::stdout(), "{name}")?;
             }
         }
         [cmd, name] if cmd == "inspect" => {
-            valid(name)?;
-            let head = disk::Head::read(&Store::open(&home()?, false)?, name)?;
-            let state = head.state().context("no such computer")?;
-            println!(
+            let entry = disk::Entry::read(&Store::open(&home()?, false)?, name)?;
+            let state = entry.state().context("no such computer")?;
+            let head = entry.head();
+            writeln!(
+                std::io::stdout(),
                 "{}",
-                serde_json::json!({"name":name,"state":state,"config":head.config,"revision":head.current()})
-            );
+                serde_json::json!({"name":target(name)?.0,"state":state,"id":head.id,"config":head.config,"runner":head.runner(),"recovery":head.recovery(),"revision":head.number()})
+            )?;
+        }
+        [cmd, key, token] if cmd == "recover" => {
+            let home = home()?;
+            let guard = lock(&home, target(key)?.0)?;
+            guard.try_lock().context("computer still active here")?;
+            let backend = Backend::new(&home, false)?;
+            disk::Entry::read(&backend.store, key)?.recover(&backend, &home, key, token)?;
         }
         [cmd, names @ ..] if cmd == "delete" && !names.is_empty() => {
             let home = home()?;
             let store = Store::open(&home, false)?;
-            for name in names {
-                valid(name)?;
-            }
-            for name in names {
-                if let Some(vm) = local(&home, name)? {
-                    if vm.ephemeral {
-                        request(&vm, "discard", ".ephemeral", "Discarded ")?;
-                    } else {
-                        request(&vm, "delete", name, "Deleted ")?;
+            let targets = names
+                .iter()
+                .map(|arg| target(arg))
+                .collect::<Result<Vec<_>>>()?;
+            let mut seen = std::collections::BTreeSet::new();
+            ensure!(
+                targets.iter().all(|(name, _)| seen.insert(name)),
+                "expected distinct delete targets"
+            );
+            for ((name, expected), key) in targets.into_iter().zip(names) {
+                let _guard = if pool.is_empty() {
+                    if let Some(vm) = local(&home, key)? {
+                        request(&vm, Control::Delete)?;
+                        continue;
+                    }
+                    let guard = lock(&home, name)?;
+                    guard
+                        .try_lock()
+                        .context("stop the computer before deleting")?;
+                    Some(guard)
+                } else {
+                    None
+                };
+                let entry = disk::Entry::read(&store, name)?;
+                let head = entry.head();
+                if entry.state().is_none() {
+                    if head.current().is_none() {
+                        store.confirm_store()?;
                     }
                     continue;
                 }
-                let lock = lock(&home, name)?;
-                lock.try_lock()
-                    .context("stop the computer before deleting")?;
-                disk::Head::read(&store, name)?.delete(&store)?;
+                ensure!(
+                    expected.is_none_or(|id| id == head.id),
+                    "{name} has been replaced"
+                );
+                if !pool.is_empty() && head.claim().is_some() {
+                    fleet::apply(
+                        fleet::owner(pool, head)?,
+                        &store.identity()?,
+                        &[cmd.clone(), format!("{name}@{}", head.id)],
+                    )?;
+                } else {
+                    entry.delete(&store)?;
+                }
             }
         }
-        [cmd] if cmd == "ps" => {
+        [cmd] if cmd == "ps" || cmd == "__probe" => {
             let home = home()?;
+            if env::var_os("ORTAM_FLEET_STORE").is_some() {
+                Store::open(&home, false)?;
+            }
+            if cmd == "__probe" {
+                writeln!(std::io::stdout(), "{}", portable::machine()?)?;
+            }
             for entry in fs::read_dir(&home)? {
                 let file = entry?.file_name();
                 if let Some(name) = file.to_str().and_then(|v| v.strip_suffix(".live"))
-                    && let Ok(vm) = current(&home, name)
+                    && let Some(vm) = local(&home, name)
+                        .with_context(|| format!("cannot verify runner for {name}"))?
                 {
-                    println!(
-                        "{name}\t{}\t{}\t{}{}",
-                        vm.memory,
-                        vm.cpus,
-                        vm.state,
-                        if vm.ephemeral { "\tephemeral" } else { "" }
-                    );
+                    writeln!(
+                        std::io::stdout(),
+                        "{name}\t{}\t{}\t{}",
+                        vm.config.memory,
+                        vm.config.cpus,
+                        vm.state
+                    )?;
                 }
             }
         }
         [cmd, name, opts @ ..] if cmd == "__run" => serve(&home()?, name, opts)?,
-        [cmd, name] if cmd == "template" => template(&home()?, name)?,
-        [cmd, name, children @ ..] if cmd == "fork" => fork(&home()?, name, children)?,
+        [cmd, name] if cmd == "__capture" => {
+            write!(std::io::stdout(), "{}", capture(&home()?, name)?)?
+        }
+        [cmd, name, children @ ..] if cmd == "fork" => fork(&home()?, name, children, pool)?,
         [cmd, name, opts @ ..] if cmd == "up" => {
-            ensure!(
-                opts.first().is_none_or(|s| !matches!(
-                    s.as_str(),
-                    "--branch"
-                        | "--private-branch"
-                        | "--template-branch"
-                        | "--stored-branch"
-                        | "--stored-private"
-                )),
-                "{HELP}"
-            );
             let home = home()?;
-            if opts.is_empty()
-                && let Some(vm) = local(&home, name)?
-            {
+            if let Some(vm) = local(&home, name)? {
+                ensure!(vm.state == Status::Running, "{name} is {}", vm.state);
                 ensure!(
-                    vm.state == "running" && !vm.ephemeral,
-                    "name already in use"
+                    configure(vm.config, opts)? == vm.config,
+                    "stop {name} before changing its configuration"
                 );
                 checked(ssh(&vm.dir, &vm.port).arg("true").stdin(Stdio::null()))?;
             } else {
@@ -1012,11 +924,14 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
         [cmd, name, opts @ ..] if cmd == "exec" || cmd == "__connect" => {
             let vm = current(&home()?, name)?;
             ensure!(
-                matches!(vm.state.as_str(), "running" | "unconfirmed"),
+                matches!(
+                    vm.state,
+                    Status::Running | Status::Login | Status::Checking { .. } | Status::Stopping
+                ),
                 "{name} is {}",
                 vm.state
             );
-            let id = vm.dir.file_name().unwrap().to_string_lossy();
+            let id = vm.session;
             let mut guest = match (cmd.as_str(), opts) {
                 ("exec", [sep, _, ..]) if sep == "--" => {
                     guest_command(&vm.dir, &vm.port, &opts[1..], false)
@@ -1025,11 +940,11 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
                     guest_command(&vm.dir, &vm.port, &opts[2..], tty(args))
                 }
                 ("__connect", []) => {
-                    println!("{id}");
+                    writeln!(std::io::stdout(), "{id}")?;
                     return Ok(ExitCode::SUCCESS);
                 }
                 ("__connect", [port, expected]) => {
-                    ensure!(&*id == expected, "computer restarted, reopen preview");
+                    ensure!(&id == expected, "session ended, reopen preview");
                     let port = port.parse::<u16>()?;
                     guest_ssh(&vm.dir, &vm.port, &["-W", &format!("127.0.0.1:{port}")])
                 }
@@ -1037,67 +952,41 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
             };
             return Err(guest.exec().into());
         }
-        [cmd, name, opts @ ..] if cmd == "save" || cmd == "stop" || cmd == "suspend" => {
-            let vm = current(&home()?, name)?;
-            if cmd == "stop" && opts.is_empty() && vm.ephemeral {
-                request(&vm, "discard", ".ephemeral", "Discarded ")?;
-                return Ok(ExitCode::SUCCESS);
+        [cmd, name, copy] if cmd == "save" => {
+            valid(copy)?;
+            let home = home()?;
+            if let Some(vm) = local(&home, name)? {
+                request(&vm, Control::Save(copy.clone()))?;
+            } else {
+                let backend = Backend::new(&home, false)?;
+                let (disk, config, _, _) = disk::Entry::read(&backend.store, name)?.snapshot()?;
+                backend.copy(copy, &disk, config)?;
             }
-            match (cmd.as_str(), opts) {
-                ("stop", []) => {
-                    request(&vm, "commit", name, "Committed ")?;
-                }
-                ("suspend", []) => {
-                    ensure!(!vm.ephemeral, "temporary workers cannot suspend");
-                    request(&vm, "suspend", name, "Suspended ")?;
-                }
-                ("save" | "stop", [save]) => {
-                    valid(save)?;
-                    request(&vm, cmd, save, "Saved ")?;
-                }
-                _ => bail!("{HELP}"),
+        }
+        [cmd, key] if cmd == "stop" || cmd == "suspend" => {
+            let home = home()?;
+            let name = target(key)?.0;
+            if let Some(vm) = local(&home, key)? {
+                request(
+                    &vm,
+                    if cmd == "stop" {
+                        Control::Stop
+                    } else {
+                        Control::Suspend
+                    },
+                )?;
+            } else {
+                let state = disk::Entry::read(&Store::open(&home, false)?, key)?.state();
+                ensure!(
+                    matches!(
+                        (cmd.as_str(), state),
+                        ("stop", Some("stopped")) | ("suspend", Some("suspended"))
+                    ),
+                    "{name} is not running here"
+                );
             }
         }
         _ => bail!("{HELP}"),
     }
     Ok(ExitCode::SUCCESS)
-}
-
-#[cfg(all(test, target_os = "linux"))]
-mod tests {
-    use super::*;
-    use std::os::unix::fs::{FileExt, MetadataExt};
-
-    #[test]
-    fn memory_copy_keeps_holes_and_private_branches_share_the_source() -> Result<()> {
-        let src = tempfile::tempdir()?;
-        let dst = tempfile::tempdir()?;
-        let private = tempfile::tempdir()?;
-        for file in portable::FILES {
-            fs::write(src.path().join(file), file)?;
-        }
-        let ram = fs::File::create_new(src.path().join("memory"))?;
-        ram.set_len(17 << 20)?;
-        ram.write_all_at(b"data", (16 << 20) - 2)?;
-        let mut live = Live {
-            ephemeral: true,
-            balloon: true,
-            ..Live::default()
-        };
-        copy_machine(src.path(), dst.path(), live.private_memory())?;
-        live.balloon = false;
-        copy_machine(src.path(), private.path(), live.private_memory())?;
-        let copy = fs::File::open(dst.path().join("memory"))?;
-        let mut bytes = [0; 6];
-        copy.read_exact_at(&mut bytes, (16 << 20) - 3)?;
-        assert_eq!(&bytes, b"\0data\0");
-        assert_eq!(copy.metadata()?.len(), 17 << 20);
-        assert!(copy.metadata()?.blocks() * 512 < 1 << 20);
-        assert_ne!(ram.metadata()?.ino(), copy.metadata()?.ino());
-        assert_eq!(
-            ram.metadata()?.ino(),
-            fs::metadata(private.path().join("memory"))?.ino()
-        );
-        Ok(())
-    }
 }

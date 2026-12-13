@@ -12,7 +12,7 @@ jobs:
           persist-credentials: false
       - run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils genisoimage libnbd-bin fuse3 libcurl4-openssl-dev
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils genisoimage libcurl4-openssl-dev
           sudo chown "$USER" /dev/kvm
           test -c /dev/kvm
       - run: |
@@ -26,8 +26,13 @@ jobs:
           path: target/release/ortam
           if-no-files-found: error
       - run: |
-          BIN=target/release/ortam sh fleet.sh
           sh image.sh
-          BIN=target/release/ortam sh check.sh debian.qcow2
-          BIN=target/release/ortam sh live.sh debian.qcow2
-          BIN=target/release/ortam sh resume.sh debian.qcow2
+          export BIN=target/release/ortam
+          (sh fleet.sh debian.qcow2 && sh live.sh debian.qcow2) &
+          fleet=$!
+          (sh check.sh debian.qcow2 && sh resume.sh debian.qcow2) &
+          local=$!
+          result=0
+          wait "$fleet" || result=1
+          wait "$local" || result=1
+          exit "$result"

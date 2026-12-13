@@ -1,24 +1,32 @@
 #!/bin/sh
-set -eu
-bin=${BIN:-target/release/ortam}
-image=${1:?pass a Debian genericcloud qcow2}
-d=$(mktemp -d)
-export ORTAM_HOME="$d/home" ORTAM_STORE="$d/store A" ORTAM_KEY_FILE="$d/key"
-cleanup() {
-  result=$?
-  "$bin" stop prep >/dev/null 2>&1 || true
-  if [ "$result" -ne 0 ]; then find "$d" -name '*.log' -exec tail -20 {} \; ; fi
-  rm -rf "$d"
+finish() {
+  chmod 700 "$d/search" 2>/dev/null || true
+  retire home 'store A' && retire other 'store B' && retire default default/store default/key
 }
-trap cleanup EXIT
+. "$(dirname "$0")/testlib.sh"
+export ORTAM_HOME="$d/home" ORTAM_STORE="$d/store A"
 mkdir "$ORTAM_STORE"
-openssl rand -hex 32 >"$ORTAM_KEY_FILE"
+mkdir -p "$d/search/private"
+chmod 111 "$d/search"
+test ! -r "$d/search"
+qemu-img create -f qcow2 "$d/small" 8M
+ORTAM_STORE="$d/search/private/store" "$bin" import first "$d/small"
+chmod 300 "$d/search"
+ORTAM_STORE="$d/search/private/store" "$bin" import second "$d/small"
+if ORTAM_STORE="$d/search/new/branch/store" "$bin" import third "$d/small"; then exit 1;fi
+test ! -e "$d/search/new/branch/store/env-third"
+chmod 700 "$d/search"
+ORTAM_STORE="$d/search/new/branch/store" "$bin" import third "$d/small"
 before=$(cksum <"$image")
 echo garbage >"$d/bad"
 if "$bin" import base "$d/bad"; then exit 1; fi
 if "$bin" import ../escape "$image"; then exit 1; fi
 "$bin" import base "$image"
 if "$bin" import base "$image"; then exit 1; fi
+openssl rand -hex 32 >"$d/other-key"
+if ORTAM_KEY_FILE="$d/other-key" "$bin" import other "$image"; then exit 1; fi
+names=$("$bin" ls)
+test "$names" = base
 test "$before" = "$(cksum <"$image")"
 if "$bin" base original -- true; then exit 1; fi
 if "$bin" up Mixed; then exit 1; fi
@@ -26,8 +34,15 @@ if "$bin" up dev --resumable; then exit 1; fi
 if "$bin" up dev --resume base; then exit 1; fi
 if "$bin" up dev --from ../escape; then exit 1; fi
 if "$bin" run --env build -- true; then exit 1; fi
-test -z "$("$bin" ps)"
+sessions=$("$bin" ps)
+test -z "$sessions"
 v="$(date +%s)-$$ agent's work"
+code=0
+"$bin" run project -- true || code=$?
+test "$code" = 125
+names=$("$bin" ls)
+test "$names" = base
+"$bin" save base project
 "$bin" run project -- sh -es -- "$v" <<'GUEST'
 echo "$1" >work
 sudo cp work /opt/proof
@@ -51,7 +66,7 @@ for code in 42 255; do
   test "$marker" = rejected
   test "$result" = "$code"
 done
-test "$(find "$ORTAM_STORE/env-project" -type f | wc -l)" -eq 1
+test "$(find "$ORTAM_STORE/env-project" -type f | wc -l)" -eq 2
 winner=$(python3 - "$bin" "$v" <<'PYTHON'
 import subprocess, sys
 bin, value = sys.argv[1:]
@@ -70,23 +85,43 @@ assert sorted(codes) == [0,125], codes
 print(["left","right"][codes.index(0)])
 PYTHON
 )
-test "$(find "$ORTAM_STORE/env-project" -type f | wc -l)" -eq 2
+test "$(find "$ORTAM_STORE/env-project" -type f | wc -l)" -eq 3
 test "$("$bin" run project -- cat work)" = "$winner"
-test "$("$bin" ls)" = "$(printf 'computer\tproject\nsave\tbase')"
+names=$("$bin" ls)
+test "$names" = "$(printf 'base\nproject')"
+id=$("$bin" inspect project | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+mkdir "$d/unmounted"
+if ORTAM_STORE="$d/unmounted" "$bin" ls; then exit 1; fi
+if ORTAM_STORE="$d/unmounted" "$bin" delete "project@$id"; then exit 1; fi
+if "$bin" delete "project@$id" base project; then exit 1; fi
+"$bin" inspect "project@$id" >/dev/null
+names=$("$bin" ls)
+test "$names" = "$(printf 'base\nproject')"
+
 if "$bin" up project --ephemeral; then exit 1; fi
 test -z "$(find "$ORTAM_HOME" -name '.vm-*')"
+"$bin" delete "project@$id" base
+"$bin" delete "project@$id" missing
+"$bin" ls >"$d/empty"
+test ! -s "$d/empty"
 unset ORTAM_STORE ORTAM_KEY_FILE
 export ORTAM_HOME="$d/default" AWS_SESSION_TOKEN=dummy
 "$bin" import base "$image"
 test -f "$ORTAM_HOME/key"
-"$bin" up prep --ephemeral
-"$bin" exec prep -- sh -ec 'echo prepared > task; sync'
-test ! -d "$ORTAM_HOME/store/env-prep"
-"$bin" stop prep tools
-"$bin" up prep --ephemeral --from tools
+if "$bin" up prep --ephemeral; then exit 1; fi
+"$bin" save base prep
+"$bin" run prep --internet -- sh -ec 'echo prepared > task; sync'
+"$bin" inspect prep | python3 -c 'import json,sys; assert not json.load(sys.stdin)["config"]["internet"]'
+"$bin" save prep tools
+"$bin" delete prep
+if "$bin" inspect prep; then exit 1; fi
+find "$ORTAM_HOME/store" -type f | sort >"$d/files"
+"$bin" run tools --discard -- sh -ec 'test "$(cat task)" = prepared;echo discarded > task;sync'
+find "$ORTAM_HOME/store" -type f | sort | cmp "$d/files" -
+"$bin" fork tools prep
 test "$("$bin" read prep task)" = prepared
-"$bin" stop prep
-test ! -d "$ORTAM_HOME/store/env-prep"
+"$bin" delete prep
+if "$bin" inspect prep; then exit 1; fi
 test -z "$(find "$ORTAM_HOME" -name '.vm-*')"
 mv "$ORTAM_HOME/key" "$d/missing"
 if "$bin" import second "$image"; then exit 1; fi

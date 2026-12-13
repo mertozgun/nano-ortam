@@ -3,6 +3,15 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixStream;
 
+#[derive(Debug)]
+pub struct StillPaused;
+
+impl std::fmt::Display for StillPaused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("QEMU refused to resume and is still paused")
+    }
+}
+
 struct Monitor(BufReader<UnixStream>);
 impl Monitor {
     fn open(dir: &Path) -> Result<Self> {
@@ -42,7 +51,11 @@ impl Monitor {
             );
             let mut v: Value = serde_json::from_str(&line)?;
             if let Some(err) = v.get("error") {
-                bail!("{cmd}: {err}")
+                let rejected = anyhow::anyhow!("{cmd}: {err}");
+                if cmd == "cont" && self.require_paused().is_ok() {
+                    return Err(rejected.context(StillPaused));
+                }
+                return Err(rejected);
             }
             if let Some(r) = v.get_mut("return") {
                 return Ok(r.take());
@@ -93,22 +106,22 @@ pub fn start(dir: &Path, source: Source, claim: impl FnOnce() -> Result<()>) -> 
         m.require_paused()?;
     }
     claim().context("cannot claim computer")?;
-    m.call("cont", json!({})).context("execution unconfirmed")?;
+    m.call("cont", json!({})).context("starting execution")?;
     Ok(())
 }
-pub fn freeze(dir: &Path, restart: bool, save: impl FnOnce() -> Result<usize>) -> Result<usize> {
+pub fn freeze<T>(dir: &Path, restart: bool, capture: impl FnOnce() -> Result<T>) -> Result<T> {
     let mut m = Monitor::open(dir)?;
     m.share_memory()?;
     let result = m
         .call("stop", json!({}))
         .and_then(|_| m.require_paused())
         .and_then(|_| m.migrate("migrate"))
-        .and_then(|_| save())
-        .and_then(|n| {
+        .and_then(|_| capture())
+        .and_then(|frozen| {
             if restart {
                 m.call("cont", json!({}))?;
             }
-            Ok(n)
+            Ok(frozen)
         });
     if result.is_err() {
         drop(m);
@@ -185,13 +198,42 @@ fn failed_vm_cannot_publish_or_consume_a_checkpoint() -> Result<()> {
                 })
                 .unwrap_err()
             } else {
-                freeze(dir, true, || panic!("published failed VM")).unwrap_err()
+                freeze::<()>(dir, true, || panic!("published failed VM")).unwrap_err()
             };
             drop(UnixStream::connect(dir.join("qmp"))?);
             server.join().unwrap();
             assert!(err.to_string().contains(state), "{err}");
             assert_eq!(saved.exists(), incoming);
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn only_an_explicit_refusal_while_paused_permits_retry() -> Result<()> {
+    for (reply, retry) in [
+        ("", false),
+        (r#"{"error":{}}"#, false),
+        (
+            r#"{"error":{}}
+{"return":{"status":"running"}}"#,
+            false,
+        ),
+        (
+            r#"{"error":{}}
+{"return":{"status":"paused"}}"#,
+            true,
+        ),
+    ] {
+        let (client, mut server) = UnixStream::pair()?;
+        if !reply.is_empty() {
+            writeln!(server, "{reply}")?;
+        }
+        server.shutdown(std::net::Shutdown::Write)?;
+        let error = Monitor(BufReader::new(client))
+            .call("cont", json!({}))
+            .unwrap_err();
+        assert_eq!(error.is::<StillPaused>(), retry, "{error:#}");
     }
     Ok(())
 }

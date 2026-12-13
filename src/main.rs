@@ -6,7 +6,7 @@ mod portable;
 mod resume;
 mod session;
 mod store;
-use session::Live;
+use session::{Live, Status};
 fn clean(cmd: &mut std::process::Command) -> &mut std::process::Command {
     for key in [
         "AWS_ACCESS_KEY_ID",
@@ -42,7 +42,7 @@ fn checked(cmd: &mut Command) -> Result<()> {
     Ok(())
 }
 
-fn seed(dir: &Path) -> Result<()> {
+fn seed(dir: &Path, session: &str) -> Result<()> {
     fs::create_dir(dir.join("seed"))?;
     for name in ["client", "host"] {
         checked(
@@ -77,13 +77,14 @@ write_files:
     content: {}
 runcmd:
   - systemctl reload-or-restart ssh
+  - loginctl enable-linger debian
   - echo {} > /run/ortam-id
   - touch /run/ortam-ready
 ",
             read("host")?.trim().replace('\n', "\n    "),
             host.trim(),
             client.trim(),
-            disk::id()
+            session
         ),
     )?;
     #[cfg(target_os = "macos")]
@@ -146,24 +147,46 @@ fn guest_ssh(dir: &Path, port: &str, options: &[&str]) -> Command {
     clean(&mut c);
     c
 }
-fn ready(dir: &Path, port: &str, reset_clock: bool) -> Result<bool> {
-    if !reset_clock {
-        return probe_login(dir, port, "test -e /run/ortam-ready");
-    }
-    if !probe_login(
-        dir,
-        port,
-        "test -e /run/ortam-ready && sudo -n date -u >/dev/null",
-    )? {
-        return Ok(false);
-    }
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
-    probe_login(
-        dir,
-        port,
-        &format!("sudo -n date -u -s @{} >/dev/null", now.as_secs_f64()),
-    )
+fn configure_dns(dir: &Path, live: &Live) -> bool {
+    let probe = format!(
+        r#"systemctl is-active --quiet systemd-resolved; case $? in 0) sudo -n resolvectl default-route "$(cat /sys/class/net/e*/ifindex)" {};; 3|4) :;; *) exit 1;; esac"#,
+        live.config.internet
+    );
+    matches!(probe_login(dir, &live.port, &probe), Ok(true))
 }
+fn sync_clock(dir: &Path, live: &Live) -> Result<bool> {
+    let start = Instant::now();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+    let command = format!(
+        "sudo -n timeout -s KILL 5 date -u -s @{} >/dev/null",
+        now.as_secs_f64()
+    );
+    let done = probe_login(dir, &live.port, &command)?;
+    if !done || start.elapsed() < Duration::from_secs(2) {
+        return Ok(done);
+    }
+    let verify = Instant::now();
+    let reference = (now + start.elapsed()).as_secs();
+    let check = format!(
+        r#"n=$(/usr/bin/date +%s) && test "$n" -ge {} && test "$n" -le {}"#,
+        reference.saturating_sub(1),
+        reference + 1
+    );
+    Ok(probe_login(dir, &live.port, &check)? && verify.elapsed() < Duration::from_secs(1))
+}
+
+fn confirm(dir: &Path, live: &mut Live) {
+    if let Status::Checking { clock, dns } = live.state {
+        let clock = clock && !matches!(sync_clock(dir, live), Ok(true));
+        let dns = dns && !configure_dns(dir, live);
+        live.state = if clock || dns {
+            Status::Checking { clock, dns }
+        } else {
+            Status::Running
+        };
+    }
+}
+
 fn probe_login(dir: &Path, port: &str, command: &str) -> Result<bool> {
     let probe = ssh(dir, port)
         .arg(command)
@@ -171,10 +194,13 @@ fn probe_login(dir: &Path, port: &str, command: &str) -> Result<bool> {
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;
-    confirmed(ChildGuard(probe), Instant::now() + Duration::from_secs(10))
+    confirmed(
+        &mut ChildGuard(probe),
+        Instant::now() + Duration::from_secs(10),
+    )
 }
 
-fn confirmed(mut child: ChildGuard, deadline: Instant) -> Result<bool> {
+fn confirmed(child: &mut ChildGuard, deadline: Instant) -> Result<bool> {
     loop {
         if let Some(status) = child.0.try_wait()? {
             return Ok(status.success());
@@ -190,16 +216,9 @@ fn kvm() -> bool {
     cfg!(target_os = "linux") && Path::new("/dev/kvm").exists()
 }
 
-impl Live {
-    fn private_memory(&self) -> bool {
-        self.ephemeral && !self.balloon
-    }
-}
-
 fn launch(
     dir: &Path,
     live: &mut Live,
-    internet: bool,
     source: Option<resume::Source>,
     claim: impl FnOnce() -> Result<()>,
 ) -> Result<ChildGuard> {
@@ -231,17 +250,12 @@ fn launch(
     qemu.args(["-bios", "edk2-aarch64-code.fd"]);
     let resuming = matches!(source, Some(resume::Source::Branch | resume::Source::Wake));
     let branch = matches!(source, Some(resume::Source::Branch));
-    if !live.ephemeral || branch {
-        let mapping = if live.private_memory() {
-            "share=off,readonly=on,rom=off"
-        } else {
-            "share=on"
-        };
+    if source.is_some() {
         qemu.args([
             "-object",
             &format!(
-                "memory-backend-file,id=mem,size={}M,mem-path=memory,{mapping}",
-                live.memory
+                "memory-backend-file,id=mem,size={}M,mem-path=memory,share=on",
+                live.config.memory
             ),
             "-machine",
             "memory-backend=mem",
@@ -253,12 +267,11 @@ fn launch(
             qemu.args(["-incoming", "defer"]);
         }
     }
-    if live.balloon {
-        ensure!(accel == "kvm", "this memory image requires KVM");
+    if accel == "kvm" {
         qemu.args(["-device", "virtio-balloon-pci,free-page-reporting=on"]);
     }
     live.port = port.clone();
-    let restrict = if internet { "off" } else { "on" };
+    let restrict = if live.config.internet { "off" } else { "on" };
     let mut vm = ChildGuard(
         clean(&mut qemu)
             .current_dir(dir)
@@ -268,9 +281,9 @@ fn launch(
                 "-cpu",
                 cpu,
                 "-m",
-                &live.memory.to_string(),
+                &live.config.memory.to_string(),
                 "-smp",
-                &live.cpus.to_string(),
+                &live.config.cpus.to_string(),
                 "-display",
                 "none",
                 "-device",
@@ -299,14 +312,17 @@ fn launch(
     let deadline = Instant::now() + Duration::from_secs(if accel == "tcg" { 420 } else { 120 });
     loop {
         ensure!(vm.0.try_wait()?.is_none(), "VM exited before login");
-        match ready(dir, &port, resuming) {
+        match probe_login(dir, &live.port, "test -e /run/ortam-ready") {
             Ok(true) => {
-                live.state = "running".into();
+                live.state = Status::Checking {
+                    clock: resuming,
+                    dns: true,
+                };
                 break;
             }
             Ok(false) if Instant::now() <= deadline => {}
             _ if resuming && !branch => {
-                live.state = "unconfirmed".into();
+                live.state = Status::Login;
                 break;
             }
             Err(e) => return Err(e),
@@ -315,12 +331,16 @@ fn launch(
         sleep(Duration::from_millis(100));
     }
     if branch {
-        initialize_branch(dir, &port, deadline).context("initializing fork identity")?;
+        initialize_branch(dir, &port, deadline, &live.session)
+            .context("initializing fork identity")?;
+    }
+    for _ in 0..2 {
+        confirm(dir, live);
     }
     Ok(vm)
 }
 
-fn initialize_branch(dir: &Path, port: &str, deadline: Instant) -> Result<()> {
+fn initialize_branch(dir: &Path, port: &str, deadline: Instant, session: &str) -> Result<()> {
     use aes_gcm::aead::{OsRng, rand_core::RngCore};
     let mut seed = [0; 32];
     OsRng
@@ -335,7 +355,7 @@ with open("/dev/urandom", "wb", buffering=0) as rng:
         sys.exit("incomplete seed")
     fcntl.ioctl(rng, RNDRESEEDCRNG)
 open("/run/ortam-id", "w").write("{}\n")'"#,
-        disk::id()
+        session
     );
     let mut child = ChildGuard(
         ssh(dir, port)
@@ -346,33 +366,41 @@ open("/run/ortam-id", "w").write("{}\n")'"#,
     );
     child.0.stdin.take().unwrap().write_all(&seed)?;
     ensure!(
-        confirmed(child, deadline)?,
+        confirmed(&mut child, deadline)?,
         "guest did not confirm reseed, check Python 3 and Linux RNG support"
     );
     Ok(())
 }
 
-fn shutdown(dir: &Path, live: &Live, vm: &mut ChildGuard) -> Result<()> {
-    checked(ssh(dir,&live.port).arg("sync && sudo -n systemd-run --quiet --on-active=250ms --timer-property=AccuracySec=100ms systemctl poweroff").stdin(Stdio::null())).context("guest did not confirm sync and shutdown request")?;
+fn sync_guest(dir: &Path, live: &Live, shutdown: Option<&mut ChildGuard>) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(300);
-    loop {
-        if let Some(status) = vm.0.try_wait()? {
-            ensure!(status.success(), "VM failed");
-            return Ok(());
-        }
-        ensure!(Instant::now() < deadline, "shutdown timed out");
-        sleep(Duration::from_millis(100));
+    let command = if shutdown.is_some() {
+        "sync && sudo -n systemd-run --quiet --on-active=250ms --timer-property=AccuracySec=100ms systemctl poweroff"
+    } else {
+        "sync"
+    };
+    let request = ssh(dir, &live.port)
+        .arg(command)
+        .stdin(Stdio::null())
+        .spawn()?;
+    ensure!(
+        confirmed(&mut ChildGuard(request), deadline)?,
+        "guest did not confirm {command}"
+    );
+    if let Some(vm) = shutdown {
+        ensure!(confirmed(vm, deadline)?, "VM shutdown failed or timed out");
     }
+    Ok(())
 }
 
 fn main() -> Result<ExitCode> {
     let args: Vec<_> = env::args().skip(1).collect();
     if args.is_empty() || matches!(args.as_slice(), [flag] if flag=="--help" || flag=="-h") {
-        println!("{}", session::HELP);
+        writeln!(std::io::stdout(), "{}", session::HELP)?;
         return Ok(ExitCode::SUCCESS);
     }
     if args == ["--version"] {
-        println!("ortam {}", env!("CARGO_PKG_VERSION"));
+        writeln!(std::io::stdout(), "ortam {}", env!("CARGO_PKG_VERSION"))?;
         return Ok(ExitCode::SUCCESS);
     }
     access::client(&args)

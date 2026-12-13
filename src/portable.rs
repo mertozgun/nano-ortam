@@ -71,7 +71,7 @@ impl Image {
                     &mut out,
                 )?;
                 ensure!(len <= LIMIT, "oversized {file}");
-                Ok(())
+                Ok(out.sync_data()?)
             })?;
         self.memory.restore(backend, &dir.join("memory"), memory)?;
         Ok(self.memory)
@@ -81,6 +81,7 @@ impl Image {
         let path = dir.join("memory");
         #[cfg(target_os = "macos")]
         {
+            fs::File::open(&path)?.sync_data()?;
             if restart {
                 let copy = dir.join("paused");
                 fs::copy(path, &copy)?;
@@ -92,7 +93,7 @@ impl Image {
         let ram = disk::Frame::raw(fs::File::open(path)?)?;
         #[cfg(target_os = "linux")]
         if restart {
-            return ram.freeze(dir);
+            return ram.freeze(disk::ram()?);
         }
         Ok(ram)
     }

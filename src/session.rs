@@ -220,10 +220,9 @@ fn run_once(name: &str, discard: bool, args: &[String], network: Option<bool>) -
 }
 
 #[cfg(target_os = "linux")]
-fn volatile_ram(dir: &Path) -> Result<std::os::fd::OwnedFd> {
-    use rustix::fs::{MemfdFlags, memfd_create};
+fn volatile_ram(dir: &Path) -> Result<fs::File> {
     use std::os::{fd::AsRawFd, unix::fs::symlink};
-    let ram = memfd_create("ortam-ram", MemfdFlags::CLOEXEC)?;
+    let ram = disk::ram()?;
     symlink(
         format!("/proc/{}/fd/{}", std::process::id(), ram.as_raw_fd()),
         dir.join("memory"),

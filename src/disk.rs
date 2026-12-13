@@ -64,7 +64,8 @@ impl Manifest {
         self.blocks
             .par_iter()
             .enumerate()
-            .try_for_each(|(i, block)| backend.load(&file, i, block))
+            .try_for_each(|(i, block)| backend.load(&file, i, block))?;
+        Ok(file.sync_data()?)
     }
 }
 
@@ -158,6 +159,12 @@ impl Backend {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub fn ram() -> Result<File> {
+    use rustix::fs::{MemfdFlags, memfd_create};
+    Ok(memfd_create("ortam-ram", MemfdFlags::CLOEXEC)?.into())
+}
+
 pub struct Frame {
     file: File,
     manifest: Manifest,
@@ -193,14 +200,14 @@ impl Frame {
         })
     }
 
-    pub fn freeze(mut self, dir: &Path) -> Result<Self> {
-        let scratch = tempfile::tempfile_in(dir)?;
+    pub fn freeze(mut self, scratch: File) -> Result<Self> {
         scratch.set_len(self.file.metadata()?.len())?;
         self.changes
             .par_iter()
             .try_for_each_init(Vec::new, |data, &i| {
                 copy_block(&self.file, &scratch, i, data)
             })?;
+        scratch.sync_data()?;
         self.file = scratch;
         Ok(self)
     }
@@ -826,11 +833,17 @@ impl Disk {
     pub fn frozen(&self, dir: &Path) -> Result<Frame> {
         let saved = self.saved.lock().unwrap();
         let state = self.state.lock().unwrap();
-        self.frame(&saved, &state)?.freeze(dir)
+        self.frame(&saved, &state)?
+            .freeze(tempfile::tempfile_in(dir)?)
     }
 
     fn frame(&self, saved: &Manifest, state: &State) -> Result<Frame> {
         self.check()?;
+        self.work
+            .file
+            .sync_data()
+            .context("syncing disk before capture")
+            .inspect_err(|error| self.fault(error))?;
         let mut manifest = saved.clone();
         manifest.hot = state.hot.iter().copied().collect();
         Ok(Frame {
@@ -850,7 +863,11 @@ impl Disk {
         let mut frame = {
             let mut state = self.state.lock().unwrap();
             let frame = self.frame(&saved, &state)?;
-            let frame = if exclusive { frame } else { frame.freeze(dir)? };
+            let frame = if exclusive {
+                frame
+            } else {
+                frame.freeze(tempfile::tempfile_in(dir)?)?
+            };
             state.dirty.clear();
             frame
         };
@@ -1331,6 +1348,18 @@ mod tests {
         drop(UnixStream::connect(&path)?);
         assert!(crate::nbd::serve(listener, disk.size(), disk.clone()).is_err());
         assert!(disk.save("lost", dir.path()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn snapshot_rejects_unsynced_work_even_without_a_guest_flush() -> Result<()> {
+        let (dir, backend, mut disk) = fixture()?;
+        let original = disk.work.file.try_clone()?;
+        Arc::get_mut(&mut disk.work).unwrap().file = File::open("/dev/null")?;
+        assert!(disk.save("broken", dir.path()).is_err());
+        Arc::get_mut(&mut disk.work).unwrap().file = original;
+        assert!(disk.frozen(dir.path()).is_err());
+        assert_eq!(backend.store.computers()?, ["base"]);
         Ok(())
     }
 

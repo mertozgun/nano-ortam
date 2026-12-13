@@ -16,7 +16,10 @@ cleanup() {
   if [ -n "${preview:-}" ];then kill "$preview" 2>/dev/null || true;fi
   unset ORTAM_POOL ORTAM_CONTROLLER DOWN AFTER INCOMPATIBLE
   for h in a b; do
-    for vm in $(ORTAM_HOME="$d/$h" "$bin" ps | cut -f1); do ORTAM_HOME="$d/$h" "$bin" delete "$vm" || true;done
+    rows=$(ORTAM_HOME="$d/$h" "$bin" ps) || { echo "Cannot list $h, kept $d" >&2; exit 1; }
+    for vm in $(printf '%s\n' "$rows" | cut -f1); do
+      ORTAM_HOME="$d/$h" "$bin" delete "$vm" || { echo "Cannot delete $vm on $h, kept $d" >&2; exit 1; }
+    done
   done
   if [ "$result" -ne 0 ]; then tail -30 "$TRACE"; find "$d" -name '*.log' -exec tail -12 {} \; ; fi
   rm -rf "$d"

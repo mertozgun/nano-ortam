@@ -245,7 +245,7 @@ if "$bin" suspend dev --portable; then exit 1; fi
 if "$bin" suspend dev --portable --portable; then exit 1; fi
 if "$bin" suspend dev base; then exit 1; fi
 check_clock() {
-  guest=$("$bin" exec dev -- date +%s)
+  guest=$("$bin" exec "${1:-dev}" -- date +%s)
   diff=$(($(date +%s) - guest))
   test "$diff" -lt 3 && test "$diff" -gt -3 || exit 1
 }
@@ -304,11 +304,30 @@ GUEST
     test "$("$bin" exec copy -- cat /run/ortam-id)" != "$("$bin" exec nested -- cat /run/ortam-id)"
     "$bin" inspect copy | python3 -c 'import json,sys; assert json.load(sys.stdin)["config"]["internet"]'
     "$bin" inspect nested | python3 -c 'import json,sys; assert not json.load(sys.stdin)["config"]["internet"]'
-    "$bin" exec nested -- sudo install -m755 /usr/bin/false /usr/local/bin/resolvectl
+    "$bin" exec nested -- sh -es <<'GUEST'
+sudo date -u -s '20 seconds ago'
+sudo install -m755 /usr/bin/false /usr/local/bin/resolvectl
+sudo install -m755 /usr/bin/false /usr/local/bin/date
+GUEST
+    if "$bin" fork nested broken 2>"$d/clock"; then exit 1;fi
+    grep -q 'login unconfirmed' "$d/clock"
+    "$bin" exec nested -- sudo rm /usr/local/bin/date
+    sleep 7
+    check_clock nested
+    if "$bin" up nested; then exit 1;fi
     "$bin" stop nested
     if "$bin" up nested 2>"$d/dns"; then exit 1;fi
     grep -q 'DNS unconfirmed' "$d/dns"
-    "$bin" exec nested -- sudo rm /usr/local/bin/resolvectl
+    "$bin" exec nested -- sh -ec 'sudo rm /usr/local/bin/resolvectl; sudo install -m755 /usr/bin/false /usr/local/bin/systemctl'
+    sleep 7
+    if "$bin" up nested; then exit 1;fi
+    "$bin" exec nested -- sudo rm /usr/local/bin/systemctl
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      if "$bin" up nested 2>/dev/null; then break;fi
+      sleep 1
+    done
+    "$bin" up nested
+    "$bin" exec nested -- resolvectl default-route | grep -q ' no$'
     "$bin" delete nested copy
     sessions=$("$bin" ps)
     test -z "$sessions"

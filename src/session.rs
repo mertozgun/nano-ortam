@@ -27,6 +27,27 @@ ortam fork NAME [--internet | --offline] CHILD ...
 ortam run NAME [--discard] [--internet | --offline] -- COMMAND ...
 ortam ls | import NAME IMAGE.qcow2 | pack NEW_DIRECTORY";
 
+#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub enum Status {
+    #[default]
+    Starting,
+    Login,
+    Dns,
+    Running,
+    Unsaved,
+}
+
+impl std::fmt::Display for Status {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Starting => "starting",
+            Self::Login | Self::Dns => "unconfirmed",
+            Self::Running => "running",
+            Self::Unsaved => "unsaved",
+        })
+    }
+}
+
 #[derive(Default, Serialize, Deserialize)]
 pub struct Live {
     pub session: String,
@@ -35,7 +56,7 @@ pub struct Live {
     pub port: String,
     pub dir: PathBuf,
     store: String,
-    pub state: String,
+    pub state: Status,
 }
 
 pub(crate) fn home() -> Result<PathBuf> {
@@ -202,7 +223,7 @@ fn run_once(name: &str, discard: bool, args: &[String], network: Option<bool>) -
     let mut vm = launch(dir, &mut live, None, || Ok(()))?;
     disk.check()?;
     disk.ready();
-    if live.state == "unconfirmed" {
+    if live.state == Status::Dns {
         let _ = writeln!(std::io::stderr(), "Guest DNS route unconfirmed");
     }
     let mut child = ChildGuard(guest_command(dir, &live.port, args, false).spawn()?);
@@ -280,7 +301,7 @@ fn branches<'a>(name: &str, children: &'a [String]) -> Result<(&'a [String], Opt
 
 fn capture(home: &Path, name: &str) -> Result<String> {
     let vm = current(home, name)?;
-    ensure!(vm.state == "running", "{name} is {}", vm.state);
+    ensure!(vm.state == Status::Running, "{name} is {}", vm.state);
     request(&vm, Control::Fork)
 }
 
@@ -376,7 +397,7 @@ fn rejoin<T>(live: &mut Live, captured: Result<T>) -> Result<T> {
     if matches!(sync_clock(&live.dir, live), Ok(true)) {
         return captured;
     }
-    live.state = "unconfirmed".into();
+    live.state = Status::Login;
     captured.context("guest login and clock sync unconfirmed")?;
     bail!("guest login unconfirmed, check ortam ps")
 }
@@ -426,18 +447,17 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
     disk.live = Some(head.clone());
     live.dir = dir.into();
     live.store = backend.store.identity()?;
-    let mut recorded = String::new();
+    let mut recorded = None;
     let mut record = |live: &Live| -> Result<()> {
-        if live.state == recorded {
+        if Some(live.state) == recorded {
             return Ok(());
         }
         let mut temp = tempfile::NamedTempFile::new_in(home)?;
         serde_json::to_writer(temp.as_file_mut(), live)?;
         temp.persist(&registry)?;
-        recorded.clone_from(&live.state);
+        recorded = Some(live.state);
         Ok(())
     };
-    live.state = "starting".into();
     record(&live)?;
     ensure!(
         env::var_os("AWS_SESSION_TOKEN").is_none() || !backend.store.remote(),
@@ -488,7 +508,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
     let status = if let Err(error) = record(&live) {
         let _ = writeln!(std::io::stderr(), "publishing runner status: {error:#}");
         "Guest active, runner status unconfirmed. Check ps for"
-    } else if live.state == "running" {
+    } else if live.state == Status::Running {
         "Ready"
     } else {
         "Guest active, login, clock or DNS unconfirmed. Try exec on"
@@ -509,7 +529,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
 
     loop {
         let status = vm.0.try_wait()?;
-        let exited = live.state != "unsaved" && status.is_some();
+        let exited = live.state != Status::Unsaved && status.is_some();
         let healthy = disk.check().and_then(|_| {
             ensure!(status.is_none_or(|s| s.success()), "VM failed");
             if io.as_ref().is_some_and(|thread| thread.is_finished()) {
@@ -525,16 +545,21 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
             bail!("session failed: {e:#}. Check the last confirmed disk flush before recovery")
         }
         if exited {
-            live.state = "unsaved".into();
+            live.state = Status::Unsaved;
         }
-        if live.state == "unconfirmed" && login.elapsed() >= Duration::from_secs(5) {
-            if configure_dns(dir, &live) && matches!(ready(dir, &live, true), Ok(true)) {
-                live.state = "running".into();
-            } else if let Err(err) = resume::recover(dir) {
-                let _ = writeln!(
-                    std::io::stderr(),
-                    "checking guest after failed login: {err:#}"
-                );
+        if login.elapsed() >= Duration::from_secs(5) {
+            if live.state == Status::Login {
+                if matches!(ready(dir, &live, true), Ok(true)) {
+                    live.state = Status::Dns;
+                } else if let Err(err) = resume::recover(dir) {
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "checking guest after failed login: {err:#}"
+                    );
+                }
+            }
+            if live.state == Status::Dns && configure_dns(dir, &live) {
+                live.state = Status::Running;
             }
             login = Instant::now();
         }
@@ -587,12 +612,12 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
         let mut release = false;
         let result = (|| -> Result<String> {
             disk.check()?;
-            if live.state == "unsaved" && !matches!(action, Control::Stop | Control::Delete) {
+            if live.state == Status::Unsaved && !matches!(action, Control::Stop | Control::Delete) {
                 bail!("use stop to retry checkpoint")
             }
             match &action {
                 Control::Delete => {
-                    if live.state != "unsaved" {
+                    if live.state != Status::Unsaved {
                         vm.0.kill()?;
                         vm.0.wait()?;
                     }
@@ -652,9 +677,9 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                     Ok(format!("Suspended {name}"))
                 }
                 Control::Stop => {
-                    if live.state != "unsaved" {
+                    if live.state != Status::Unsaved {
                         sync_guest(dir, &live, Some(&mut vm))?;
-                        live.state = "unsaved".into();
+                        live.state = Status::Unsaved;
                         let _ = record(&live);
                     }
                     ensure!(vm.0.wait()?.success(), "guest failed");
@@ -682,7 +707,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                 }
             }
         })();
-        if live.state == "unconfirmed" {
+        if matches!(live.state, Status::Login | Status::Dns) {
             let _ = record(&live);
         }
         let response = result.map_err(|e| format!("{e:#}"));
@@ -855,7 +880,7 @@ pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
         [cmd, name, opts @ ..] if cmd == "up" => {
             let home = home()?;
             if let Some(vm) = local(&home, name)? {
-                ensure!(vm.state == "running", "{name} is {}", vm.state);
+                ensure!(vm.state == Status::Running, "{name} is {}", vm.state);
                 ensure!(
                     configure(vm.config, opts)? == vm.config,
                     "stop {name} before changing its configuration"
@@ -868,7 +893,7 @@ pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
         [cmd, name, opts @ ..] if cmd == "exec" || cmd == "__connect" => {
             let vm = current(&home()?, name)?;
             ensure!(
-                matches!(vm.state.as_str(), "running" | "unconfirmed"),
+                matches!(vm.state, Status::Running | Status::Login | Status::Dns),
                 "{name} is {}",
                 vm.state
             );

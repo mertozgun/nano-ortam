@@ -6,7 +6,7 @@ mod portable;
 mod resume;
 mod session;
 mod store;
-use session::Live;
+use session::{Live, Status};
 fn clean(cmd: &mut std::process::Command) -> &mut std::process::Command {
     for key in [
         "AWS_ACCESS_KEY_ID",
@@ -149,7 +149,7 @@ fn guest_ssh(dir: &Path, port: &str, options: &[&str]) -> Command {
 }
 fn configure_dns(dir: &Path, live: &Live) -> bool {
     let probe = format!(
-        r#"if systemctl is-active --quiet systemd-resolved; then sudo -n resolvectl default-route "$(cat /sys/class/net/e*/ifindex)" {}; fi"#,
+        r#"systemctl is-active --quiet systemd-resolved; case $? in 0) sudo -n resolvectl default-route "$(cat /sys/class/net/e*/ifindex)" {};; 3|4) :;; *) exit 1;; esac"#,
         live.config.internet
     );
     matches!(probe_login(dir, &live.port, &probe), Ok(true))
@@ -293,12 +293,12 @@ fn launch(
         ensure!(vm.0.try_wait()?.is_none(), "VM exited before login");
         match ready(dir, live, resuming) {
             Ok(true) => {
-                live.state = "running".into();
+                live.state = Status::Dns;
                 break;
             }
             Ok(false) if Instant::now() <= deadline => {}
             _ if resuming && !branch => {
-                live.state = "unconfirmed".into();
+                live.state = Status::Login;
                 break;
             }
             Err(e) => return Err(e),
@@ -310,8 +310,8 @@ fn launch(
         initialize_branch(dir, &port, deadline, &live.session)
             .context("initializing fork identity")?;
     }
-    if live.state == "running" && !(0..2).any(|_| configure_dns(dir, live)) {
-        live.state = "unconfirmed".into();
+    if live.state == Status::Dns && (0..2).any(|_| configure_dns(dir, live)) {
+        live.state = Status::Running;
     }
     Ok(vm)
 }

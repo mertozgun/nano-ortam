@@ -10,7 +10,6 @@ pub(crate) const FILES: [&str; 4] = ["client", "known", "seed.iso", "devices"];
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Image {
     version: u8,
-    pub balloon: bool,
     pub session: Option<String>,
     pub machine: String,
     pub memory: Manifest,
@@ -55,7 +54,7 @@ pub fn machine() -> Result<String> {
 }
 
 impl Image {
-    pub fn stage(self, backend: &Backend, dir: &Path, memory: u32) -> Result<Memory> {
+    pub fn stage(self, backend: &Backend, dir: &Path, memory: u32) -> Result<Option<Memory>> {
         ensure!(
             self.version == 1 && self.machine == machine()?,
             "incompatible QEMU or CPU, choose a matching runner or use up --recover for disk only"
@@ -74,12 +73,12 @@ impl Image {
                 ensure!(len <= LIMIT, "oversized {file}");
                 Ok(())
             })?;
+        let lazy = self.memory.lazy();
         let ram = Disk::mapped(backend.clone(), self.memory, dir, disk::Load::Memory)?;
         ensure!(ram.size() == u64::from(memory) << 20, "wrong RAM size");
-        Memory::open(dir, ram)
+        lazy.then(|| Memory::open(dir, ram)).transpose()
     }
     pub fn capture(dir: &Path, mapped: Option<&Memory>, restart: bool) -> Result<disk::Frame> {
-        #[cfg(target_os = "linux")]
         if let Some(m) = mapped {
             fs::File::options()
                 .read(true)
@@ -91,7 +90,6 @@ impl Image {
         let path = dir.join("memory");
         #[cfg(target_os = "macos")]
         {
-            let _ = mapped;
             if restart {
                 let copy = dir.join("paused");
                 fs::copy(path, &copy)?;
@@ -127,7 +125,6 @@ impl Image {
             })?;
         Ok(Self {
             version: 1,
-            balloon: live.balloon,
             session: Some(live.session.clone()),
             machine: machine.into(),
             memory,
@@ -136,27 +133,11 @@ impl Image {
     }
 }
 
-#[cfg(target_os = "macos")]
-pub struct Memory;
-#[cfg(target_os = "macos")]
-impl Memory {
-    fn open(dir: &Path, ram: Disk) -> Result<Self> {
-        ram.materialize(&fs::File::create(dir.join("memory"))?)?;
-        Ok(Self)
-    }
-    pub fn ready(&self) {}
-    pub fn check(&self) -> Result<()> {
-        Ok(())
-    }
-}
-
-#[cfg(target_os = "linux")]
 pub struct Memory {
     disk: Disk,
     mount: std::path::PathBuf,
     child: Child,
 }
-#[cfg(target_os = "linux")]
 impl Memory {
     fn open(dir: &Path, disk: Disk) -> Result<Self> {
         let mount = dir.join("pages");
@@ -201,7 +182,6 @@ impl Memory {
         self.disk.check().context("RAM fault")
     }
 }
-#[cfg(target_os = "linux")]
 impl Drop for Memory {
     fn drop(&mut self) {
         let _ = clean(Command::new("fusermount3").arg("-uz").arg(&self.mount)).status();

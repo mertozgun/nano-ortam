@@ -36,6 +36,13 @@ pub struct Manifest {
     hot: Vec<usize>,
 }
 
+impl Manifest {
+    pub fn lazy(&self) -> bool {
+        cfg!(target_os = "linux")
+            && (!self.hot.is_empty() || self.blocks.iter().flatten().count() > (384 << 20) / BLOCK)
+    }
+}
+
 #[derive(Clone)]
 pub struct Backend {
     pub store: Store,
@@ -133,9 +140,19 @@ impl Frame {
             "expected a disk aligned to 2 MiB, at most 128 GiB"
         );
         let count = len / BLOCK;
+        let changes = (0..count)
+            .filter(|i| {
+                use rustix::fs::{SeekFrom, seek};
+                match seek(&file, SeekFrom::Data((i * BLOCK) as u64)) {
+                    Ok(next) => next < ((i + 1) * BLOCK) as u64,
+                    Err(rustix::io::Errno::NXIO) => false,
+                    Err(_) => true,
+                }
+            })
+            .collect();
         Ok(Self {
             file,
-            changes: (0..count).collect(),
+            changes,
             manifest: Manifest {
                 version: 2,
                 arch: std::env::consts::ARCH.into(),
@@ -723,7 +740,12 @@ impl Disk {
                 "invalid block ID"
             );
         }
-        let file = tempfile::tempfile_in(dir)?;
+        let direct = matches!(load, Load::Memory) && !m.lazy();
+        let file = if direct {
+            File::create(dir.join("memory"))?
+        } else {
+            tempfile::tempfile_in(dir)?
+        };
         file.set_len((n * BLOCK) as u64)?;
         let work = Arc::new(Working {
             dir: dir.into(),
@@ -741,17 +763,14 @@ impl Disk {
             fault: OnceLock::new(),
             backend,
         });
-        const PREFETCH_LIMIT: usize = (384 << 20) / BLOCK;
-        let mut hot = m.hot.clone();
-        if cfg!(target_os = "linux")
-            && matches!(load, Load::Memory)
-            && hot.is_empty()
-            && m.blocks.iter().flatten().count() <= PREFETCH_LIMIT
-        {
-            hot.extend((0..n).filter(|&i| m.blocks[i].is_some()));
-        }
+        let hot = m.hot.clone();
         let mut state = State::default();
-        if matches!(load, Load::Resume) {
+        if direct {
+            (0..n)
+                .into_par_iter()
+                .filter(|&i| m.blocks[i].is_some())
+                .try_for_each(|i| work.load(i))?;
+        } else if matches!(load, Load::Resume) {
             state.hot.extend(hot);
             state.ready = true;
         } else if !hot.is_empty() {
@@ -769,24 +788,6 @@ impl Disk {
             saved: Arc::new(Mutex::new(m)),
         })
     }
-    #[cfg(target_os = "macos")]
-    pub fn materialize(&self, file: &File) -> Result<()> {
-        file.set_len(self.size())?;
-        let work = &self.work;
-        self.saved
-            .lock()
-            .unwrap()
-            .blocks
-            .par_iter()
-            .enumerate()
-            .try_for_each(|(i, b)| -> Result<()> {
-                if let Some(b) = b {
-                    populate_empty_range(file, (i * BLOCK) as u64, &work.backend.fetch(b)?)?;
-                }
-                Ok(())
-            })
-    }
-
     pub fn size(&self) -> u64 {
         (self.work.slots.len() * BLOCK) as u64
     }

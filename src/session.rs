@@ -31,7 +31,6 @@ pub struct Live {
     pub session: String,
     id: String,
     pub config: Config,
-    pub balloon: bool,
     pub port: String,
     pub dir: PathBuf,
     store: String,
@@ -198,7 +197,6 @@ fn run_once(name: &str, discard: bool, args: &[String], network: Option<bool>) -
     let config = head.config;
     let mut live = Live::new(config);
     seed(dir, &live.session)?;
-    live.balloon = kvm();
 
     let mut vm = launch(
         dir,
@@ -409,7 +407,6 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
             config.memory == head.config.memory && config.cpus == head.config.cpus,
             "stop the computer before resizing"
         );
-        live.balloon = saved.balloon;
         let source = if let Some(id) = saved.session.take() {
             live.session = id;
             resume::Source::Wake
@@ -418,7 +415,6 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
         };
         (Some(saved), source)
     } else {
-        live.balloon = kvm() && config.internet;
         seed(dir, &live.session)?;
         (None, resume::Source::Boot)
     };
@@ -440,14 +436,16 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
         "live sessions require long-lived S3 credentials"
     );
     let ram = backend.for_memory();
-    let mut memory = image
-        .map(|img| img.stage(&ram, dir, live.config.memory))
-        .transpose()?;
     #[cfg(target_os = "linux")]
-    let mut backing = (memory.is_none()
+    let mut backing = (image.as_ref().is_none_or(|i| !i.memory.lazy())
         && env::var_os("ORTAM_MEMFD").as_deref() == Some("1".as_ref()))
     .then(|| volatile_ram(dir))
     .transpose()?;
+    let restored = image.is_some();
+    let mut memory = match image {
+        Some(image) => image.stage(&ram, dir, live.config.memory)?,
+        None => None,
+    };
     let io = serve_disk(dir, &disk)?;
     let listener = UnixListener::bind(dir.join("control"))?;
     listener.set_nonblocking(true)?;
@@ -484,7 +482,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
         "{status} {name} in {:.2}s, {} compressed block bytes fetched{}",
         started.elapsed().as_secs_f64(),
         backend.bytes(),
-        if memory.is_some() {
+        if restored {
             format!(", {} compressed RAM bytes fetched", ram.bytes())
         } else {
             String::new()

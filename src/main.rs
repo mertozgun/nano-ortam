@@ -243,8 +243,7 @@ fn launch(
             qemu.args(["-incoming", "defer"]);
         }
     }
-    if live.balloon {
-        ensure!(accel == "kvm", "this memory image requires KVM");
+    if accel == "kvm" {
         qemu.args(["-device", "virtio-balloon-pci,free-page-reporting=on"]);
     }
     live.port = port.clone();

@@ -18,7 +18,7 @@ def edit():
     p=P('z/crc32.c')
     p.write_text(p.read_text()+'\n/* verified by rebuild */\n')
     timed('rebuild',lambda:cmd('cd z && make -j2 && make test'))
-    files=[f for f in P('z').rglob('*') if f.is_file() and '.git' not in f.parts and f.suffix in ('.h','.c','.txt','.in','.md','.cpp')]
+    files=[f for f in P('z').rglob('*') if f.is_file() and '.git' not in f.parts and b'\x00' not in f.read_bytes() and f.suffix not in ('.a','.o','.gz','.png')]
     def rewrite():
         for f in files:
             f.write_bytes(f.read_bytes()+b'\n')
@@ -28,8 +28,8 @@ def edit():
     timed('build-after-edit',lambda:cmd('cd z && make -j2 && make test'))
 def browser():
     P('demo.html').write_text('<button onclick="this.textContent=3*7">go</button><script>document.querySelector("button").click()</script>')
-    c=shutil.which('chromium') or shutil.which('google-chrome')
-    assert b'>21</button>' in timed('browser',lambda:sp.check_output([c,'--headless','--disable-gpu','--disable-background-networking','--no-first-run','--dump-dom',P('demo.html').resolve().as_uri()],stderr=sp.DEVNULL,timeout=35))
+    c=shutil.which('google-chrome') or shutil.which('chromium')
+    assert b'>21</button>' in timed('browser',lambda:sp.check_output([c,'--headless','--disable-gpu','--disable-background-networking','--no-first-run','--dump-dom',P('demo.html').resolve().as_uri()],timeout=35))
 def db():
     c=sqlite3.connect('tasks.db')
     c.execute('pragma journal_mode=WAL')

@@ -7,6 +7,7 @@ d=$(mktemp -d)
 export ORTAM_HOME="$d/home" ORTAM_STORE="$d/store A" ORTAM_KEY_FILE="$d/key"
 cleanup() {
   result=$?
+  chmod 700 "$d/search" 2>/dev/null || true
   "$bin" delete prep >/dev/null 2>&1 || true
   if [ "$result" -ne 0 ]; then find "$d" -name '*.log' -exec tail -20 {} \; ; fi
   rm -rf "$d"
@@ -14,6 +15,17 @@ cleanup() {
 trap cleanup EXIT
 mkdir "$ORTAM_STORE"
 openssl rand -hex 32 >"$ORTAM_KEY_FILE"
+mkdir -p "$d/search/private"
+chmod 111 "$d/search"
+test ! -r "$d/search"
+qemu-img create -f qcow2 "$d/small" 8M
+ORTAM_STORE="$d/search/private/store" "$bin" import first "$d/small"
+chmod 300 "$d/search"
+ORTAM_STORE="$d/search/private/store" "$bin" import second "$d/small"
+if ORTAM_STORE="$d/search/new/branch/store" "$bin" import third "$d/small"; then exit 1;fi
+test ! -e "$d/search/new/branch/store/env-third"
+chmod 700 "$d/search"
+ORTAM_STORE="$d/search/new/branch/store" "$bin" import third "$d/small"
 before=$(cksum <"$image")
 echo garbage >"$d/bad"
 if "$bin" import base "$d/bad"; then exit 1; fi

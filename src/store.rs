@@ -52,11 +52,6 @@ impl Directory {
     fn open(path: &Path, create: bool) -> Result<Self> {
         if create {
             fs::create_dir_all(path)?;
-            for parent in path.canonicalize()?.ancestors().skip(1) {
-                fs::File::open(parent)
-                    .and_then(|dir| dir.sync_all())
-                    .with_context(|| format!("syncing store path {}", parent.display()))?;
-            }
         }
         Ok(Self {
             path: path.into(),
@@ -144,6 +139,18 @@ impl Store {
         if let Err(error) = self.get("identity") {
             if !self.computers()?.is_empty() {
                 return Err(error.context("cannot verify existing store"));
+            }
+            if let Backend::Local(dir) = &*self.backend {
+                for parent in dir.path()?.canonicalize()?.ancestors().skip(1) {
+                    if let Err(rustix::io::Errno::ACCESS) =
+                        rustix::fs::access(parent, rustix::fs::Access::WRITE_OK)
+                    {
+                        break;
+                    }
+                    fs::File::open(parent)
+                        .and_then(|dir| dir.sync_all())
+                        .with_context(|| format!("syncing store path {}", parent.display()))?;
+                }
             }
             self.put("identity", crate::disk::id().as_bytes())?;
         }

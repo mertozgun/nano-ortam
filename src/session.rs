@@ -92,7 +92,8 @@ pub(crate) fn lock(home: &Path, name: &str) -> Result<fs::File> {
 fn current(home: &Path, name: &str) -> Result<Live> {
     local(home, name)?.with_context(|| format!("{name} is not running"))
 }
-fn local(home: &Path, name: &str) -> Result<Option<Live>> {
+fn local(home: &Path, key: &str) -> Result<Option<Live>> {
+    let (name, expected) = target(key)?;
     let f = lock(home, name)?;
     match f.try_lock_shared() {
         Err(fs::TryLockError::WouldBlock) => {}
@@ -105,6 +106,10 @@ fn local(home: &Path, name: &str) -> Result<Option<Live>> {
     ensure!(
         vm.store == Store::open(home, false)?.identity()?,
         "runner is using a different store"
+    );
+    ensure!(
+        expected.is_none_or(|id| id == vm.id),
+        "{name} has been replaced"
     );
     Ok(Some(vm))
 }
@@ -186,7 +191,6 @@ fn guest_command(dir: &Path, port: &str, args: &[String], tty: bool) -> Command 
     c
 }
 fn run_once(name: &str, discard: bool, args: &[String], network: Option<bool>) -> Result<ExitCode> {
-    valid(name)?;
     let home = home()?;
     let (_alias, tmp) = workspace(&home)?;
     let dir = tmp.path();
@@ -258,11 +262,8 @@ fn policy(args: &[String]) -> (&[String], Option<bool>) {
         _ => (args, None),
     }
 }
-pub(crate) fn branches<'a>(
-    name: &str,
-    children: &'a [String],
-) -> Result<(&'a [String], Option<bool>)> {
-    valid(name)?;
+fn branches<'a>(name: &str, children: &'a [String]) -> Result<(&'a [String], Option<bool>)> {
+    let (name, _) = target(name)?;
     let (children, network) = policy(children);
     ensure!(!children.is_empty(), "{HELP}");
     for (i, child) in children.iter().enumerate() {
@@ -275,7 +276,14 @@ pub(crate) fn branches<'a>(
     Ok((children, network))
 }
 
-fn fork(home: &Path, name: &str, args: &[String]) -> Result<()> {
+fn capture(home: &Path, name: &str) -> Result<String> {
+    let vm = current(home, name)?;
+    ensure!(vm.state == "running", "{name} is {}", vm.state);
+    let reply = request(&vm, "fork", target(name)?.0, "Captured ")?;
+    Ok(reply["Captured ".len()..].to_owned())
+}
+
+pub fn fork(home: &Path, name: &str, args: &[String], pool: &[&str]) -> Result<()> {
     use rayon::prelude::*;
     let (children, network) = branches(name, args)?;
     let backend = Backend::new(home, false)?;
@@ -283,28 +291,43 @@ fn fork(home: &Path, name: &str, args: &[String]) -> Result<()> {
         .par_iter()
         .map(|name| disk::Head::vacant(&backend.store, name))
         .collect::<Result<Vec<_>>>()?;
-    let (manifest, mut config, mut phase, _): disk::Record = if let Some(vm) = local(home, name)? {
-        ensure!(vm.state == "running", "{name} is {}", vm.state);
-        let reply = request(&vm, "fork", name, "Captured ")?;
-        serde_json::from_str(reply.trim_start_matches("Captured "))?
-    } else {
-        disk::Head::read(&backend.store, name)?.snapshot()?
-    };
+    let parent = disk::Head::read(&backend.store, name)?;
+    let realm = backend.store.identity()?;
+    let (manifest, mut config, mut phase, _): disk::Record =
+        if matches!(parent.phase, Phase::Running { .. }) {
+            let key = format!("{}@{}", target(name)?.0, parent.id);
+            let reply = if pool.is_empty() {
+                capture(home, &key)?
+            } else {
+                let runner = fleet::owner(pool, &parent)?;
+                fleet::query(runner, &realm, &["__capture".into(), key])?
+            };
+            serde_json::from_str(&reply)?
+        } else {
+            parent.snapshot()?
+        };
     if let Some(internet) = network {
         config.internet = internet;
     }
     if let Phase::Suspended(ref mut image) = phase {
         image.session = None;
     }
+    let places = fleet::place(pool, &realm, &phase, children.len(), config.memory)?;
     let failures = children
         .par_iter()
         .zip(targets)
-        .map(|(name, mut child)| {
+        .enumerate()
+        .map(|(i, (name, mut child))| {
             child.config = config;
             child.phase = phase.clone();
-            let launch = child
-                .publish(&backend, &manifest)
-                .and_then(|_| start(home, &format!("{name}@{}", child.id), &[]));
+            let launch = child.publish(&backend, &manifest).and_then(|_| {
+                let key = format!("{name}@{}", child.id);
+                if let Some(host) = places.get(i) {
+                    fleet::apply(host, &realm, &["up".into(), key])
+                } else {
+                    start(home, &key, &[])
+                }
+            });
             if let Err(e) = launch {
                 eprintln!("{name}@{}: {e:#}", child.id);
                 return 1;
@@ -320,7 +343,7 @@ fn fork(home: &Path, name: &str, args: &[String]) -> Result<()> {
 }
 
 fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
-    let (name, expected) = target(key)?;
+    let (name, _) = target(key)?;
     let started = Instant::now();
     let guard = lock(home, name)?;
     guard.try_lock().context("name already in use")?;
@@ -329,11 +352,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
         fs::remove_file(&registry)?;
     }
     let backend = Backend::new(home, false)?;
-    let mut head = disk::Head::read(&backend.store, name)?;
-    ensure!(
-        expected.is_none_or(|id| id == head.id),
-        "{name} has been replaced"
-    );
+    let mut head = disk::Head::read(&backend.store, key)?;
     let mut config = head.config;
     let mut network = None;
     let mut resize = false;
@@ -422,7 +441,10 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
     let machine = portable::machine()?;
     let claim = || -> Result<()> {
         let mut h = head.lock().unwrap();
-        h.phase = Phase::Running(disk::id());
+        h.phase = Phase::Running {
+            token: disk::id(),
+            runner: env::var("ORTAM_RUNNER").ok(),
+        };
         h.advance(&disk)
     };
     let mut vm = launch(dir, &mut live, config.internet, Some(source), claim)
@@ -713,12 +735,11 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
             }
         }
         [cmd, name] if cmd == "inspect" => {
-            valid(name)?;
             let head = disk::Head::read(&Store::open(&home()?, false)?, name)?;
             let state = head.state().context("no such computer")?;
             println!(
                 "{}",
-                serde_json::json!({"name":name,"state":state,"id":head.id,"config":head.config,"revision":head.current()})
+                serde_json::json!({"name":target(name)?.0,"state":state,"id":head.id,"config":head.config,"runner":head.runner(),"revision":head.current()})
             );
         }
         [cmd, names @ ..] if cmd == "delete" && !names.is_empty() => {
@@ -748,7 +769,10 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
                 head.delete(&store)?;
             }
         }
-        [cmd] if cmd == "ps" => {
+        [cmd] if cmd == "ps" || cmd == "__probe" => {
+            if cmd == "__probe" {
+                println!("{}", portable::machine()?);
+            }
             let home = home()?;
             for entry in fs::read_dir(&home)? {
                 let file = entry?.file_name();
@@ -760,7 +784,8 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
             }
         }
         [cmd, name, opts @ ..] if cmd == "__run" => serve(&home()?, name, opts)?,
-        [cmd, name, children @ ..] if cmd == "fork" => fork(&home()?, name, children)?,
+        [cmd, name] if cmd == "__capture" => print!("{}", capture(&home()?, name)?),
+        [cmd, name, children @ ..] if cmd == "fork" => fork(&home()?, name, children, &[])?,
         [cmd, name, opts @ ..] if cmd == "up" => {
             let home = home()?;
             if opts.is_empty()
@@ -811,12 +836,24 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
                 backend.copy(copy, &disk, config)?;
             }
         }
-        [cmd, name] if cmd == "stop" || cmd == "suspend" => {
-            let vm = current(&home()?, name)?;
-            if cmd == "stop" {
-                request(&vm, "stop", name, "Committed ")?;
+        [cmd, key] if cmd == "stop" || cmd == "suspend" => {
+            let home = home()?;
+            let name = target(key)?.0;
+            if let Some(vm) = local(&home, key)? {
+                if cmd == "stop" {
+                    request(&vm, "stop", name, "Committed ")?;
+                } else {
+                    request(&vm, "suspend", name, "Suspended ")?;
+                }
             } else {
-                request(&vm, "suspend", name, "Suspended ")?;
+                let state = disk::Head::read(&Store::open(&home, false)?, key)?.state();
+                ensure!(
+                    matches!(
+                        (cmd.as_str(), state),
+                        ("stop", Some("stopped")) | ("suspend", Some("suspended"))
+                    ),
+                    "{name} is not running here"
+                );
             }
         }
         _ => bail!("{HELP}"),

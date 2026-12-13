@@ -134,7 +134,14 @@ impl Store {
         let mut bytes = [0; 32];
         hex::decode_to_slice(key.trim(), &mut bytes)
             .context("expected 64 hex digits in ORTAM_KEY_FILE")?;
-        Ok(Self::new(root, &bytes))
+        let store = Self::new(root, &bytes);
+        if let Ok(expected) = env::var("ORTAM_FLEET_STORE") {
+            ensure!(
+                expected == store.identity()?,
+                "runner uses a different store"
+            );
+        }
+        Ok(store)
     }
 
     pub fn discard_delta(&self, key: &str) {

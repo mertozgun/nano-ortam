@@ -210,7 +210,10 @@ impl Default for Config {
 #[derive(Clone, Serialize, Deserialize)]
 pub enum Phase {
     Stopped,
-    Running(String),
+    Running {
+        token: String,
+        runner: Option<String>,
+    },
     Suspended(Box<crate::portable::Image>),
 }
 
@@ -234,7 +237,8 @@ impl Head {
         );
         Ok(n)
     }
-    pub fn read(store: &Store, name: &str) -> Result<Self> {
+    pub fn read(store: &Store, key: &str) -> Result<Self> {
+        let (name, expected) = crate::session::target(key)?;
         let directory = format!("env-{name}");
         let mut selected = store.first(&directory)?;
         let (revision, bytes) = loop {
@@ -266,9 +270,8 @@ impl Head {
             config: Config::default(),
             phase: Phase::Stopped,
         };
-        if let Some(bytes) = bytes {
+        if let Some(bytes) = bytes.filter(|b| b != b"null") {
             let record: Record = match bytes.as_slice() {
-                b"null" => return Ok(head),
                 [0, n @ 1..=MAX_DELTAS, ..] => {
                     ensure!(
                         revision < u64::MAX - u64::from(*n),
@@ -276,7 +279,10 @@ impl Head {
                     );
                     head.depth = *n;
                     let record: Record = serde_json::from_slice(&store.get(&head.basis())?)?;
-                    ensure!(matches!(record.2, Phase::Running(_)), "unexpected delta");
+                    ensure!(
+                        matches!(record.2, Phase::Running { .. }),
+                        "unexpected delta"
+                    );
                     record
                 }
                 _ => serde_json::from_slice(&bytes)?,
@@ -286,9 +292,20 @@ impl Head {
             head.phase = record.2;
             head.id = record.3;
         }
+        ensure!(
+            expected.is_none_or(|id| id == head.id),
+            "{name} has been replaced"
+        );
         Ok(head)
     }
+    pub fn runner(&self) -> Option<&str> {
+        match &self.phase {
+            Phase::Running { runner, .. } => runner.as_deref(),
+            _ => None,
+        }
+    }
     pub fn vacant(store: &Store, name: &str) -> Result<Self> {
+        crate::session::valid(name)?;
         let head = Self::read(store, name)?;
         ensure!(
             head.initial.is_none(),
@@ -298,14 +315,14 @@ impl Head {
     }
     pub fn state(&self) -> Option<&'static str> {
         self.initial.as_ref().map(|_| match self.phase {
-            Phase::Running(_) => "claimed",
+            Phase::Running { .. } => "claimed",
             Phase::Stopped => "stopped",
             Phase::Suspended(_) => "suspended",
         })
     }
     pub fn snapshot(self) -> Result<Record> {
         ensure!(
-            !matches!(self.phase, Phase::Running(_)),
+            !matches!(self.phase, Phase::Running { .. }),
             "computer claimed, contact the active runner"
         );
         Ok((
@@ -318,7 +335,9 @@ impl Head {
     pub fn delete(&self, store: &Store) -> Result<()> {
         match self.initial.as_ref().map(|_| &self.phase) {
             None => Ok(()),
-            Some(Phase::Running(_)) => anyhow::bail!("computer claimed, stop it before deleting"),
+            Some(Phase::Running { .. }) => {
+                anyhow::bail!("computer claimed, stop it before deleting")
+            }
             Some(_) => self.tombstone(store),
         }
     }
@@ -353,7 +372,7 @@ impl Head {
         let store = &backend.store;
         let depth = self.depth;
 
-        if !recover && let Phase::Running(token) = &self.phase {
+        if !recover && let Phase::Running { token, .. } = &self.phase {
             ensure!(
                 home.join(format!("pending/{token}")).try_exists()?,
                 "computer already claimed; fence the runner before disk recovery"
@@ -364,7 +383,7 @@ impl Head {
         if recover {
             ensure!(!matches!(state, Phase::Stopped), "computer already stopped");
             state = Phase::Stopped;
-        } else if let Phase::Running(token) = state {
+        } else if let Phase::Running { token, .. } = state {
             let pending = format!("pending/{token}");
             (manifest, self.config, state, self.id) =
                 serde_json::from_slice(&store.local_at(home).get(&pending)?)?;
@@ -404,7 +423,7 @@ impl Head {
         Ok((disk, state))
     }
     fn flush(&mut self, disk: &mut Disk) -> Result<()> {
-        if !matches!(self.phase, Phase::Running(_)) {
+        if !matches!(self.phase, Phase::Running { .. }) {
             return Ok(());
         }
         let pages = std::mem::take(&mut disk.state.lock().unwrap().pending);
@@ -480,7 +499,7 @@ impl Head {
         home: &Path,
         image: crate::portable::Image,
     ) -> Result<Option<anyhow::Error>> {
-        let Phase::Running(token) = &self.phase else {
+        let Phase::Running { token, .. } = &self.phase else {
             anyhow::bail!("missing claim")
         };
         let next = self.next()?;
@@ -911,7 +930,10 @@ mod tests {
         let (dir, backend, mut disk) = fixture()?;
         let root = dir.path();
         let mut head = Head::read(&backend.store, "live")?;
-        head.phase = Phase::Running(id());
+        head.phase = Phase::Running {
+            token: id(),
+            runner: None,
+        };
         head.advance(&disk)?;
         disk.live = Some(Arc::new(Mutex::new(head)));
         let revision = || Head::read(&backend.store, "live");
@@ -956,7 +978,10 @@ mod tests {
         let (dir, backend, mut disk) = fixture()?;
         let root = dir.path();
         let mut head = Head::read(&backend.store, "live")?;
-        head.phase = Phase::Running(id());
+        head.phase = Phase::Running {
+            token: id(),
+            runner: None,
+        };
         head.advance(&disk)?;
         let mut rival = Head::read(&backend.store, "live")?;
         disk.live = Some(Arc::new(Mutex::new(head)));

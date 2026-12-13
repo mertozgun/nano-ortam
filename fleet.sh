@@ -1,76 +1,111 @@
 #!/bin/sh
 set -eu
 bin=${BIN:-target/release/ortam}
+image=${1:?pass a Debian genericcloud qcow2}
 d=$(mktemp -d)
-trap 'rm -rf "$d"' EXIT
-unset ORTAM_CONTROLLER
-mkdir "$d/owners"
-export ORTAM_HOME="$d" ORTAM_POOL=a,b TRACE="$d/calls" PATH="$d:$PATH"
-cat >"$d/ssh" <<'SSH'
+case "$bin" in /*) ;; *) bin=$PWD/$bin;; esac
+export LAB=$d ORTAM_HOME=$d/controller ORTAM_STORE=$d/store ORTAM_KEY_FILE=$d/key
+unset ORTAM_CONTROLLER ORTAM_POOL ORTAM_RUNNER ORTAM_FLEET_STORE
+export TRACE=$d/trace
+chmod 700 "$d"
+openssl rand -hex 32 >"$d/key"
+cleanup() {
+  result=$?
+  unset ORTAM_POOL ORTAM_CONTROLLER DOWN AFTER INCOMPATIBLE
+  for h in a b; do
+    for vm in $(ORTAM_HOME="$d/$h" "$bin" ps | cut -f1); do ORTAM_HOME="$d/$h" "$bin" delete "$vm" || true;done
+  done
+  if [ "$result" -ne 0 ]; then tail -30 "$TRACE"; find "$d" -name '*.log' -exec tail -12 {} \; ; fi
+  rm -rf "$d"
+}
+trap cleanup EXIT
+"$bin" import base "$image"
+mkdir "$d/bin"
+ln -s "$bin" "$d/bin/ortam"
+cat >"$d/bin/ssh" <<'SSH'
 #!/bin/sh
-while [ "$1" != -- ]; do shift; done
-printf '%s %s\n' "$2" "$3" >>"$TRACE"
-case "$2" in "${DOWN:-}") exit 255;; esac
-if [ "$3" = "ortam ps" ]; then
- if [ "$2" = b ]; then printf 'other\t128\t1\tbase\trunning\n'; fi
- exit 0
-fi
-exit "${RESULT:-0}"
+if [ "$1" != -oForwardAgent=no ]; then exec /usr/bin/ssh "$@";fi
+while [ "$1" != -- ]; do shift;done
+host=$2
+printf '%s %s\n' "$host" "$3" >>"$TRACE"
+export ORTAM_HOME=$LAB/$host ORTAM_KEY_FILE=$LAB/key
+unset ORTAM_CONTROLLER
+if [ "$host" != controller ];then unset ORTAM_POOL;fi
+if [ "$host" = "${DOWN:-}" ];then exit 255;fi
+case "$3" in
+ *__probe*) if [ "$host" = "${INCOMPATIBLE:-}" ];then echo unknown;exit 0;fi ;;
+esac
+if [ "$host" = "${AFTER:-}" ];then sh -c "$3";exit 255;fi
+exec sh -c "$3"
 SSH
-chmod +x "$d/ssh"
-"$bin" up dev
-"$bin" fork dev left right
-"$bin" exec left -- echo "a'b"
-"$bin" stop right
-test "$(grep -c "^a ortam '" "$TRACE")" = 4
-if DOWN=a "$bin" up dev; then exit 1; fi
-if ORTAM_POOL=b "$bin" exec dev -- true; then exit 1; fi
-if "$bin" up Dev; then exit 1; fi
-if "$bin" fork dev Left; then exit 1; fi
-if "$bin" import test ./local.qcow2; then exit 1; fi
-if "$bin" up ../escape; then exit 1; fi
-if DOWN=a "$bin" ps; then exit 1; fi
-RESULT=42 "$bin" exec dev -- false && exit 1 || test "$?" = 42
-if RESULT=255 "$bin" up lost; then exit 1; fi
-DOWN=a "$bin" exec lost -- true && exit 1 || test "$?" = 255
-DOWN=a "$bin" up fresh
-if "$bin" fork dev fresh; then exit 1; fi
-grep -q "^b ortam 'up' 'fresh'" "$TRACE"
-if "$bin" template dev; then exit 1; fi
-if RESULT=255 "$bin" suspend dev; then exit 1; fi
-test "$(cat "$d/owners/dev")" = a
+chmod 700 "$d/bin/ssh"
+export PATH="$d/bin:$PATH" ORTAM_POOL=a,b
+owner() { "$bin" inspect "$1" | python3 -c 'import json,sys; print(json.load(sys.stdin)["runner"])'; }
+id() { "$bin" inspect "$1" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])'; }
+if ORTAM_POOL=bad/host "$bin" up dev; then exit 1;fi
+if "$bin" up Dev; then exit 1;fi
+if ORTAM_CONTROLLER=controller "$bin" --pool a,b up bypass; then exit 1;fi
+if ORTAM_CONTROLLER=controller "$bin" --host a up bypass; then exit 1;fi
+if (unset ORTAM_POOL; "$bin" --controller up missing);then exit 1;fi
+if "$bin" --controller __run dev;then exit 1;fi
+if ORTAM_POOL=a DOWN=a "$bin" up nohost;then exit 1;fi
+if "$bin" inspect nohost;then exit 1;fi
+ORTAM_POOL=a "$bin" up dev --memory 768 --internet
+test "$(owner dev)" = a
+dev=$(id dev)
+test "$("$bin" exec "dev@$dev" -- echo "a'b")" = "a'b"
+"$bin" exec dev -- sh -ec 'echo state > proof; echo live >/dev/shm/t; sync'
+if DOWN=a "$bin" up dev;then exit 1;fi
+if DOWN=a "$bin" stop dev;then exit 1;fi
+if DOWN=a "$bin" delete dev;then exit 1;fi
+if DOWN=a "$bin" ps;then exit 1;fi
+if ORTAM_POOL=b "$bin" exec dev -- true;then exit 1;fi
+if "$bin" fork dev Left;then exit 1;fi
+test "$(owner dev)" = a
+test ! -e "$d/controller/owners"
+mv "$d/controller" "$d/old"
+test "$("$bin" exec dev -- cat proof)" = state
+test "$(ORTAM_CONTROLLER=controller "$bin" exec dev -- cat proof)" = state
+"$bin" fork dev --offline left middle right
+test "$(for vm in left middle right;do owner "$vm";done|sort -u|wc -l)" -eq 2
+for vm in left middle right;do
+  test "$("$bin" exec "$vm" -- cat /dev/shm/t)" = live
+  "$bin" inspect "$vm"|python3 -c 'import sys,json; assert not json.load(sys.stdin)["config"]["internet"]'
+done
+if "$bin" fork dev left;then exit 1;fi
+after=$(owner left)
+left=$(id left)
+if AFTER=$after "$bin" delete "left@$left";then exit 1;fi
+"$bin" delete "left@$left"
+"$bin" delete middle right
+if AFTER=a "$bin" suspend dev;then exit 1;fi
 "$bin" suspend dev
-test ! -e "$d/owners/dev"
-ORTAM_POOL=b "$bin" up dev
-test "$(cat "$d/owners/dev")" = b
-if "$bin" fork dev --from-template attempt; then exit 1; fi
+test "$(owner dev)" = None
+"$bin" save dev disk
+if INCOMPATIBLE=a ORTAM_POOL=a "$bin" up dev;then exit 1;fi
+INCOMPATIBLE=a "$bin" up dev
+test "$(owner dev)" = b
+test "$("$bin" exec dev -- cat /dev/shm/t)" = live
+"$bin" fork dev left
+if "$bin" delete "left@$left";then exit 1;fi
+if "$bin" exec "left@$left" -- true;then exit 1;fi
+"$bin" fork left second
+test "$("$bin" exec second -- cat proof)" = state
+"$bin" delete second left
 "$bin" stop dev
-test ! -e "$d/owners/dev"
-if RESULT=255 "$bin" delete left; then exit 1; fi
-test "$(cat "$d/owners/left")" = a
-"$bin" delete left right
-test ! -e "$d/owners/left"
-test ! -e "$d/owners/right"
-export ORTAM_POOL=$(python3 -c 'print(",".join(f"h{i}" for i in range(100)))')
+"$bin" stop dev
+test "$(owner dev)" = None
+DOWN=a "$bin" up dev
+test "$(owner dev)" = b
+test "$("$bin" exec dev -- cat proof)" = state
+export ORTAM_POOL=$(python3 -c 'print(",".join(["a","b"]+[f"h{i}" for i in range(98)]))')
 : >"$TRACE"
-"$bin" up one
-test "$(wc -l <"$TRACE")" -eq 3
-"$bin" exec one -- true
-test "$(wc -l <"$TRACE")" -eq 4
-for i in 1 2 3 4 5 6 7 8; do "$bin" up race & done
+for i in 1 2 3 4 5 6 7 8;do "$bin" up dev & done
 wait
-test "$(grep -c "ortam 'up' 'race'" "$TRACE")" = 8
-test "$(grep "ortam 'up' 'race'" "$TRACE" | sort -u | wc -l)" -eq 1
-ORTAM_CONTROLLER=controller "$bin" exec one -- true
-grep -q "^controller ortam --controller 'exec' 'one'" "$TRACE"
-if (unset ORTAM_POOL; "$bin" --controller up missing); then exit 1; fi
-if (unset ORTAM_HOME; "$bin" --controller up missing); then exit 1; fi
-"$bin" --controller exec one -- true
-if ORTAM_CONTROLLER=controller "$bin" --pool a,b up bypass; then exit 1; fi
-if ORTAM_CONTROLLER=controller "$bin" --host a up one; then exit 1; fi
-if ORTAM_HOME=. "$bin" up one; then exit 1; fi
-if ORTAM_HOME=. "$bin" --controller up one; then exit 1; fi
-mv "$d/owners" "$d/held"
-if "$bin" up missing; then exit 1; fi
-test ! -e "$d/owners"
+test "$(grep -c "'up' 'dev'" "$TRACE")" -eq 8
+test "$(cut -d' ' -f1 "$TRACE"|sort -u|wc -l)" -eq 1
+export ORTAM_POOL=a,b
+"$bin" delete dev disk
+test "$("$bin" ls)" = base
+test -z "$("$bin" ps)"
 echo PASS

@@ -12,7 +12,7 @@ pub struct Image {
     version: u8,
     pub balloon: bool,
     pub session: Option<String>,
-    machine: String,
+    pub machine: String,
     pub memory: Manifest,
     pub files: [String; 4],
 }
@@ -44,20 +44,21 @@ pub fn machine() -> Result<String> {
             .stdout,
     )?;
     ensure!(!cpu.is_empty(), "cannot identify CPU");
-    Ok(format!(
+    use sha2::{Digest, Sha256};
+    Ok(hex::encode(Sha256::digest(format!(
         "{}:{}:{}:{}",
         env::consts::OS,
         env::consts::ARCH,
         cpu,
         String::from_utf8(out.stdout)?
-    ))
+    ))))
 }
 
 impl Image {
     pub fn stage(self, backend: &Backend, dir: &Path, memory: u32) -> Result<Memory> {
         ensure!(
             self.version == 1 && self.machine == machine()?,
-            "incompatible snapshot, QEMU or CPU"
+            "incompatible QEMU or CPU, choose a matching runner or use up --recover for disk only"
         );
         FILES
             .into_par_iter()

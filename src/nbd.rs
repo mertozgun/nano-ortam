@@ -1,15 +1,7 @@
+use crate::disk::Disk;
 use anyhow::{Result, bail, ensure};
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
-
-pub trait Device {
-    fn fault(&self, error: &anyhow::Error);
-    fn read(&mut self, offset: u64, buf: &mut [u8]) -> Result<()>;
-    fn write(&mut self, offset: u64, buf: &[u8]) -> Result<()>;
-    #[cfg(target_os = "linux")]
-    fn trim(&mut self, offset: u64, len: usize) -> Result<()>;
-    fn flush(&mut self) -> Result<()>;
-}
 
 fn negotiate(socket: &mut UnixStream, size: u64) -> Result<()> {
     const EXPORT_NAME: u32 = 1;
@@ -50,11 +42,11 @@ fn negotiate(socket: &mut UnixStream, size: u64) -> Result<()> {
     }
 }
 
-pub fn serve(listener: UnixListener, size: u64, mut disk: impl Device) -> Result<()> {
-    transfer(listener, size, &mut disk).inspect_err(|error| disk.fault(error))
+pub fn serve(listener: UnixListener, mut disk: Disk) -> Result<()> {
+    transfer(listener, &mut disk).inspect_err(|error| disk.fault(error))
 }
 
-fn transfer(listener: UnixListener, size: u64, disk: &mut impl Device) -> Result<()> {
+fn transfer(listener: UnixListener, disk: &mut Disk) -> Result<()> {
     const READ: u32 = 0;
     const WRITE: u32 = 1;
     const DISC: u32 = 2;
@@ -62,6 +54,7 @@ fn transfer(listener: UnixListener, size: u64, disk: &mut impl Device) -> Result
     const FLUSH: u32 = 3;
     let (mut socket, _) = listener.accept()?;
     drop(listener);
+    let size = disk.size();
     negotiate(&mut socket, size)?;
     let mut data = Vec::new();
     loop {

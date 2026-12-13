@@ -210,9 +210,7 @@ fn workspace(home: &Path) -> Result<(Option<tempfile::TempDir>, tempfile::TempDi
 fn serve_disk(dir: &Path, disk: &Disk) -> Result<std::thread::JoinHandle<Result<()>>> {
     let socket = UnixListener::bind(dir.join("disk.sock"))?;
     let device = disk.clone();
-    Ok(std::thread::spawn(move || {
-        nbd::serve(socket, device.size(), device)
-    }))
+    Ok(std::thread::spawn(move || nbd::serve(socket, device)))
 }
 fn guest_command(dir: &Path, port: &str, args: &[String], tty: bool) -> Command {
     let mut c = guest_ssh(dir, port, if tty { &["-t"] } else { &["-T"] });

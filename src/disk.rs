@@ -1,4 +1,4 @@
-use crate::{nbd::Device, store::Store};
+use crate::store::Store;
 use aes_gcm::aead::{OsRng, rand_core::RngCore};
 use anyhow::{Context, Result, ensure};
 use rayon::prelude::*;
@@ -923,17 +923,15 @@ impl Disk {
         }
         Ok(())
     }
-}
-impl Device for Disk {
-    fn fault(&self, error: &anyhow::Error) {
+    pub fn fault(&self, error: &anyhow::Error) {
         self.work.fault.get_or_init(|| format!("{error:#}"));
     }
-    fn read(&mut self, offset: u64, buf: &mut [u8]) -> Result<()> {
+    pub fn read(&mut self, offset: u64, buf: &mut [u8]) -> Result<()> {
         self.transfer(offset, buf.len(), false, |f| {
             Ok(f.read_exact_at(buf, offset)?)
         })
     }
-    fn write(&mut self, offset: u64, buf: &[u8]) -> Result<()> {
+    pub fn write(&mut self, offset: u64, buf: &[u8]) -> Result<()> {
         self.transfer(
             offset,
             buf.len(),
@@ -942,7 +940,7 @@ impl Device for Disk {
         )
     }
     #[cfg(target_os = "linux")]
-    fn trim(&mut self, offset: u64, len: usize) -> Result<()> {
+    pub fn trim(&mut self, offset: u64, len: usize) -> Result<()> {
         use rustix::fs::{FallocateFlags, fallocate};
         use rustix::io::Errno;
         self.transfer(offset, len, true, |f| {
@@ -960,7 +958,7 @@ impl Device for Disk {
             }
         })
     }
-    fn flush(&mut self) -> Result<()> {
+    pub fn flush(&mut self) -> Result<()> {
         self.transfer(0, 0, false, |f| Ok(f.sync_data()?))?;
         if let Some(head) = self.live.clone() {
             head.lock()
@@ -1423,7 +1421,7 @@ mod tests {
         let path = dir.path().join("socket");
         let listener = UnixListener::bind(&path)?;
         drop(UnixStream::connect(&path)?);
-        assert!(crate::nbd::serve(listener, disk.size(), disk.clone()).is_err());
+        assert!(crate::nbd::serve(listener, disk.clone()).is_err());
         assert!(disk.save("lost").is_err());
         Ok(())
     }

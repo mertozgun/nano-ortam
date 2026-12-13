@@ -32,7 +32,7 @@ jobs:
           cargo build --release --locked
           cp target/release/ortam new
           python3 -m pip install cryptography
-          python3 -u density.py
+          python3 -u order.py
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

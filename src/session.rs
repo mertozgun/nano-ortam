@@ -27,7 +27,7 @@ ortam fork NAME [--ephemeral | --from-template] CHILD ...
 ortam template NAME
 ortam run NAME [--from SAVE] -- COMMAND ...
 ortam run --from SAVE -- COMMAND ...
-ortam import SAVE IMAGE.qcow2 | saves";
+ortam import SAVE IMAGE.qcow2 | ls";
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Live {
@@ -160,7 +160,7 @@ fn run_once(source: Run<'_>, args: &[String]) -> Result<ExitCode> {
     let home = home()?;
     let tmp = workspace(&home)?;
     let dir = tmp.path();
-    let backend = Backend::new(&home)?;
+    let backend = Backend::new(&home, false)?;
     let (mut disk, commit) = match source {
         Run::Disposable(base) => {
             valid(base)?;
@@ -351,7 +351,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
     let mut base = None;
     let mut live = Live::new();
     let mut internet = false;
-    let backend = Backend::new(home)?;
+    let backend = Backend::new(home, false)?;
     let mut branch = None;
     let recover = args == ["--recover"];
     let mut opts = args.iter();
@@ -776,7 +776,8 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
         }
         [cmd, name, image] if cmd == "import" => {
             valid(name)?;
-            let backend = Backend::new(&home()?)?;
+            let home = home()?;
+            let backend = Backend::new(&home, true)?;
             backend.store.available(name)?;
             let dir = tempfile::Builder::new()
                 .permissions(fs::Permissions::from_mode(0o700))
@@ -790,9 +791,13 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
             )?;
             backend.import(name, &fs::File::open(raw)?)?;
         }
-        [cmd] if cmd == "saves" => {
-            for name in Store::open()?.list_saves()? {
-                println!("{name}");
+        [cmd] if cmd == "ls" => {
+            let store = Store::open(&home()?, false)?;
+            for name in store.computers()? {
+                println!("computer\t{name}");
+            }
+            for name in store.list_saves()? {
+                println!("save\t{name}");
             }
         }
         [cmd] if cmd == "ps" => {

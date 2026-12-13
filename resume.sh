@@ -17,6 +17,7 @@ cleanup() {
 trap cleanup EXIT
 openssl rand -hex 32 >"$ORTAM_KEY_FILE"
 "$bin" import base "$image"
+export ORTAM_MEMFD=1
 "$bin" up dev
 "$bin" exec dev -- sh -ec 'test ! -d /sys/bus/virtio/drivers/virtio_balloon/virtio*'
 start_proof() {
@@ -67,6 +68,14 @@ def probe(name):
 with concurrent.futures.ThreadPoolExecutor(4) as pool:
     assert len(set(pool.map(probe, ["one", "two", "three", "dev"]))) == 4
 PYTHON
+if [ "$(uname)" = Linux ]; then
+  set -- "$ORTAM_HOME"/.vm-*/memory
+  test "$#" -eq 4
+  for ram do
+    test "$(readlink "$(readlink "$ram")")" = '/memfd:ortam-ram (deleted)'
+  done
+fi
+unset ORTAM_MEMFD
 test "$("$bin" ls)" = "$(printf 'computer\tdev\ncomputer\tone\ncomputer\tthree\ncomputer\ttwo\nsave\tbase')"
 for vm in one two three; do
   test "$(ask "$vm")" = "${first% *} 2"

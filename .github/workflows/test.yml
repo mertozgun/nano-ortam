@@ -4,23 +4,25 @@ on:
     branches: [persistent-bench]
 permissions:
   contents: read
+  actions: read
 jobs:
   compare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 36
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { variant: './new ./ramvm', counts: '8', label: disk-first }
-          - { variant: './ramvm ./new', counts: '8', label: ram-first }
+    timeout-minutes: 14
     env:
-      COUNTS: ${{ matrix.counts }}
-      BINARY: ${{ matrix.variant }}
+      COUNTS: 8
+      BINARY: ./ramvm
+      ORTAM_MEMFD: 1
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49057190008
+          name: linux-x86_64
+          path: candidate-bin
       - run: |
           test -c /dev/kvm
           sudo chown "$USER" /dev/kvm
@@ -40,12 +42,9 @@ jobs:
           lscpu | head -23
           free -m
           df -h .
-          cargo build --release --locked --manifest-path candidate/Cargo.toml
-          cp candidate/target/release/ortam new
-          cargo build --release --locked --manifest-path ram/Cargo.toml
-          cp ram/target/release/ortam ramvm
-          sha256sum new ramvm
-          test "$(sha256sum new | cut -d' ' -f1)" != "$(sha256sum ramvm | cut -d' ' -f1)"
+          cp candidate-bin/ortam ramvm
+          echo "3a9b2d786d4315d86c75df268b8ba5bb00c5f5c78b7a95e49fec81d051bcb888  ramvm" | sha256sum -c
+          chmod +x ramvm
           df -hT /tmp /mnt
           lsblk -o NAME,TYPE,SIZE,FSTYPE,MOUNTPOINT
           test "$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)" -gt 13631488
@@ -69,6 +68,6 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: measurements-${{ matrix.label }}
+          name: measurements-opt-in
           path: |
             results*

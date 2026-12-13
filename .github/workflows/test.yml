@@ -7,12 +7,13 @@ permissions:
 jobs:
   compare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 22
+    timeout-minutes: 36
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { variant: new, counts: '8', label: tmpfs-new }
+          - { variant: './new ./ramvm', counts: '8', label: disk-first }
+          - { variant: './ramvm ./new', counts: '8', label: ram-first }
     env:
       COUNTS: ${{ matrix.counts }}
       BINARY: ${{ matrix.variant }}
@@ -41,15 +42,15 @@ jobs:
           df -h .
           cargo build --release --locked --manifest-path candidate/Cargo.toml
           cp candidate/target/release/ortam new
-          sha256sum new
+          cargo build --release --locked --manifest-path ram/Cargo.toml --target-dir candidate/target
+          cp candidate/target/release/ortam ramvm
+          sha256sum new ramvm
+          test "$(sha256sum new | cut -d' ' -f1)" != "$(sha256sum ramvm | cut -d' ' -f1)"
           df -hT /tmp /mnt
           lsblk -o NAME,TYPE,SIZE,FSTYPE,MOUNTPOINT
           test "$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)" -gt 13631488
           test "$(df --output=avail -k /tmp | tail -1)" -gt 20971520
-          export SCRATCH=$(mktemp -d /dev/shm/w.XXXXXXXX)
-          sudo mount -t tmpfs -o size=11G,mode=700,uid=$(id -u),gid=$(id -g) tmpfs "$SCRATCH"
-          df -hT /tmp "$SCRATCH"
-          python3 -u persistent.py "./$BINARY"
+          python3 -u persistent.py $BINARY
           df -hT /tmp /mnt
           python3 summary.py results.jsonl
       - if: always()

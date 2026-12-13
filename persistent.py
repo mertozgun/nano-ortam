@@ -41,7 +41,7 @@ def footprint():
     pss=0
     for p in P('/proc').glob('[0-9]*'):
         try:
-            if (p/'comm').read_text().strip().startswith(('qemu-system','old','new','nbdfuse','ortam')):
+            if (p/'comm').read_text().strip().startswith(('qemu-system','old','new','ramvm','nbdfuse','ortam')):
                 pss+=int((p/'smaps_rollup').read_text().split('Pss:')[1].split()[0])
         except OSError:
             pass
@@ -86,6 +86,18 @@ def prepare():
     command('prep','tar','xf','-',input=P('kit.tar').read_bytes())
     run('stop','prep','tools')
 
+def memory(count):
+    files=list(P(os.environ['ORTAM_HOME']).glob('.vm-*/memory'))
+    assert len(files)==count
+    for f in files:
+        assert f.is_symlink()==(binary=='./ramvm')
+        if f.is_symlink():
+            link=os.readlink(f)
+            assert link.startswith('/proc/') and '/fd/' in link
+            assert os.readlink(link).startswith('/memfd:ortam-ram')
+            assert os.path.samefile('/proc/'+link.split('/')[2]+'/exe',binary)
+    print(binary,'verified guest memory',count)
+
 def trial(count):
     names=['agent'+str(i) for i in range(count)]
     def task(label,fn):
@@ -99,6 +111,7 @@ def trial(count):
     else:
         ids=task('boot',boot)
         assert len(set(ids))==count
+        memory(count)
         assert sp.check_output(['ps','-C','qemu-system-x86_64','-o','args=']).count(b'-accel kvm')==count
     task('setup',lambda n:command(n,'python3','dev.py','setup'))
     for i in range(3):
@@ -116,12 +129,14 @@ def trial(count):
     for i in range(3):
         task('suspend',lambda n:run('suspend',n))
         assert task('wake',wake)==ids
+        memory(count)
         task('verify',lambda n:command(n,'python3','-c',"import sqlite3; c=sqlite3.connect('tasks.db'); assert c.execute('select count(*) from t').fetchone()==(300,); assert c.execute('pragma integrity_check').fetchone()==('ok',)"))
     task('stop',lambda n:run('stop',n))
 
 use('seed','./old')
 batch(['prep'],'prepare',lambda _:prepare())
 seed=store
+failed=[]
 for count in map(int,os.getenv('COUNTS','1,4,8').split(',')):
     use('empty','native')
     trial(count)
@@ -129,5 +144,21 @@ for count in map(int,os.getenv('COUNTS','1,4,8').split(',')):
     for program in (programs if count!=4 else programs[::-1]):
         use(P(program).name+str(count),program)
         shutil.copytree(seed,store,copy_function=os.link)
-        trial(count)
-        shutil.rmtree(store)
+        try:
+            trial(count)
+        except Exception:
+            import traceback,signal
+            traceback.print_exc()
+            failed.append(program)
+            for proc in P('/proc').glob('[0-9]*'):
+                try:
+                    if os.path.samefile(proc/'exe',binary) or (proc/'cwd').resolve().is_relative_to(os.environ['ORTAM_HOME']):
+                        os.kill(int(proc.name),signal.SIGKILL)
+                except OSError:
+                    pass
+            time.sleep(3)
+        else:
+            shutil.rmtree(store)
+        os.sync()
+        time.sleep(5)
+assert not failed,failed

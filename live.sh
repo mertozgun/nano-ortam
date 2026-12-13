@@ -93,7 +93,7 @@ revisions() {
 before=$(revisions)
 "$bin" exec dev -- sh -ec 'echo committed > durable; sync'
 test "$(revisions)" != "$before"
-test "$("$bin" saves)" = base
+test "$("$bin" ls)" = "$(printf 'computer\tdev\nsave\tbase')"
 status=0
 if ORTAM_HOME="$d/read" "$bin" run dev -- true; then exit 1; fi
 mkdir "$d/isolate"
@@ -110,7 +110,7 @@ recovery stop dev
 marker=$(ORTAM_HOME="$d/read" "$bin" run --from point -- sh -ec 'cat /opt/proof; exit 42') || status=$?
 test "$status" = 42
 test "$marker" = original
-"$bin" saves | grep -Fx point
+"$bin" ls | grep -Fx "$(printf 'save\tpoint')"
 if "$bin" save dev point; then exit 1; fi
 if "$bin" stop dev point; then exit 1; fi
 "$bin" exec dev -- sh -c 'echo later > note'

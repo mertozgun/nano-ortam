@@ -47,8 +47,8 @@ pub struct Backend {
     fetched: Arc<AtomicU64>,
 }
 impl Backend {
-    pub fn new(home: &Path) -> Result<Self> {
-        let store = Store::open()?;
+    pub fn new(home: &Path, import: bool) -> Result<Self> {
+        let store = Store::open(home, import)?;
         let cache = store.remote().then(|| home.join("cache"));
         if let Some(dir) = &cache {
             fs::create_dir_all(dir)?;

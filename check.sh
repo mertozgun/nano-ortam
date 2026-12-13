@@ -6,6 +6,7 @@ d=$(mktemp -d)
 export ORTAM_HOME="$d/home" ORTAM_STORE="$d/store A" ORTAM_KEY_FILE="$d/key"
 cleanup() {
   result=$?
+  "$bin" stop prep >/dev/null 2>&1 || true
   if [ "$result" -ne 0 ]; then find "$d" -name '*.log' -exec tail -20 {} \; ; fi
   rm -rf "$d"
 }
@@ -71,6 +72,23 @@ PYTHON
 )
 test "$(find "$ORTAM_STORE/env-project" -type f | wc -l)" -eq 2
 test "$("$bin" run project -- cat work)" = "$winner"
-test "$("$bin" saves)" = base
+test "$("$bin" ls)" = "$(printf 'computer\tproject\nsave\tbase')"
+if "$bin" up project --ephemeral; then exit 1; fi
 test -z "$(find "$ORTAM_HOME" -name '.vm-*')"
+unset ORTAM_STORE ORTAM_KEY_FILE
+export ORTAM_HOME="$d/default" AWS_SESSION_TOKEN=dummy
+"$bin" import base "$image"
+test -f "$ORTAM_HOME/key"
+"$bin" up prep --ephemeral
+"$bin" exec prep -- sh -ec 'echo prepared > task; sync'
+test ! -d "$ORTAM_HOME/store/env-prep"
+"$bin" stop prep tools
+"$bin" up prep --ephemeral --from tools
+test "$("$bin" read prep task)" = prepared
+"$bin" stop prep
+test ! -d "$ORTAM_HOME/store/env-prep"
+test -z "$(find "$ORTAM_HOME" -name '.vm-*')"
+mv "$ORTAM_HOME/key" "$d/missing"
+if "$bin" import second "$image"; then exit 1; fi
+test ! -e "$ORTAM_HOME/key"
 echo PASS

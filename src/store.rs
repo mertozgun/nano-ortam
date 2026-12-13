@@ -52,6 +52,11 @@ impl Directory {
     fn open(path: &Path, create: bool) -> Result<Self> {
         if create {
             fs::create_dir_all(path)?;
+            for parent in path.canonicalize()?.ancestors().skip(1) {
+                fs::File::open(parent)
+                    .and_then(|dir| dir.sync_all())
+                    .with_context(|| format!("syncing store path {}", parent.display()))?;
+            }
         }
         Ok(Self {
             path: path.into(),

@@ -107,11 +107,13 @@ impl Backend {
         }
         Ok(Some(block))
     }
-    fn publish(&self, name: &str, m: &Manifest) -> Result<()> {
-        Head::vacant(&self.store, name)?.publish(self, m)
+    pub fn copy(&self, name: &str, m: &Manifest, config: Config) -> Result<()> {
+        let mut child = Head::vacant(&self.store, name)?;
+        child.config = config;
+        child.publish(self, m)
     }
     pub fn import(&self, name: &str, file: &File) -> Result<()> {
-        self.publish(name, &self.image(file)?)
+        self.copy(name, &self.image(file)?, Config::default())
     }
     pub fn image(&self, file: &File) -> Result<Manifest> {
         let len = file.metadata()?.len() as usize;
@@ -457,7 +459,7 @@ impl Head {
             if let Err(e) = self.publish(backend, next) {
                 target = format!("recovery-{}", id());
                 backend
-                    .publish(&target, next)
+                    .copy(&target, next, self.config)
                     .with_context(|| format!("commit failed ({e:#}) and recovery save failed"))?;
                 conflict = Some(e);
             }
@@ -467,9 +469,7 @@ impl Head {
     }
     pub fn save(&mut self, disk: &mut Disk, name: &str, dir: &Path) -> Result<usize> {
         disk.update(dir, |backend, manifest| {
-            let mut child = Self::vacant(&backend.store, name)?;
-            child.config = self.config;
-            child.publish(backend, manifest)?;
+            backend.copy(name, manifest, self.config)?;
             self.publish(backend, manifest)
                 .with_context(|| format!("saved as {name}, computer revision unconfirmed"))
         })
@@ -667,7 +667,9 @@ impl Disk {
 
     #[cfg(test)]
     pub fn save(&mut self, name: &str, dir: &Path) -> Result<usize> {
-        self.update(dir, |backend, next| backend.publish(name, next))
+        self.update(dir, |backend, next| {
+            backend.copy(name, next, Config::default())
+        })
     }
     pub fn snapshot(&mut self, dir: &Path) -> Result<Manifest> {
         self.update(dir, |_, _| Ok(()))?;
@@ -965,6 +967,11 @@ mod tests {
         let root = dir.path();
         let mut winner = Head::read(&backend.store, "vm")?;
         let mut stale = Head::read(&backend.store, "vm")?;
+        stale.config = Config {
+            memory: 2070,
+            cpus: 3,
+            internet: true,
+        };
         disk.write(0, b"winner")?;
         let (_, key, error) = winner.checkpoint(&mut disk, root)?;
         assert!(error.is_none());
@@ -974,6 +981,13 @@ mod tests {
         let (_, recovery, error) = stale.checkpoint(&mut disk, root)?;
         assert!(error.is_some());
         assert!(recovery.starts_with("recovery-"));
+        let backup = Head::read(&backend.store, &recovery)?;
+        assert_ne!(backup.id, stale.id);
+        assert_ne!(backup.id, winner.id);
+        assert_eq!(backup.state(), Some("stopped"));
+        assert_eq!(backup.config.memory, stale.config.memory);
+        assert_eq!(backup.config.cpus, stale.config.cpus);
+        assert_eq!(backup.config.internet, stale.config.internet);
         assert_eq!(
             Head::read(&backend.store, "vm")?.current(),
             Some(key.clone())
@@ -1236,7 +1250,7 @@ mod tests {
                 std::thread::spawn(move || writer.write(at + 2, b"z"))
                     .join()
                     .unwrap()?;
-                store.publish("before", next)
+                store.copy("before", next, Config::default())
             })?,
             1
         );

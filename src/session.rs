@@ -314,7 +314,7 @@ fn fork(home: &Path, name: &str, args: &[String]) -> Result<()> {
         .sum::<usize>();
     ensure!(
         failures == 0,
-        "{failures} forks unconfirmed, inspect each child before retrying up"
+        "{failures} forks unconfirmed. Inspect each child. Use up for a stopped or suspended child. For a claim, check the runner and use up --recover only after fencing it"
     );
     Ok(())
 }
@@ -805,9 +805,7 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
             } else {
                 let backend = Backend::new(&home, false)?;
                 let (disk, config, _, _) = disk::Head::read(&backend.store, name)?.snapshot()?;
-                let mut child = disk::Head::vacant(&backend.store, copy)?;
-                child.config = config;
-                child.publish(&backend, &disk)?;
+                backend.copy(copy, &disk, config)?;
             }
         }
         [cmd, name] if cmd == "stop" || cmd == "suspend" => {

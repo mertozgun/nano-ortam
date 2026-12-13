@@ -10,7 +10,7 @@ cleanup() {
   ORTAM_STORE="$d/isolate" ORTAM_HOME="$d/recovery" "$bin" stop three >/dev/null 2>&1 || true
   chmod 700 "$ORTAM_HOME/pending" 2>/dev/null || true
   chmod 700 "$ORTAM_STORE/blocks" 2>/dev/null || true
-  for vm in copy nested afterwake online dev a b c one two three result history earlier; do "$bin" stop "$vm" >/dev/null 2>&1 || true; done
+  for vm in broken copy nested afterwake online dev a b c one two three result history earlier; do "$bin" stop "$vm" >/dev/null 2>&1 || true; done
   if [ "$result" -ne 0 ]; then find "$d" -name '*.log' -exec tail -20 {} \; ; fi
   rm -rf "$d"
 }
@@ -172,6 +172,14 @@ done
 test "$("$bin" exec result -- cat branch)" = c
 "$bin" delete result c
 test "$("$bin" ls)" = "$before"
+printf '%s\n' '#!/bin/sh' 'case "$*" in *RNDRESEEDCRNG*) exit 1;; esac' 'exec /usr/bin/ssh "$@"' >"$d/inject/ssh"
+if PATH="$d/inject:$PATH" "$bin" fork dev broken 2>"$d/problem"; then exit 1;fi
+grep -q 'recover' "$d/problem"
+"$bin" inspect broken | python3 -c 'import json,sys; assert json.load(sys.stdin)["state"]=="claimed"'
+if "$bin" up broken || "$bin" delete broken; then exit 1;fi
+"$bin" up broken --recover
+test "$("$bin" exec broken -- cat branch)" = dev
+"$bin" delete broken
 if "$bin" up a --ephemeral --template-branch 2>"$d/error"; then exit 1; fi
 grep -q "unknown option" "$d/error"
 if "$bin" fork dev --from-template a; then exit 1; fi

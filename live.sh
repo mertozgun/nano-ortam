@@ -106,6 +106,7 @@ with subprocess.Popen([sys.argv[1], 'preview', 'dev', '8123'], stdout=subprocess
             preview.terminate()
 PYTHON
 test "$session" = "$("$bin" __connect dev)"
+if ORTAM_KEY_FILE="$d/missing" "$bin" ps; then exit 1; fi
 "$bin" ps | grep -E '^dev[[:space:]]768[[:space:]]1[[:space:]]running$'
 if [ -c /dev/kvm ] && [ "$(uname -s)" = Linux ]; then
   "$bin" exec dev -- sh -ec 'test -d /sys/bus/virtio/drivers/virtio_balloon/virtio*'

@@ -796,7 +796,8 @@ pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
             for entry in fs::read_dir(&home)? {
                 let file = entry?.file_name();
                 if let Some(name) = file.to_str().and_then(|v| v.strip_suffix(".live"))
-                    && let Ok(vm) = current(&home, name)
+                    && let Some(vm) = local(&home, name)
+                        .with_context(|| format!("cannot verify runner for {name}"))?
                 {
                     writeln!(
                         std::io::stdout(),

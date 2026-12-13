@@ -8,11 +8,13 @@ permissions:
 jobs:
   compare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 14
+    timeout-minutes: 22
+    strategy:
+      fail-fast: false
+      matrix:
+        memfd: [0, 1]
     env:
-      COUNTS: 8
-      BINARY: ./ramvm
-      ORTAM_MEMFD: 1
+      ORTAM_MEMFD: ${{ matrix.memfd }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -29,19 +31,6 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils libnbd-bin python3-cryptography genisoimage fuse3 libcurl4-openssl-dev
           sh image.sh
-          curl -fsSL https://github.com/mertozgun/nano-ortam/releases/download/v0.15.0/ortam-linux-x86_64 -o old
-          echo "fd86fae9bd9576f4182dd4f89395ed84392cb0fff66804e39fd82f3c4cd529ae  old" | sha256sum -c
-          chmod +x old
-          git clone -q --single-branch -b v1.3.1 https://github.com/madler/zlib src-z
-          git -C src-z bundle create ../code.bundle HEAD refs/tags/v1.3.1
-          mkdir kit
-          mv code.bundle kit/
-          python3 -m pip download --only-binary=:all: --dest kit click==8.1.8
-          cp dev.py kit/
-          tar -cf kit.tar -C kit .
-          lscpu | head -23
-          free -m
-          df -h .
           cp candidate-bin/ortam ramvm
           echo "3a9b2d786d4315d86c75df268b8ba5bb00c5f5c78b7a95e49fec81d051bcb888  ramvm" | sha256sum -c
           chmod +x ramvm
@@ -49,25 +38,10 @@ jobs:
           lsblk -o NAME,TYPE,SIZE,FSTYPE,MOUNTPOINT
           test "$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)" -gt 13631488
           test "$(df --output=avail -k /tmp | tail -1)" -gt 20971520
-          python3 -u persistent.py $BINARY
-          df -hT /tmp /mnt
-          python3 summary.py results.jsonl
-      - if: always()
-        run: |
-          df -hT /tmp /mnt
-          free -m
-          if test -w /mnt; then
-            path=$(mktemp /mnt/check.XXXXXXXX)
-            dd if=/dev/zero of="$path" bs=1M count=128 oflag=direct conv=fdatasync
-            rm "$path"
-          else
-            path=$(sudo mktemp /mnt/check.XXXXXXXX)
-            sudo dd if=/dev/zero of="$path" bs=1M count=128 oflag=direct conv=fdatasync
-            sudo rm "$path"
-          fi
+          python3 -u stopwaves.py
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: measurements-opt-in
+          name: stop-${{ matrix.memfd }}
           path: |
             results*

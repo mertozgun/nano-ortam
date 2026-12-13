@@ -730,36 +730,14 @@ pub enum Load {
 }
 
 impl Disk {
-    pub fn open(backend: Backend, name: &str, dir: &Path) -> Result<Self> {
-        let source = Head::read(&backend.store, name)?;
-        ensure!(
-            matches!(source.phase, Phase::Stopped),
-            "use fork to copy a live or suspended computer"
-        );
-        Self::mapped(
-            backend,
-            source.initial.context("missing computer")?,
-            dir,
-            Load::Boot,
-        )
-    }
-    pub fn environment(
-        backend: Backend,
-        name: &str,
-        discard: bool,
-        dir: &Path,
-    ) -> Result<(Self, Head)> {
-        let head = Head::read(&backend.store, name)?;
+    pub fn open(backend: Backend, name: &str, dir: &Path) -> Result<(Self, Head)> {
+        let mut head = Head::read(&backend.store, name)?;
         ensure!(
             matches!(head.phase, Phase::Stopped),
             "computer active or suspended, use up and exec"
         );
-        let disk = match &head.initial {
-            Some(m) => Self::mapped(backend, m.clone(), dir, Load::Boot)?,
-            None if discard => anyhow::bail!("no such computer"),
-            None => Self::open(backend, "base", dir)?,
-        };
-        Ok((disk, head))
+        let manifest = head.initial.take().context("no such computer")?;
+        Ok((Self::mapped(backend, manifest, dir, Load::Boot)?, head))
     }
     pub fn commit(&mut self, mut head: Head, dir: &Path) -> Result<()> {
         let key = head.next()?;
@@ -989,7 +967,7 @@ mod tests {
         file.set_len((2 * BLOCK) as u64)?;
         file.write_all_at(b"original", 0)?;
         backend.import("base", &file)?;
-        let disk = Disk::open(backend.clone(), "base", root)?;
+        let (disk, _) = Disk::open(backend.clone(), "base", root)?;
         Ok((dir, backend, disk))
     }
 
@@ -1117,7 +1095,7 @@ mod tests {
         branch.trim(1, 6)?;
         branch.trim(BLOCK as u64, BLOCK)?;
         branch.save("trimmed", root)?;
-        let mut reopened = Disk::open(backend, "trimmed", root)?;
+        let (mut reopened, _) = Disk::open(backend, "trimmed", root)?;
         let mut bytes = [1; 8];
         for copy in [&mut branch, &mut reopened] {
             copy.read(0, &mut bytes)?;
@@ -1140,7 +1118,7 @@ mod tests {
         assert!(disk.save("busy", &unavailable).is_err());
         drop(writer);
         disk.save("done", &unavailable)?;
-        let mut reader = Disk::open(backend, "done", root)?;
+        let (mut reader, _) = Disk::open(backend, "done", root)?;
         let mut buf = [0; 6];
         reader.read(0, &mut buf)?;
         assert_eq!(&buf, b"edited");
@@ -1179,7 +1157,7 @@ mod tests {
             Some(key.clone())
         );
         for (name, expected) in [("vm", b"winner"), (recovery.as_str(), b"second")] {
-            let mut reader = Disk::open(backend.clone(), name, root)?;
+            let (mut reader, _) = Disk::open(backend.clone(), name, root)?;
             let mut data = [0; 6];
             reader.read(0, &mut data)?;
             assert_eq!(&data, expected);
@@ -1211,7 +1189,7 @@ mod tests {
             ("b", b"changed"),
             ("retry", b"edited"),
         ] {
-            let mut reopened = Disk::open(backend.clone(), name, root)?;
+            let (mut reopened, _) = Disk::open(backend.clone(), name, root)?;
             let mut data = vec![0; expected.len()];
             reopened.read(0, &mut data)?;
             assert_eq!(data, expected);
@@ -1238,7 +1216,7 @@ mod tests {
         assert_eq!(parent.save("parent", root)?, 1);
         assert_eq!(branch.saved.lock().unwrap().hot, vec![0, 1]);
         for (name, value) in [("child", b'a'), ("parent", b'b')] {
-            let mut disk = Disk::open(backend.clone(), name, root)?;
+            let (mut disk, _) = Disk::open(backend.clone(), name, root)?;
             let mut data = [1; 8];
             disk.read(0, &mut data)?;
             assert_eq!(data, [0; 8]);
@@ -1317,12 +1295,12 @@ mod tests {
         let (dir, backend, _) = fixture()?;
         let root = dir.path();
         let cold = backend.for_memory();
-        let mut disk = Disk::open(cold.clone(), "base", root)?;
+        let (mut disk, _) = Disk::open(cold.clone(), "base", root)?;
         disk.write(0, &vec![7; BLOCK])?;
         disk.work.load(0)?;
         assert_eq!(cold.bytes(), 0);
         disk.save("replacement", root)?;
-        let mut reopened = Disk::open(backend, "replacement", root)?;
+        let (mut reopened, _) = Disk::open(backend, "replacement", root)?;
         let mut data = vec![0; BLOCK];
         reopened.read(0, &mut data)?;
         assert_eq!(data, vec![7; BLOCK]);
@@ -1357,7 +1335,7 @@ mod tests {
         assert!(disk.save("first", root).is_err());
         assert_eq!(disk.save("next", root)?, 2);
         for (name, expected) in [("first", b"aaaa"), ("next", b"bbbb")] {
-            let mut reopened = Disk::open(backend.clone(), name, root)?;
+            let (mut reopened, _) = Disk::open(backend.clone(), name, root)?;
             let mut bytes = [0; 4];
             reopened.read(offset, &mut bytes)?;
             assert_eq!(&bytes, expected);
@@ -1469,7 +1447,9 @@ mod tests {
         let mut bytes = [0; 4];
         branch.read(pos, &mut bytes)?;
         assert_eq!(&bytes, b"old!");
-        Disk::open(backend, "parent", root)?.read(pos, &mut bytes)?;
+        Disk::open(backend, "parent", root)?
+            .0
+            .read(pos, &mut bytes)?;
         assert_eq!(&bytes, b"new!");
         Ok(())
     }
@@ -1499,7 +1479,7 @@ mod tests {
         );
         assert_eq!(child.save("after", root)?, 1);
         for (name, expected) in [("before", b"xycd"), ("after", b"xyzd")] {
-            let mut reopened = Disk::open(backend.clone(), name, root)?;
+            let (mut reopened, _) = Disk::open(backend.clone(), name, root)?;
             let mut bytes = [0; 4];
             reopened.read(at, &mut bytes)?;
             assert_eq!(&bytes, expected);
@@ -1544,10 +1524,12 @@ mod tests {
 
     #[test]
     fn deleted_names_do_not_accept_stale_writers() -> Result<()> {
-        let (dir, backend, _) = fixture()?;
+        let (dir, backend, mut base) = fixture()?;
         let root = dir.path();
-        let open = || Disk::environment(backend.clone(), "job", false, root);
+        let open = || Disk::open(backend.clone(), "job", root);
         let read = || Head::read(&backend.store, "job");
+        assert!(open().is_err());
+        base.save("job", root)?;
         let (mut disk, mut first) = open()?;
         first.config.memory = 768;
         disk.commit(first, root)?;
@@ -1556,6 +1538,8 @@ mod tests {
         let old = read()?;
         old.delete(&backend.store)?;
         assert!(read()?.state().is_none());
+        assert!(open().is_err());
+        base.save("job", root)?;
         let (mut fresh, new) = open()?;
         assert_eq!(new.config.memory, 1024);
         fresh.commit(new, root)?;
@@ -1567,17 +1551,18 @@ mod tests {
 
     #[test]
     fn environment_only_accepts_one_successor() -> Result<()> {
-        let (dir, backend, _) = fixture()?;
+        let (dir, backend, mut base) = fixture()?;
         let root = dir.path();
-        let open = |discard| Disk::environment(backend.clone(), "job", discard, root);
-        assert!(open(true).is_err());
-        let (mut stale, first) = open(false)?;
+        let open = || Disk::open(backend.clone(), "job", root);
+        assert!(open().is_err());
+        base.save("job", root)?;
+        let (mut stale, first) = open()?;
         stale.write(0, b"stale")?;
         for i in 1..=33u8 {
-            let (mut disk, key) = open(false)?;
+            let (mut disk, key) = open()?;
             assert_eq!(
                 key.next()?,
-                format!("env-job/{:020}", u64::MAX - u64::from(i))
+                format!("env-job/{:020}", u64::MAX - 1 - u64::from(i))
             );
             if i > 1 {
                 let mut byte = [0];
@@ -1590,13 +1575,13 @@ mod tests {
         assert!(stale.commit(first, root).is_err());
         assert!(Head::vacant(&backend.store, "job").is_err());
         let mut byte = [0];
-        open(false)?.0.read(0, &mut byte)?;
+        open()?.0.read(0, &mut byte)?;
         assert_eq!(byte, [33]);
         fs::write(
-            root.join(format!("env-job/{:020}", u64::MAX - 33)),
+            root.join(format!("env-job/{:020}", u64::MAX - 34)),
             b"broken",
         )?;
-        assert!(open(false).is_err());
+        assert!(open().is_err());
         Ok(())
     }
 }

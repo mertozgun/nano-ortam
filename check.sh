@@ -28,6 +28,11 @@ if "$bin" up dev --from ../escape; then exit 1; fi
 if "$bin" run --env build -- true; then exit 1; fi
 test -z "$("$bin" ps)"
 v="$(date +%s)-$$ agent's work"
+code=0
+"$bin" run project -- true || code=$?
+test "$code" = 125
+test "$("$bin" ls)" = base
+"$bin" save base project
 "$bin" run project -- sh -es -- "$v" <<'GUEST'
 echo "$1" >work
 sudo cp work /opt/proof
@@ -51,7 +56,7 @@ for code in 42 255; do
   test "$marker" = rejected
   test "$result" = "$code"
 done
-test "$(find "$ORTAM_STORE/env-project" -type f | wc -l)" -eq 1
+test "$(find "$ORTAM_STORE/env-project" -type f | wc -l)" -eq 2
 winner=$(python3 - "$bin" "$v" <<'PYTHON'
 import subprocess, sys
 bin, value = sys.argv[1:]
@@ -70,7 +75,7 @@ assert sorted(codes) == [0,125], codes
 print(["left","right"][codes.index(0)])
 PYTHON
 )
-test "$(find "$ORTAM_STORE/env-project" -type f | wc -l)" -eq 2
+test "$(find "$ORTAM_STORE/env-project" -type f | wc -l)" -eq 3
 test "$("$bin" run project -- cat work)" = "$winner"
 test "$("$bin" ls)" = "$(printf 'base\nproject')"
 if "$bin" up project --ephemeral; then exit 1; fi
@@ -80,6 +85,7 @@ export ORTAM_HOME="$d/default" AWS_SESSION_TOKEN=dummy
 "$bin" import base "$image"
 test -f "$ORTAM_HOME/key"
 if "$bin" up prep --ephemeral; then exit 1; fi
+"$bin" save base prep
 "$bin" run prep --internet -- sh -ec 'echo prepared > task; sync'
 "$bin" inspect prep | python3 -c 'import json,sys; assert not json.load(sys.stdin)["config"]["internet"]'
 "$bin" save prep tools

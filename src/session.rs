@@ -193,7 +193,7 @@ fn run_once(name: &str, discard: bool, args: &[String], network: Option<bool>) -
     let (_alias, tmp) = workspace(&home)?;
     let dir = tmp.path();
     let backend = Backend::new(&home, false)?;
-    let (mut disk, head) = Disk::environment(backend, name, discard, dir)?;
+    let (mut disk, head) = Disk::open(backend, name, dir)?;
     let io = serve_disk(dir, &disk)?;
     let mut live = Live::new(head.config);
     live.config.internet = network.unwrap_or(live.config.internet);
@@ -392,7 +392,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
     let (mut disk, phase) = if head.state().is_some() || recover {
         head.load(&backend, home, dir, recover)?
     } else {
-        (Disk::open(backend.clone(), "base", dir)?, Phase::Stopped)
+        (Disk::open(backend.clone(), "base", dir)?.0, Phase::Stopped)
     };
     live.id = head.id.clone();
     let (image, source) = if let Phase::Suspended(mut saved) = phase {

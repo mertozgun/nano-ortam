@@ -150,8 +150,8 @@ impl Backend {
         child.config = config;
         child.publish(self, m)
     }
-    pub fn import(&self, name: &str, file: &File) -> Result<()> {
-        self.copy(name, &self.image(file)?, Config::default())
+    pub fn import(&self, mut target: Head, file: &File) -> Result<()> {
+        target.publish(self, &self.image(file)?)
     }
     pub fn image(&self, file: &File) -> Result<Manifest> {
         Frame::raw(file.try_clone()?)?.store(self)
@@ -950,7 +950,7 @@ mod tests {
         file.set_len((2 * BLOCK) as u64)?;
         file.write_all_at(b"original", 0)?;
         backend.store.initialize()?;
-        backend.import("base", &file)?;
+        backend.import(Head::vacant(&backend.store, "base")?, &file)?;
         let (disk, _) = Disk::open(backend.clone(), "base", root)?;
         Ok((dir, backend, disk))
     }
@@ -1163,7 +1163,12 @@ mod tests {
         for offset in [0, BLOCK as u64] {
             file.write_all_at(b"changed", offset)?;
         }
-        let (a, b) = rayon::join(|| backend.import("a", &file), || backend.import("b", &file));
+        let slot = |name| Head::vacant(&backend.store, name);
+        let late = slot("a")?;
+        let (a, b) = rayon::join(
+            || backend.import(slot("a")?, &file),
+            || backend.import(slot("b")?, &file),
+        );
         a?;
         b?;
         assert_eq!(count(), 2);
@@ -1182,10 +1187,13 @@ mod tests {
             reopened.read(0, &mut data)?;
             assert_eq!(data, expected);
         }
+        Head::read(&backend.store, "a")?.delete(&backend.store)?;
+        assert!(backend.import(late, &file).is_err());
+        assert!(slot("a").is_ok());
         for f in fs::read_dir(root.join("blocks"))? {
             fs::write(f?.path(), b"broken")?;
         }
-        assert!(backend.import("broken", &file).is_err());
+        assert!(backend.import(slot("broken")?, &file).is_err());
         assert!(!root.join("env-broken").exists());
         Ok(())
     }

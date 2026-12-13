@@ -708,7 +708,7 @@ pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
             valid(name)?;
             let home = home()?;
             let backend = Backend::new(&home, true)?;
-            disk::Head::vacant(&backend.store, name)?;
+            let target = disk::Head::vacant(&backend.store, name)?;
             let dir = tempfile::Builder::new()
                 .permissions(fs::Permissions::from_mode(0o700))
                 .tempdir()?;
@@ -719,7 +719,7 @@ pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
                     .arg(fs::canonicalize(image)?)
                     .arg(&raw),
             )?;
-            backend.import(name, &fs::File::open(raw)?)?;
+            backend.import(target, &fs::File::open(raw)?)?;
         }
         [cmd, dir] if cmd == "pack" => {
             disk::pack(&Store::open(&home()?, false)?, Path::new(dir))?;

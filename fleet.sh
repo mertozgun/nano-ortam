@@ -37,6 +37,7 @@ unset ORTAM_CONTROLLER
 if [ "$host" != controller ];then unset ORTAM_POOL;fi
 if [ "$host" = "${DOWN:-}" ];then exit 255;fi
 if [ "$host" = "${WRONG:-}" ];then export ORTAM_STORE=$LAB/other;fi
+if [ -n "${DRAIN:-}" ]; then cat >/dev/null;fi
 case "$3" in
  *__probe*) if [ "$host" = "${INCOMPATIBLE:-}" ];then echo unknown;exit 0;fi ;;
 esac
@@ -45,6 +46,12 @@ exec sh -c "$3"
 SSH
 chmod 700 "$d/bin/ssh"
 export PATH="$d/bin:$PATH" ORTAM_POOL=a,b
+printf 'base\nbase\n' >"$d/names"
+while read -r name;do
+  DRAIN=1 ORTAM_CONTROLLER=controller "$bin" inspect "$name" >/dev/null
+  echo "$name"
+done <"$d/names" >"$d/seen"
+cmp "$d/names" "$d/seen"
 owner() { "$bin" inspect "$1" | python3 -c 'import json,sys; print(json.load(sys.stdin)["runner"])'; }
 id() { "$bin" inspect "$1" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])'; }
 if ORTAM_POOL=bad/host "$bin" up dev; then exit 1;fi

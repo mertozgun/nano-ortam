@@ -20,7 +20,7 @@ pub(crate) fn shell_words(args: &[String]) -> String {
         .join(" ")
 }
 
-fn ssh(host: &str, tty: bool) -> Command {
+fn ssh(host: &str, args: &[String]) -> Command {
     let mut cmd = Command::new("ssh");
     clean(&mut cmd).args([
         "-oForwardAgent=no",
@@ -28,10 +28,13 @@ fn ssh(host: &str, tty: bool) -> Command {
         "-oConnectTimeout=5",
         "-oServerAliveInterval=10",
         "-oServerAliveCountMax=3",
-        if tty { "-t" } else { "-T" },
+        if session::tty(args) { "-t" } else { "-T" },
         "--",
         host,
     ]);
+    if !matches!(args[0].as_str(), "exec" | "run" | "__connect") {
+        cmd.stdin(std::process::Stdio::null());
+    }
     cmd
 }
 
@@ -48,7 +51,7 @@ fn destination(host: &str) -> Result<()> {
 }
 
 fn command(host: &str, store: &str, args: &[String]) -> Command {
-    let mut cmd = ssh(host, session::tty(args));
+    let mut cmd = ssh(host, args);
     cmd.arg(format!(
         "ORTAM_RUNNER={host} ORTAM_FLEET_STORE={store} ortam {}",
         shell_words(args)
@@ -136,7 +139,7 @@ pub fn route(args: &[String]) -> Result<ExitCode> {
         ensure!(!args[0].starts_with('-'), "expected a command");
         let host = host.to_str().context("invalid controller")?;
         destination(host)?;
-        return Err(ssh(host, session::tty(args))
+        return Err(ssh(host, args)
             .arg(format!("ortam {}", shell_words(args)))
             .exec()
             .into());

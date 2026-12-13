@@ -86,10 +86,13 @@ def prepare():
     command('prep','tar','xf','-',input=P('kit.tar').read_bytes())
     run('stop','prep','tools')
 
-def memory(count):
+def memory(count,resumed=False):
     files=list(P(os.environ['ORTAM_HOME']).glob('.vm-*/memory'))
     assert len(files)==count
     for f in files:
+        if resumed:
+            assert os.readlink(f)=='pages/memory'
+            continue
         assert f.is_symlink()==(binary=='./ramvm')
         if f.is_symlink():
             link=os.readlink(f)
@@ -129,7 +132,7 @@ def trial(count):
     for i in range(3):
         task('suspend',lambda n:run('suspend',n))
         assert task('wake',wake)==ids
-        memory(count)
+        memory(count,resumed=True)
         task('verify',lambda n:command(n,'python3','-c',"import sqlite3; c=sqlite3.connect('tasks.db'); assert c.execute('select count(*) from t').fetchone()==(300,); assert c.execute('pragma integrity_check').fetchone()==('ok',)"))
     task('stop',lambda n:run('stop',n))
 

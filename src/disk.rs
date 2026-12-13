@@ -336,6 +336,11 @@ pub struct Entry {
     disk: Option<Manifest>,
 }
 
+pub enum Publication {
+    Confirmed,
+    Unconfirmed(anyhow::Error),
+}
+
 pub struct Head {
     pub id: String,
     pub config: Config,
@@ -611,23 +616,20 @@ impl Head {
             store.discard_delta(&self.key(back));
         }
     }
-    pub fn checkpoint(
-        &mut self,
-        disk: &mut Disk,
-    ) -> Result<(usize, String, Option<anyhow::Error>)> {
+    pub fn checkpoint(&mut self, disk: &mut Disk) -> Result<(usize, String, Publication)> {
         let mut target = self.next()?;
-        let mut conflict = None;
+        let mut publication = Publication::Confirmed;
         let count = disk.update(|backend, next| {
             if let Err(e) = self.publish(backend, next) {
                 target = format!("recovery-{}", id());
                 backend
                     .copy(&target, next, self.config)
                     .with_context(|| format!("commit failed ({e:#}) and recovery save failed"))?;
-                conflict = Some(e);
+                publication = Publication::Unconfirmed(e);
             }
             Ok(())
         })?;
-        Ok((count, target, conflict))
+        Ok((count, target, publication))
     }
     pub fn suspend(
         &self,
@@ -635,7 +637,7 @@ impl Head {
         home: &Path,
         image: crate::portable::Image,
         can_continue: bool,
-    ) -> Result<Option<anyhow::Error>> {
+    ) -> Result<Publication> {
         let Phase::Running { token, .. } = &self.phase else {
             anyhow::bail!("missing claim")
         };
@@ -659,14 +661,14 @@ impl Head {
             Err(e) => Some(e),
         };
         if let Err(e) = store.put(&next, &data) {
-            return Ok(Some(match local {
+            return Ok(Publication::Unconfirmed(match local {
                 None => e.context("retry up on this runner"),
                 Some(error) => e.context(format!("local recovery uncertain: {error:#}")),
             }));
         }
         self.retire(store);
         let _ = fs::remove_file(home.join(key));
-        Ok(None)
+        Ok(Publication::Confirmed)
     }
     pub fn advance(&mut self, disk: &Disk) -> Result<()> {
         let backend = &disk.work.backend;
@@ -1191,13 +1193,13 @@ mod tests {
             internet: true,
         };
         disk.write(0, b"winner")?;
-        let (_, key, error) = winner.checkpoint(&mut disk)?;
-        assert!(error.is_none());
+        let (_, key, published) = winner.checkpoint(&mut disk)?;
+        assert!(matches!(published, Publication::Confirmed));
         assert_eq!(winner.current().as_deref(), Some(key.as_str()));
         assert_eq!(backend.store.computers()?, ["base", "vm"]);
         disk.write(0, b"second")?;
-        let (_, recovery, error) = stale.checkpoint(&mut disk)?;
-        assert!(error.is_some());
+        let (_, recovery, published) = stale.checkpoint(&mut disk)?;
+        assert!(matches!(published, Publication::Unconfirmed(_)));
         assert!(recovery.starts_with("recovery-"));
         let backup = Entry::read(&backend.store, &recovery)?;
         assert_ne!(backup.head.id, stale.id);

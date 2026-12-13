@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    disk::{self, Backend, Config, Disk, Phase},
+    disk::{self, Backend, Config, Disk, Phase, Publication},
     store::Store,
 };
 use rayon::prelude::*;
@@ -470,7 +470,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
             {
                 let mut h = head.lock().unwrap();
                 h.config = original;
-                if let Some(failed) = h.suspend(&disk, home, *saved, false)? {
+                if let Publication::Unconfirmed(failed) = h.suspend(&disk, home, *saved, false)? {
                     return Err(failed.context("wake refused, suspension unconfirmed"));
                 }
                 return Err(error.context("wake refused, suspension retained"));
@@ -622,7 +622,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                 }
                 Control::Suspend => {
                     sync_guest(dir, &live, None)?;
-                    let conflict = resume::freeze(dir, false, || {
+                    let publication = resume::freeze(dir, false, || {
                         let frame = portable::Image::capture(dir, false)?;
                         let image = portable::Image::prepare(
                             &ram,
@@ -634,16 +634,16 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                         )?;
                         let mut h = head.lock().unwrap();
                         disk.stage()?;
-                        let conflict = h.suspend(&disk, home, image, true)?;
+                        let publication = h.suspend(&disk, home, image, true)?;
                         h.phase = Phase::Stopped;
-                        Ok(conflict)
+                        Ok(publication)
                     });
-                    let conflict = match conflict {
+                    let publication = match publication {
                         Ok(saved) => saved,
                         Err(error) => return rejoin(&mut live, Err(error)),
                     };
                     release = true;
-                    if let Some(error) = conflict {
+                    if let Publication::Unconfirmed(error) = publication {
                         return Err(error.context("suspension unconfirmed"));
                     }
                     Ok(format!("Suspended {name}"))
@@ -665,11 +665,12 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                     }
                     let mut owner = head.lock().unwrap();
                     owner.phase = Phase::Stopped;
-                    let (n, target, failed) = owner.checkpoint(&mut disk).with_context(|| {
-                        format!("guest stopped, restore storage and retry ortam stop {name}")
-                    })?;
+                    let (n, target, publication) =
+                        owner.checkpoint(&mut disk).with_context(|| {
+                            format!("guest stopped, restore storage and retry ortam stop {name}")
+                        })?;
                     release = true;
-                    if let Some(error) = failed {
+                    if let Publication::Unconfirmed(error) = publication {
                         return Err(error.context(format!(
                             "saved as {target}, latest revision of {name} unconfirmed"
                         )));

@@ -6,6 +6,7 @@ d=$(mktemp -d)
 export ORTAM_HOME="$d/h" ORTAM_STORE="$d/store" ORTAM_KEY_FILE="$d/key"
 cleanup() {
   result=$?
+  chmod 700 "$ORTAM_STORE/env-dev" 2>/dev/null || true
   ORTAM_STORE="$d/isolate" ORTAM_HOME="$d/recovery" "$bin" stop three >/dev/null 2>&1 || true
   chmod 700 "$ORTAM_HOME/pending" 2>/dev/null || true
   chmod 700 "$ORTAM_STORE/blocks" 2>/dev/null || true
@@ -52,14 +53,14 @@ if "$bin" fork dev </dev/null 2>"$d/usage"; then exit 1; fi
 grep -q 'fork NAME' "$d/usage"
 if "$bin" fork dev one one; then exit 1; fi
 if "$bin" fork dev dev; then exit 1; fi
-"$bin" exec dev -- sh -c 'echo start > branch; sync'
+"$bin" exec dev -- sh -c 'echo start > branch; cp branch inherited; sync'
 python3 - "$bin" <<'PYTHON'
 import concurrent.futures, subprocess, sys, time
 start = time.monotonic()
 subprocess.run([sys.argv[1], "fork", "dev", "one", "two", "three"], check=True)
 def probe(name):
     result = subprocess.check_output([sys.argv[1], "exec", name, "--", "sh", "-ec",
-        'test "$(cat branch)" = start; echo "$0" > branch; head -c 32 /dev/urandom', name])
+        'test "$(cat branch)" = start; echo "$0" > branch; sync; head -c 32 /dev/urandom', name])
     print(f"{name} first command completed in {time.monotonic()-start:.3f}s")
     assert len(result) == 32
     return result
@@ -83,7 +84,8 @@ recovery() {
   ORTAM_STORE="$d/isolate" ORTAM_HOME="$d/recovery" "$bin" "$@"
 }
 recovery up three --recover
-test "$(recovery exec three -- cat branch)" = start
+test "$(recovery exec three -- cat inherited)" = start
+test "$(recovery exec three -- cat branch)" = three
 recovery stop three
 "$bin" suspend two
 "$bin" up two
@@ -99,7 +101,7 @@ for mode in '' --ephemeral; do
 done
 "$bin" stop one
 before=$("$bin" saves)
-find "$ORTAM_STORE" -type f | sort >"$d/files"
+find "$ORTAM_STORE" -type f ! -path "$ORTAM_STORE/env-dev/*" | sort >"$d/files"
 mkdir "$d/inject"
 cat >"$d/inject/ssh" <<'SSH'
 #!/bin/sh
@@ -110,7 +112,7 @@ esac
 exec /usr/bin/ssh "$@"
 SSH
 chmod +x "$d/inject/ssh"
-PATH="$d/inject:$PATH" ORTAM_AUTOSAVE_SECS=1 python3 - "$bin" <<'PYTHON'
+PATH="$d/inject:$PATH" python3 - "$bin" <<'PYTHON'
 import concurrent.futures, json, os, pathlib, subprocess, sys, time
 home = pathlib.Path(os.environ["ORTAM_HOME"])
 def run(*args):
@@ -143,7 +145,7 @@ for i in $(seq 1 30); do
 done
 if "$bin" ps | grep '^[ab][[:space:]]' >/dev/null; then exit 1; fi
 test "$("$bin" saves)" = "$before"
-find "$ORTAM_STORE" -type f | sort | cmp "$d/files" -
+find "$ORTAM_STORE" -type f ! -path "$ORTAM_STORE/env-dev/*" | sort | cmp "$d/files" -
 test "$("$bin" exec dev -- cat branch)" = dev
 test "$("$bin" exec c -- cat branch)" = c
 "$bin" saves >"$d/files-before-stop"
@@ -264,15 +266,29 @@ chmod 500 "$ORTAM_HOME/pending"
 if "$bin" suspend dev; then exit 1; fi
 chmod 700 "$ORTAM_HOME/pending"
 test "$("$bin" exec dev -- cat sequence)" = 5
-mv "$ORTAM_STORE/env-dev" "$d/held"
-touch "$ORTAM_STORE/env-dev"
+reject_publication() {
+  python3 - "$bin" <<'PYTHON'
+import os, pathlib, subprocess, sys, time
+store = pathlib.Path(os.environ["ORTAM_STORE"])
+blocks = store / "blocks"
+before = blocks.stat().st_mtime_ns
+with subprocess.Popen([sys.argv[1], "suspend", "dev"]) as p:
+    while blocks.stat().st_mtime_ns == before:
+        assert p.poll() is None, "no memory upload"
+        time.sleep(0.001)
+    (store / "env-dev").chmod(0o500)
+    assert p.wait() != 0
+PYTHON
+}
 chmod 000 "$ORTAM_HOME/pending"
-if "$bin" suspend dev; then exit 1; fi
+reject_publication
+test ! -w "$ORTAM_STORE/env-dev"
+chmod 700 "$ORTAM_STORE/env-dev"
 chmod 700 "$ORTAM_HOME/pending"
 test "$("$bin" exec dev -- cat sequence)" = 5
-if "$bin" suspend dev; then exit 1; fi
-unlink "$ORTAM_STORE/env-dev"
-mv "$d/held" "$ORTAM_STORE/env-dev"
+reject_publication
+test ! -w "$ORTAM_STORE/env-dev"
+chmod 700 "$ORTAM_STORE/env-dev"
 test -z "$("$bin" ps)"
 record=$(find "$ORTAM_HOME/pending" -type f)
 test -f "$record"

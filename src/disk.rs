@@ -301,6 +301,7 @@ impl Head {
         };
         let mut disk = Disk::mapped(backend.clone(), manifest, dir, load)?;
         if recover && depth != 0 {
+            disk.ready();
             let history: Vec<_> = (0..depth).rev().collect();
             for batch in history.chunks(8) {
                 let records = batch
@@ -328,6 +329,7 @@ impl Head {
                     }
                 }
             }
+            disk.state.lock().unwrap().ready = false;
             disk.snapshot(dir)?;
         }
         Ok((disk, state))
@@ -367,9 +369,15 @@ impl Head {
             &self.next()?,
             &serde_json::to_vec(&(manifest, &self.phase))?,
         )?;
+        self.retire(&backend.store);
         self.revision -= 1;
         self.depth = 0;
         Ok(())
+    }
+    fn retire(&self, store: &Store) {
+        for back in 0..self.depth {
+            store.discard_delta(&self.key(back));
+        }
     }
     pub fn checkpoint(
         &mut self,
@@ -389,6 +397,13 @@ impl Head {
             Ok(())
         })?;
         Ok((count, target, conflict))
+    }
+    pub fn save(&mut self, disk: &mut Disk, name: &str, dir: &Path) -> Result<usize> {
+        disk.update(dir, |backend, manifest| {
+            backend.publish(name, manifest)?;
+            self.publish(backend, manifest)
+                .with_context(|| format!("saved as {name}, computer revision unconfirmed"))
+        })
     }
     pub fn suspend(
         &self,
@@ -416,6 +431,7 @@ impl Head {
                     Err(error) => e.context(format!("local recovery uncertain: {error:#}")),
                 });
             } else {
+                self.retire(&backend.store);
                 let _ = fs::remove_file(home.join(key));
             }
             Ok(())
@@ -788,15 +804,14 @@ impl Device for Disk {
         })
     }
     fn flush(&mut self) -> Result<()> {
+        self.transfer(0, 0, false, |f, _| Ok(f.sync_data()?))?;
         if let Some(head) = self.live.clone() {
-            self.check()?;
             head.lock()
                 .unwrap()
                 .flush(self)
-                .inspect_err(|e| self.fault(e))
-        } else {
-            self.transfer(0, 0, false, |f, _| Ok(f.sync_data()?))
+                .inspect_err(|e| self.fault(e))?;
         }
+        Ok(())
     }
 }
 
@@ -829,6 +844,7 @@ mod tests {
         head.advance(&disk)?;
         disk.live = Some(Arc::new(Mutex::new(head)));
         let revision = || Head::read(&backend.store, "live");
+        let mut stale = revision()?;
         let before = revision()?.current();
         disk.flush()?;
         assert_eq!(before, revision()?.current());
@@ -836,6 +852,8 @@ mod tests {
             disk.write((BLOCK - 1) as u64, &[byte, byte])?;
             disk.flush()?;
         }
+        assert_eq!(fs::read_dir(root.join("env-live"))?.count(), 2);
+        assert!(stale.advance(&disk).is_err());
         let base = revision()?.current();
         assert_eq!(
             base,
@@ -854,9 +872,10 @@ mod tests {
         assert_eq!(&data, b"abc");
         other.read((BLOCK - 1) as u64, &mut data[..2])?;
         assert_eq!(data[..2], [MAX_DELTAS; 2]);
-        let key = durable.current().unwrap();
-        fs::remove_file(root.join(key))?;
-        assert!(recover().is_err());
+        disk.write(50, b"later")?;
+        disk.flush()?;
+        fs::remove_file(root.join(durable.current().unwrap()))?;
+        assert!(revision()?.load(&backend, root, root, true).is_err());
         Ok(())
     }
 
@@ -871,6 +890,16 @@ mod tests {
         disk.live = Some(Arc::new(Mutex::new(head)));
         disk.write(1, b"late")?;
         rival.advance(&disk)?;
+        let basis = disk.fingerprint()?;
+        let owner = disk.live.clone().unwrap();
+        assert!(
+            owner
+                .lock()
+                .unwrap()
+                .save(&mut disk, "rescue", root)
+                .is_err()
+        );
+        assert_eq!(basis, disk.fingerprint()?);
         assert!(disk.flush().is_err());
         assert!(disk.check().is_err());
         assert_eq!(

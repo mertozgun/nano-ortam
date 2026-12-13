@@ -6,6 +6,7 @@ d=$(mktemp -d)
 export ORTAM_HOME="$d/a" ORTAM_STORE="$d/store" ORTAM_KEY_FILE="$d/key"
 cleanup() {
   result=$?
+  chmod 700 "$ORTAM_STORE/blocks" "$ORTAM_STORE/saves" 2>/dev/null || true
   ORTAM_STORE="$d/isolate" ORTAM_HOME="$d/recovery" "$bin" stop dev >/dev/null 2>&1 || true
   for home in "$d/a" "$d/b"; do
     ORTAM_HOME=$home "$bin" stop build >/dev/null 2>&1 || true
@@ -152,18 +153,12 @@ test "$("$bin" exec dev -- cat note)" = later
 "$bin" up earlier
 test "$("$bin" exec earlier -- cat note)" = divergent
 "$bin" exec earlier -- sh -ec 'echo proof > pending; sync'
-for path in blocks saves; do
-  mv "$ORTAM_STORE/$path" "$d/$path"
-  touch "$ORTAM_STORE/$path"
-done
+chmod 500 "$ORTAM_STORE/blocks" "$ORTAM_STORE/saves"
 if "$bin" stop earlier 2>"$d/problem"; then exit 1; fi
 grep -q 'retry ortam stop earlier' "$d/problem"
 "$bin" ps | grep '^earlier[[:space:]].*unsaved'
 test -z "$(find "$ORTAM_HOME" -name memory)"
-for path in blocks saves; do
-  unlink "$ORTAM_STORE/$path"
-  mv "$d/$path" "$ORTAM_STORE/$path"
-done
+chmod 700 "$ORTAM_STORE/blocks" "$ORTAM_STORE/saves"
 "$bin" stop earlier 2>"$d/receipt"
 grep -q '^Committed earlier ' "$d/receipt"
 "$bin" run earlier -- sh -ec 'test "$(cat pending)" = proof'
@@ -186,7 +181,7 @@ os.close(slave)
 os.close(master)
 PYTHON
 code=0
-"$bin" exec build -- sh -ec 'echo partial > note; exit 42' || code=$?
+"$bin" exec build -- sh -ec 'echo partial > note; sync; exit 42' || code=$?
 test "$code" = 42
 test "$("$bin" exec build -- cat note)" = partial
 test "$(find "$ORTAM_STORE/env-build" -type f | wc -l)" -gt 3

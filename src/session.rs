@@ -682,10 +682,11 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                     .context("missing computer")?
                     .checkpoint(&mut disk, home)
             } else {
-                disk.save(&save, home).map(|count| {
-                    let failed = owner.as_mut().and_then(|h| h.advance(&disk).err());
-                    (count, save.clone(), failed)
-                })
+                match owner.as_mut() {
+                    Some(h) => h.save(&mut disk, &save, home),
+                    None => disk.save(&save, home),
+                }
+                .map(|count| (count, save.clone(), None))
             };
             let (count, target, failed) = result.with_context(|| {
                 if stopped {

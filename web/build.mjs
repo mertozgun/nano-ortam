@@ -172,6 +172,8 @@ function layout({ file, route, title, description }, body) {
   <link rel="alternate" type="text/markdown" href="/${file}">` : '<meta name="robots" content="noindex">'}
   <link rel="icon" href="/mark.svg">
   <link rel="preload" href="/sans-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/sans-500-normal.woff2" as="font" type="font/woff2" crossorigin>
+  ${route === '/' ? '<link rel="preload" href="/sans-500-italic.woff2" as="font" type="font/woff2" crossorigin>' : ''}
   <link rel="stylesheet" href="${styles}">
   <script defer src="${script}"></script>
 </head>

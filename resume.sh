@@ -95,7 +95,9 @@ cp -R "$ORTAM_STORE/env-three" "$d/isolate/"
 recovery() {
   ORTAM_STORE="$d/isolate" ORTAM_HOME="$d/recovery" "$bin" "$@"
 }
-recovery up three --recover
+claim=$(recovery inspect three | python3 -c 'import json,sys; print(json.load(sys.stdin)["claim"])')
+if recovery up three --recover;then exit 1;fi
+recovery up three --recover "$claim"
 test "$(recovery exec three -- cat inherited)" = start
 test "$(recovery exec three -- cat branch)" = three
 recovery stop three
@@ -177,7 +179,9 @@ if PATH="$d/inject:$PATH" "$bin" fork dev broken 2>"$d/problem"; then exit 1;fi
 grep -q 'recover' "$d/problem"
 "$bin" inspect broken | python3 -c 'import json,sys; assert json.load(sys.stdin)["state"]=="claimed"'
 if "$bin" up broken || "$bin" delete broken; then exit 1;fi
-"$bin" up broken --recover
+claim=$("$bin" inspect broken | python3 -c 'import json,sys; print(json.load(sys.stdin)["claim"])')
+if "$bin" up broken --recover;then exit 1;fi
+"$bin" up broken --recover "$claim"
 test "$("$bin" exec broken -- cat branch)" = dev
 "$bin" delete broken
 if "$bin" up a --ephemeral --template-branch 2>"$d/error"; then exit 1; fi

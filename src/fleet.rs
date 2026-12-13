@@ -209,7 +209,7 @@ pub fn route(args: &[String]) -> Result<ExitCode> {
             ) =>
         {
             let head = Head::read(&store, key)?;
-            let recovery = cmd == "up" && opts == ["--recover"];
+            let recovery = cmd == "up" && opts.first().is_some_and(|s| s == "--recover");
             if matches!(head.phase, Phase::Running { .. }) && !recovery {
                 owner(&hosts, &head)?
             } else if cmd == "up" {

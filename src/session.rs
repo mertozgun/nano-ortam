@@ -21,7 +21,7 @@ ortam read NAME PATH | write NAME PATH < FILE
 ortam preview NAME PORT
 ortam ps | inspect NAME | delete NAME[@ID] ...
 ortam save NAME COPY | stop NAME
-ortam suspend NAME | up NAME --recover
+ortam suspend NAME | up NAME --recover [CLAIM]
 ortam fork NAME [--internet | --offline] CHILD ...
 ortam run NAME [--discard] [--internet | --offline] -- COMMAND ...
 ortam ls | import NAME IMAGE.qcow2 | pack NEW_DIRECTORY";
@@ -30,8 +30,7 @@ ortam ls | import NAME IMAGE.qcow2 | pack NEW_DIRECTORY";
 pub struct Live {
     pub session: String,
     id: String,
-    pub memory: u32,
-    pub cpus: u32,
+    pub config: Config,
     pub balloon: bool,
     pub port: String,
     pub dir: PathBuf,
@@ -156,8 +155,7 @@ impl Live {
     fn new(config: Config) -> Self {
         Self {
             session: disk::id(),
-            cpus: config.cpus,
-            memory: config.memory,
+            config,
             ..Self::default()
         }
     }
@@ -337,38 +335,22 @@ pub fn fork(home: &Path, name: &str, args: &[String], pool: &[&str]) -> Result<(
         .sum::<usize>();
     ensure!(
         failures == 0,
-        "{failures} forks unconfirmed. Inspect each child. Use up for a stopped or suspended child. For a claim, check the runner and use up --recover only after fencing it"
+        "{failures} forks unconfirmed. Inspect each child. Use up for a stopped or suspended child. For a claim, check the runner and use up --recover CLAIM only after fencing it"
     );
     Ok(())
 }
 
-fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
-    let (name, _) = target(key)?;
-    let started = Instant::now();
-    let guard = lock(home, name)?;
-    guard.try_lock().context("name already in use")?;
-    let registry = home.join(format!("{name}.live"));
-    if registry.try_exists()? {
-        fs::remove_file(&registry)?;
-    }
-    let backend = Backend::new(home, false)?;
-    let mut head = disk::Head::read(&backend.store, key)?;
-    let mut config = head.config;
+fn configure(mut config: Config, args: &[String]) -> Result<Config> {
     let mut network = None;
-    let mut resize = false;
-    let recover = args == ["--recover"];
     let mut opts = args.iter();
     while let Some(opt) = opts.next() {
         match opt.as_str() {
             "--memory" => {
-                resize = true;
                 config.memory = opts.next().context("expected MiB")?.parse()?;
             }
             "--cpus" => {
-                resize = true;
                 config.cpus = opts.next().context("expected CPU count")?.parse()?;
             }
-            "--recover" if recover => {}
             "--internet" | "--offline" => {
                 ensure!(network.is_none(), "choose one network policy");
                 network = Some(opt == "--internet");
@@ -385,6 +367,30 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
             && (1..=64).contains(&config.cpus),
         "expected even memory in MiB (512..65536) and 1..64 CPUs"
     );
+    Ok(config)
+}
+
+fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
+    let (name, _) = target(key)?;
+    let started = Instant::now();
+    let guard = lock(home, name)?;
+    guard.try_lock().context("name already in use")?;
+    let registry = home.join(format!("{name}.live"));
+    if registry.try_exists()? {
+        fs::remove_file(&registry)?;
+    }
+    let backend = Backend::new(home, false)?;
+    let mut head = disk::Head::read(&backend.store, key)?;
+    let recover = args.first().is_some_and(|s| s == "--recover");
+    let config = if recover {
+        ensure!(
+            args.len() <= 2 && args.get(1).map(String::as_str) == head.claim(),
+            "missing or stale claim. Fence the runner, inspect {name} and use up {name} --recover CLAIM"
+        );
+        head.config
+    } else {
+        configure(head.config, args)?
+    };
     let mut live = Live::new(config);
     let (_alias, tmp) = workspace(home)?;
     let dir = tmp.path();
@@ -393,10 +399,12 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
     } else {
         (Disk::open(backend.clone(), "base", dir)?, Phase::Stopped)
     };
-    head.config = config;
     live.id = head.id.clone();
     let (image, source) = if let Phase::Suspended(mut saved) = phase {
-        ensure!(!resize, "stop the computer before resizing");
+        ensure!(
+            config.memory == head.config.memory && config.cpus == head.config.cpus,
+            "stop the computer before resizing"
+        );
         live.balloon = saved.balloon;
         let source = if let Some(id) = saved.session.take() {
             live.session = id;
@@ -410,6 +418,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
         seed(dir, &live.session)?;
         (None, resume::Source::Boot)
     };
+    head.config = config;
     let head = Arc::new(Mutex::new(head));
     disk.live = Some(head.clone());
     live.dir = dir.into();
@@ -428,7 +437,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
     );
     let ram = backend.for_memory();
     let mut memory = image
-        .map(|img| img.stage(&ram, dir, live.memory))
+        .map(|img| img.stage(&ram, dir, live.config.memory))
         .transpose()?;
     #[cfg(target_os = "linux")]
     let mut backing = (memory.is_none()
@@ -739,7 +748,7 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
             let state = head.state().context("no such computer")?;
             println!(
                 "{}",
-                serde_json::json!({"name":target(name)?.0,"state":state,"id":head.id,"config":head.config,"runner":head.runner(),"revision":head.current()})
+                serde_json::json!({"name":target(name)?.0,"state":state,"id":head.id,"config":head.config,"runner":head.runner(),"claim":head.claim(),"revision":head.number()})
             );
         }
         [cmd, names @ ..] if cmd == "delete" && !names.is_empty() => {
@@ -770,16 +779,22 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
             }
         }
         [cmd] if cmd == "ps" || cmd == "__probe" => {
+            let home = home()?;
+            if env::var_os("ORTAM_FLEET_STORE").is_some() {
+                Store::open(&home, false)?;
+            }
             if cmd == "__probe" {
                 println!("{}", portable::machine()?);
             }
-            let home = home()?;
             for entry in fs::read_dir(&home)? {
                 let file = entry?.file_name();
                 if let Some(name) = file.to_str().and_then(|v| v.strip_suffix(".live"))
                     && let Ok(vm) = current(&home, name)
                 {
-                    println!("{name}\t{}\t{}\t{}", vm.memory, vm.cpus, vm.state);
+                    println!(
+                        "{name}\t{}\t{}\t{}",
+                        vm.config.memory, vm.config.cpus, vm.state
+                    );
                 }
             }
         }
@@ -788,10 +803,12 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
         [cmd, name, children @ ..] if cmd == "fork" => fork(&home()?, name, children, &[])?,
         [cmd, name, opts @ ..] if cmd == "up" => {
             let home = home()?;
-            if opts.is_empty()
-                && let Some(vm) = local(&home, name)?
-            {
-                ensure!(vm.state == "running", "name already in use");
+            if let Some(vm) = local(&home, name)? {
+                ensure!(vm.state == "running", "{name} is {}", vm.state);
+                ensure!(
+                    configure(vm.config, opts)? == vm.config,
+                    "stop {name} before changing its configuration"
+                );
                 checked(ssh(&vm.dir, &vm.port).arg("true").stdin(Stdio::null()))?;
             } else {
                 start(&home, name, opts)?;

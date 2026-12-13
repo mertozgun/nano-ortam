@@ -191,7 +191,7 @@ pub struct Disk {
     state: Arc<Mutex<State>>,
     saved: Arc<Mutex<Manifest>>,
 }
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     pub memory: u32,
     pub cpus: u32,
@@ -298,6 +298,12 @@ impl Head {
         );
         Ok(head)
     }
+    pub fn claim(&self) -> Option<&str> {
+        match &self.phase {
+            Phase::Running { token, .. } => Some(token),
+            _ => None,
+        }
+    }
     pub fn runner(&self) -> Option<&str> {
         match &self.phase {
             Phase::Running { runner, .. } => runner.as_deref(),
@@ -345,6 +351,9 @@ impl Head {
         store.put(&self.next()?, b"null")?;
         self.retire(store);
         Ok(())
+    }
+    pub fn number(&self) -> u64 {
+        u64::MAX - self.revision
     }
     pub fn current(&self) -> Option<String> {
         (self.revision != u64::MAX).then(|| format!("{}/{:020}", self.directory, self.revision))

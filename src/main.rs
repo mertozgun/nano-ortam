@@ -230,7 +230,7 @@ fn launch(
             "-object",
             &format!(
                 "memory-backend-file,id=mem,size={}M,mem-path=memory,share=on",
-                live.memory
+                live.config.memory
             ),
             "-machine",
             "memory-backend=mem",
@@ -257,9 +257,9 @@ fn launch(
                 "-cpu",
                 cpu,
                 "-m",
-                &live.memory.to_string(),
+                &live.config.memory.to_string(),
                 "-smp",
-                &live.cpus.to_string(),
+                &live.config.cpus.to_string(),
                 "-display",
                 "none",
                 "-device",

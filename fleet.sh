@@ -52,6 +52,8 @@ if ORTAM_POOL=a DOWN=a "$bin" up nohost;then exit 1;fi
 if "$bin" inspect nohost;then exit 1;fi
 ORTAM_POOL=a "$bin" up dev --memory 768 --internet
 test "$(owner dev)" = a
+"$bin" up dev --internet --memory 768
+if "$bin" up dev --offline;then exit 1;fi
 dev=$(id dev)
 test "$("$bin" exec "dev@$dev" -- echo "a'b")" = "a'b"
 "$bin" exec dev -- sh -ec 'echo state > proof; echo live >/dev/shm/t; sync'
@@ -100,8 +102,12 @@ test "$(owner dev)" = b
 test "$("$bin" exec dev -- cat proof)" = state
 export ORTAM_POOL=$(python3 -c 'print(",".join(["a","b"]+[f"h{i}" for i in range(98)]))')
 : >"$TRACE"
-for i in 1 2 3 4 5 6 7 8;do "$bin" up dev & done
-wait
+pids=""
+for i in 1 2 3 4 5 6 7 8;do
+  "$bin" up dev &
+  pids="$pids $!"
+done
+for pid in $pids;do wait "$pid";done
 test "$(grep -c "'up' 'dev'" "$TRACE")" -eq 8
 test "$(cut -d' ' -f1 "$TRACE"|sort -u|wc -l)" -eq 1
 export ORTAM_POOL=a,b

@@ -19,6 +19,9 @@ if "$bin" import base "$d/bad"; then exit 1; fi
 if "$bin" import ../escape "$image"; then exit 1; fi
 "$bin" import base "$image"
 if "$bin" import base "$image"; then exit 1; fi
+openssl rand -hex 32 >"$d/other-key"
+if ORTAM_KEY_FILE="$d/other-key" "$bin" import other "$image"; then exit 1; fi
+test "$("$bin" ls)" = base
 test "$before" = "$(cksum <"$image")"
 if "$bin" base original -- true; then exit 1; fi
 if "$bin" up Mixed; then exit 1; fi

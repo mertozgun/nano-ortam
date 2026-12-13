@@ -966,6 +966,7 @@ mod tests {
         let file = tempfile::tempfile_in(root)?;
         file.set_len((2 * BLOCK) as u64)?;
         file.write_all_at(b"original", 0)?;
+        backend.store.initialize()?;
         backend.import("base", &file)?;
         let (disk, _) = Disk::open(backend.clone(), "base", root)?;
         Ok((dir, backend, disk))

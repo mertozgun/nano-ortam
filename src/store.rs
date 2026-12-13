@@ -136,9 +136,10 @@ impl Store {
     }
 
     pub fn initialize(&self) -> Result<()> {
-        if let Backend::Local(dir) = &*self.backend
-            && !dir.path()?.join("identity").try_exists()?
-        {
+        if let Err(error) = self.get("identity") {
+            if !self.computers()?.is_empty() {
+                return Err(error.context("cannot verify existing store"));
+            }
             self.put("identity", crate::disk::id().as_bytes())?;
         }
         Ok(())

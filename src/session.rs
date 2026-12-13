@@ -22,7 +22,7 @@ ortam read NAME PATH | write NAME PATH < FILE
 ortam preview NAME PORT
 ortam ps | inspect NAME | delete NAME[@ID] ...
 ortam save NAME COPY | stop NAME
-ortam suspend NAME | up NAME --recover [CLAIM]
+ortam suspend NAME | recover NAME TOKEN
 ortam fork NAME [--internet | --offline] CHILD ...
 ortam run NAME [--discard] [--internet | --offline] -- COMMAND ...
 ortam ls | import NAME IMAGE.qcow2 | pack NEW_DIRECTORY";
@@ -334,7 +334,7 @@ fn fork(home: &Path, name: &str, args: &[String], pool: &[&str]) -> Result<()> {
         .sum::<usize>();
     ensure!(
         failures == 0,
-        "{failures} forks unconfirmed. Inspect each child. Use up for a stopped or suspended child. For a claim, check the runner and use up --recover CLAIM only after fencing it"
+        "{failures} forks unconfirmed. Inspect each child. Use up for a stopped or suspended child. For a claim, check the runner and use recover only after fencing it"
     );
     Ok(())
 }
@@ -380,33 +380,18 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
     }
     let backend = Backend::new(home, false)?;
     let mut head = disk::Head::read(&backend.store, key)?;
-    let recover = args.first().is_some_and(|s| s == "--recover");
-    if recover {
-        ensure!(
-            args.len() <= 2 && args.get(1).map(String::as_str) == head.claim(),
-            "missing or stale claim. Fence the runner, inspect {name} and use up {name} --recover CLAIM"
-        );
-    }
-    let mut runner = env::var("ORTAM_RUNNER").ok();
-    if !recover && runner.is_none() {
-        runner = head.runner().map(str::to_owned);
-    }
+    let runner = env::var("ORTAM_RUNNER")
+        .ok()
+        .or_else(|| head.runner().map(str::to_owned));
     let (_alias, tmp) = workspace(home)?;
     let dir = tmp.path();
-    let pending = head
-        .claim()
-        .filter(|_| !recover)
-        .map(|id| home.join(format!("pending/{id}")));
-    let (mut disk, phase) = if head.state().is_some() || recover {
-        head.load(&backend, home, dir, recover)?
+    let pending = head.claim().map(|id| home.join(format!("pending/{id}")));
+    let (mut disk, phase) = if head.state().is_some() {
+        head.load(&backend, home, dir, false)?
     } else {
         (Disk::open(backend.clone(), "base", dir)?.0, Phase::Stopped)
     };
-    let config = if recover {
-        head.config
-    } else {
-        configure(head.config, args)?
-    };
+    let config = configure(head.config, args)?;
     let mut live = Live::new(config);
     live.id = head.id.clone();
     let (image, source) = if let Phase::Suspended(saved) = phase {
@@ -772,8 +757,21 @@ pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
             writeln!(
                 std::io::stdout(),
                 "{}",
-                serde_json::json!({"name":target(name)?.0,"state":state,"id":head.id,"config":head.config,"runner":head.runner(),"claim":head.claim(),"revision":head.number()})
+                serde_json::json!({"name":target(name)?.0,"state":state,"id":head.id,"config":head.config,"runner":head.runner(),"recovery":head.recovery(),"revision":head.number()})
             )?;
+        }
+        [cmd, key, token] if cmd == "recover" => {
+            let home = home()?;
+            let guard = lock(&home, target(key)?.0)?;
+            guard.try_lock().context("computer still active here")?;
+            let backend = Backend::new(&home, false)?;
+            let mut head = disk::Head::read(&backend.store, key)?;
+            ensure!(
+                head.recovery().as_ref() == Some(token),
+                "stale recovery token, fence the runner and inspect {key}"
+            );
+            let (disk, _) = head.load(&backend, &home, &home, true)?;
+            head.advance(&disk)?;
         }
         [cmd, names @ ..] if cmd == "delete" && !names.is_empty() => {
             let home = home()?;

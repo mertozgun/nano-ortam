@@ -159,9 +159,10 @@ Placement samples reachable runners and compares configured RAM. Reserve capacit
 
 Live computers wait for storage on dirty disk flushes. Treat stored objects as immutable. Ortam can reuse a confirmed block without reading it again. A missing or damaged block can prevent recovery. A successful command can leave buffered data. Use full database synchronization or sync files and their containing directories. Stop writers for an application-consistent backup. S3 can take several round trips for one database transaction. A storage failure can end execution.
 
-1. Check `ps` and `$ORTAM_HOME/NAME.log` on the source. If suspension failed, fix storage and retry there. For `unconfirmed`, login and clock checks continue. For `unsaved`, follow the retry message. Keep the home directory for any pending suspension.
-2. An unreachable runner may still execute. **Power it off and prevent restart before taking over a claim.** Inspect the computer again. Use `ortam up NAME@ID --recover CLAIM` with that exact claim. This boots the last confirmed disk, losing processes and any newer local recovery record.
-3. For an incompatible suspension, use a matching OS, CPU, accelerator, and QEMU. To abandon memory and keep only files, run `ortam up NAME@ID --recover` without a claim.
+1. Check `ps` and `$ORTAM_HOME/NAME.log` on the source. If suspension failed, fix storage and retry there. If a status write fails after login, the computer stays active and retries that write. For `unconfirmed`, login and clock checks continue. For `unsaved`, follow the retry message. Keep the home directory for any pending suspension.
+2. An unreachable runner may still execute. **Power it off and prevent restart before taking over a claim.** For an incompatible suspension, try a matching OS, CPU, accelerator, and QEMU first.
+3. To give up memory and keep the last confirmed disk, run `ortam inspect dev`, then `ortam recover dev TOKEN` using its `recovery` value. This also abandons any newer local recovery record. The token guards against a changed claim or suspension. It cannot prove a runner is dead.
+4. Recovery leaves a stopped computer. You can now `save`, `delete`, or pack even a disk that cannot boot. Use `ortam up dev` for a fresh boot. If the reply was lost, inspect again before doing anything else.
 
 Memory copies include credentials, application randomness, and sockets. Guest processes can run before Linux reseeding. Use fresh boots across identities. Reconnect external sessions after wake or fork.
 

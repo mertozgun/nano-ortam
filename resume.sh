@@ -99,9 +99,12 @@ cp -R "$ORTAM_STORE/env-three" "$d/isolate/"
 recovery() {
   ORTAM_STORE="$d/isolate" ORTAM_HOME="$d/recovery" "$bin" "$@"
 }
-claim=$(recovery inspect three | python3 -c 'import json,sys; print(json.load(sys.stdin)["claim"])')
-if recovery up three --recover;then exit 1;fi
-recovery up three --recover "$claim"
+claim=$(recovery inspect three | python3 -c 'import json,sys; print(json.load(sys.stdin)["recovery"])')
+if recovery recover three || recovery recover three stale; then exit 1;fi
+recovery recover three "$claim"
+recovery inspect three | python3 -c 'import json,sys; assert json.load(sys.stdin)["state"]=="stopped"'
+if recovery recover three "$claim"; then exit 1;fi
+recovery up three
 test "$(recovery exec three -- cat inherited)" = start
 test "$(recovery exec three -- cat branch)" = three
 recovery stop three
@@ -197,9 +200,12 @@ if PATH="$d/inject:$PATH" "$bin" fork dev broken 2>"$d/problem"; then exit 1;fi
 grep -q 'recover' "$d/problem"
 "$bin" inspect broken | python3 -c 'import json,sys; assert json.load(sys.stdin)["state"]=="claimed"'
 if "$bin" up broken || "$bin" delete broken; then exit 1;fi
-claim=$("$bin" inspect broken | python3 -c 'import json,sys; print(json.load(sys.stdin)["claim"])')
-if "$bin" up broken --recover;then exit 1;fi
-"$bin" up broken --recover "$claim"
+claim=$("$bin" inspect broken | python3 -c 'import json,sys; print(json.load(sys.stdin)["recovery"])')
+if "$bin" recover broken || "$bin" recover broken stale; then exit 1;fi
+"$bin" recover broken "$claim"
+"$bin" inspect broken | python3 -c 'import json,sys; assert json.load(sys.stdin)["state"]=="stopped"'
+if "$bin" recover broken "$claim"; then exit 1;fi
+"$bin" up broken
 test "$("$bin" exec broken -- cat branch)" = dev
 "$bin" delete broken
 if "$bin" up a --ephemeral --template-branch 2>"$d/error"; then exit 1; fi
@@ -385,12 +391,15 @@ if "$bin" run history -- sh -c 'echo changed >sequence'; then exit 1; fi
 "$bin" fork untouched earlier
 test "$("$bin" exec earlier -- cat sequence)" = 2
 "$bin" stop earlier
-"$bin" up history --recover
+claim=$("$bin" inspect history | python3 -c 'import json,sys; print(json.load(sys.stdin)["recovery"])')
+if "$bin" recover history stale; then exit 1; fi
+"$bin" recover history "$claim"
+"$bin" up history
 fresh=$("$bin" exec history -- cat /proc/sys/kernel/random/boot_id)
 test -n "$fresh" && test -n "$boot" && test "$fresh" != "$boot" || exit 1
 test "$("$bin" exec history -- cat sequence)" = 2
 "$bin" stop history
-if "$bin" up history --recover; then exit 1; fi
+if "$bin" recover history "$claim"; then exit 1; fi
 if [ -c /dev/kvm ]; then
   "$bin" up online --memory 768 --internet --cpus 1
   "$bin" exec online -- sh -ec 'test -d /sys/bus/virtio/drivers/virtio_balloon/virtio*'

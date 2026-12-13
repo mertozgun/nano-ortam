@@ -142,9 +142,12 @@ cp -R "$ORTAM_STORE/env-dev" "$d/isolate/"
 recovery() {
   ORTAM_STORE="$d/isolate" ORTAM_HOME="$d/recovery" "$bin" "$@"
 }
-claim=$(recovery inspect dev | python3 -c 'import json,sys; print(json.load(sys.stdin)["claim"])')
-if recovery up dev --recover;then exit 1;fi
-recovery up dev --recover "$claim"
+claim=$(recovery inspect dev | python3 -c 'import json,sys; print(json.load(sys.stdin)["recovery"])')
+if recovery recover dev || recovery recover dev stale; then exit 1;fi
+recovery recover dev "$claim"
+recovery inspect dev | python3 -c 'import json,sys; assert json.load(sys.stdin)["state"]=="stopped"'
+if recovery recover dev "$claim"; then exit 1;fi
+recovery up dev
 config recovery
 test "$(recovery exec dev -- cat /opt/proof)" = original
 test "$(recovery exec dev -- cat durable)" = committed

@@ -166,32 +166,26 @@ pub fn route(args: &[String]) -> Result<ExitCode> {
             ensure!(rows.iter().all(Result::is_ok), "incomplete pool listing");
             return Ok(ExitCode::SUCCESS);
         }
-        [cmd, ..] if matches!(cmd.as_str(), "ls" | "inspect" | "delete" | "fork") => {
+        [cmd, ..]
+            if matches!(
+                cmd.as_str(),
+                "ls" | "inspect" | "delete" | "fork" | "recover"
+            ) =>
+        {
             return session::dispatch(args, &hosts);
         }
         [cmd, ..] if cmd == "run" => place(&hosts, &realm, &Phase::Stopped, 1, 0)?[0],
-        [cmd, key, opts @ ..]
+        [cmd, key, ..]
             if matches!(
                 cmd.as_str(),
                 "up" | "exec" | "save" | "stop" | "suspend" | "__connect"
             ) =>
         {
             let head = Head::read(&store, key)?;
-            let recovery = cmd == "up" && opts.first().is_some_and(|s| s == "--recover");
-            if matches!(head.phase, Phase::Running { .. }) && !recovery {
+            if matches!(head.phase, Phase::Running { .. }) {
                 owner(&hosts, &head)?
             } else if cmd == "up" {
-                place(
-                    &hosts,
-                    &realm,
-                    if recovery {
-                        &Phase::Stopped
-                    } else {
-                        &head.phase
-                    },
-                    1,
-                    0,
-                )?[0]
+                place(&hosts, &realm, &head.phase, 1, 0)?[0]
             } else {
                 return session::dispatch(args, &[]);
             }

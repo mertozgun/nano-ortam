@@ -416,6 +416,13 @@ impl Head {
             _ => None,
         }
     }
+    pub fn recovery(&self) -> Option<String> {
+        match &self.phase {
+            Phase::Stopped => None,
+            Phase::Running { token, .. } => Some(token.clone()),
+            Phase::Suspended(_) => Some(format!("{}-{}", self.id, self.number())),
+        }
+    }
     pub fn runner(&self) -> Option<&str> {
         match &self.phase {
             Phase::Running { runner, .. } => runner.as_deref(),
@@ -509,14 +516,13 @@ impl Head {
             (manifest, self.config, state, self.id) =
                 serde_json::from_slice(&store.local_at(home)?.get(&pending)?)?;
         }
-        let load = if matches!(state, Phase::Suspended(_)) {
+        let load = if recover || matches!(state, Phase::Suspended(_)) {
             Load::Resume
         } else {
             Load::Boot
         };
         let mut disk = Disk::mapped(backend.clone(), manifest, dir, load)?;
         if recover && depth != 0 {
-            disk.ready();
             let history: Vec<_> = (0..depth).rev().collect();
             for batch in history.chunks(8) {
                 let records = batch
@@ -538,7 +544,6 @@ impl Head {
                     }
                 }
             }
-            disk.state.lock().unwrap().ready = false;
             disk.snapshot()?;
         }
         Ok((disk, state))

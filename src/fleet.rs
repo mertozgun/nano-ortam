@@ -142,7 +142,7 @@ pub fn route(args: &[String]) -> Result<ExitCode> {
             .into());
     }
     let Some(pool) = env::var_os("ORTAM_POOL") else {
-        return session::dispatch(args);
+        return session::dispatch(args, &[]);
     };
     let hosts: Vec<_> = pool.to_str().context("invalid pool")?.split(',').collect();
     for host in &hosts {
@@ -170,36 +170,8 @@ pub fn route(args: &[String]) -> Result<ExitCode> {
             ensure!(rows.iter().all(Result::is_ok), "incomplete pool listing");
             return Ok(ExitCode::SUCCESS);
         }
-        [cmd, ..] if cmd == "ls" || cmd == "inspect" => return session::dispatch(args),
-        [cmd, name, children @ ..] if cmd == "fork" => {
-            session::fork(&home, name, children, &hosts)?;
-            return Ok(ExitCode::SUCCESS);
-        }
-        [cmd, keys @ ..] if cmd == "delete" && !keys.is_empty() => {
-            for key in keys {
-                session::target(key)?;
-            }
-            for key in keys {
-                let (name, expected) = session::target(key)?;
-                let head = Head::read(&store, name)?;
-                if head.state().is_none() {
-                    continue;
-                }
-                ensure!(
-                    expected.is_none_or(|id| id == head.id),
-                    "{name} has been replaced"
-                );
-                if matches!(head.phase, Phase::Running { .. }) {
-                    apply(
-                        owner(&hosts, &head)?,
-                        &realm,
-                        &[cmd.clone(), format!("{name}@{}", head.id)],
-                    )?;
-                } else {
-                    head.delete(&store)?;
-                }
-            }
-            return Ok(ExitCode::SUCCESS);
+        [cmd, ..] if matches!(cmd.as_str(), "ls" | "inspect" | "delete" | "fork") => {
+            return session::dispatch(args, &hosts);
         }
         [cmd, ..] if cmd == "run" => place(&hosts, &realm, &Phase::Stopped, 1, 0)?[0],
         [cmd, key, opts @ ..]
@@ -225,7 +197,7 @@ pub fn route(args: &[String]) -> Result<ExitCode> {
                     0,
                 )?[0]
             } else {
-                return session::dispatch(args);
+                return session::dispatch(args, &[]);
             }
         }
         _ => anyhow::bail!("{}", session::HELP),

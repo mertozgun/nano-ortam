@@ -279,7 +279,7 @@ fn capture(home: &Path, name: &str) -> Result<String> {
     Ok(reply["Captured ".len()..].to_owned())
 }
 
-pub fn fork(home: &Path, name: &str, args: &[String], pool: &[&str]) -> Result<()> {
+fn fork(home: &Path, name: &str, args: &[String], pool: &[&str]) -> Result<()> {
     use rayon::prelude::*;
     let (children, network) = branches(name, args)?;
     let backend = Backend::new(home, false)?;
@@ -717,7 +717,7 @@ pub fn tty(args: &[String]) -> bool {
         && std::io::stdin().is_terminal()
 }
 
-pub fn dispatch(args: &[String]) -> Result<ExitCode> {
+pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
     match args {
         [cmd, name, opts @ ..] if cmd == "run" => {
             let discard = opts.first().is_some_and(|s| s == "--discard");
@@ -774,24 +774,37 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
                 .iter()
                 .map(|arg| target(arg))
                 .collect::<Result<Vec<_>>>()?;
-            for (name, expected) in targets {
-                let check = |id: &str| -> Result<()> {
-                    ensure!(expected.is_none_or(|e| e == id), "{name} has been replaced");
-                    Ok(())
+            for ((name, expected), key) in targets.into_iter().zip(names) {
+                let _guard = if pool.is_empty() {
+                    if let Some(vm) = local(&home, key)? {
+                        request(&vm, "delete", name, "Deleted ")?;
+                        continue;
+                    }
+                    let guard = lock(&home, name)?;
+                    guard
+                        .try_lock()
+                        .context("stop the computer before deleting")?;
+                    Some(guard)
+                } else {
+                    None
                 };
-                if let Some(vm) = local(&home, name)? {
-                    check(&vm.id)?;
-                    request(&vm, "delete", name, "Deleted ")?;
+                let head = disk::Head::read(&store, name)?;
+                if head.state().is_none() {
                     continue;
                 }
-                let lock = lock(&home, name)?;
-                lock.try_lock()
-                    .context("stop the computer before deleting")?;
-                let head = disk::Head::read(&store, name)?;
-                if head.state().is_some() {
-                    check(&head.id)?;
+                ensure!(
+                    expected.is_none_or(|id| id == head.id),
+                    "{name} has been replaced"
+                );
+                if !pool.is_empty() && head.claim().is_some() {
+                    fleet::apply(
+                        fleet::owner(pool, &head)?,
+                        &store.identity()?,
+                        &[cmd.clone(), format!("{name}@{}", head.id)],
+                    )?;
+                } else {
+                    head.delete(&store)?;
                 }
-                head.delete(&store)?;
             }
         }
         [cmd] if cmd == "ps" || cmd == "__probe" => {
@@ -821,7 +834,7 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
         [cmd, name] if cmd == "__capture" => {
             write!(std::io::stdout(), "{}", capture(&home()?, name)?)?
         }
-        [cmd, name, children @ ..] if cmd == "fork" => fork(&home()?, name, children, &[])?,
+        [cmd, name, children @ ..] if cmd == "fork" => fork(&home()?, name, children, pool)?,
         [cmd, name, opts @ ..] if cmd == "up" => {
             let home = home()?;
             if let Some(vm) = local(&home, name)? {

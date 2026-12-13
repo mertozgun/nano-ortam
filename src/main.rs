@@ -162,16 +162,14 @@ fn sync_clock(dir: &Path, live: &Live) -> Result<bool> {
     if !done || start.elapsed() < Duration::from_secs(2) {
         return Ok(done);
     }
+    let verify = Instant::now();
     let reference = (now + start.elapsed()).as_secs();
-    probe_login(
-        dir,
-        &live.port,
-        &format!(
-            r#"n=$(/usr/bin/date +%s) && test "$n" -ge {} && test "$n" -le {}"#,
-            reference.saturating_sub(2),
-            reference + 2
-        ),
-    )
+    let check = format!(
+        r#"n=$(/usr/bin/date +%s) && test "$n" -ge {} && test "$n" -le {}"#,
+        reference.saturating_sub(1),
+        reference + 1
+    );
+    Ok(probe_login(dir, &live.port, &check)? && verify.elapsed() < Duration::from_secs(1))
 }
 
 fn confirm(dir: &Path, live: &mut Live) {

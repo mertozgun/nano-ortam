@@ -37,6 +37,7 @@ pub enum Status {
         dns: bool,
     },
     Running,
+    Stopping,
     Unsaved,
 }
 
@@ -46,6 +47,7 @@ impl std::fmt::Display for Status {
             Self::Starting => "starting",
             Self::Login | Self::Checking { .. } => "unconfirmed",
             Self::Running => "running",
+            Self::Stopping => "stopping",
             Self::Unsaved => "unsaved",
         })
     }
@@ -630,8 +632,10 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
         let mut release = false;
         let result = (|| -> Result<String> {
             disk.check()?;
-            if live.state == Status::Unsaved && !matches!(action, Control::Stop | Control::Delete) {
-                bail!("use stop to retry checkpoint")
+            if matches!(live.state, Status::Stopping | Status::Unsaved)
+                && !matches!(action, Control::Stop | Control::Delete)
+            {
+                bail!("shutdown incomplete, retry stop")
             }
             if !matches!(action, Control::Save(_)) {
                 published = None;
@@ -701,6 +705,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                 }
                 Control::Stop => {
                     if live.state != Status::Unsaved {
+                        live.state = Status::Stopping;
                         sync_guest(dir, &live, Some(&mut vm))?;
                         live.state = Status::Unsaved;
                         let _ = record(&live, &mut published);
@@ -918,7 +923,7 @@ pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
             ensure!(
                 matches!(
                     vm.state,
-                    Status::Running | Status::Login | Status::Checking { .. }
+                    Status::Running | Status::Login | Status::Checking { .. } | Status::Stopping
                 ),
                 "{name} is {}",
                 vm.state

@@ -182,6 +182,8 @@ test "$("$bin" run b --discard -- cat branch)" = b
 test "$("$bin" exec dev -- cat branch)" = dev
 test "$("$bin" exec c -- cat branch)" = c
 if "$bin" stop c; then exit 1; fi
+"$bin" ps >"$d/ps-out"
+if grep '^c[[:space:]].*running' "$d/ps-out"; then exit 1;fi
 for i in $(seq 1 30); do
   "$bin" ps >"$d/ps-out"
   if ! grep '^c[[:space:]]' "$d/ps-out" >/dev/null; then break; fi
@@ -236,6 +238,13 @@ if "$bin" stop dev --portable; then exit 1; fi
 if "$bin" suspend dev --portable; then exit 1; fi
 if "$bin" suspend dev --portable --portable; then exit 1; fi
 if "$bin" suspend dev base; then exit 1; fi
+wait_ready() {
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if "$bin" up "$1" 2>/dev/null; then return;fi
+    sleep 1
+  done
+  "$bin" up "$1"
+}
 check_clock() {
   guest=$("$bin" exec "${1:-dev}" -- date +%s)
   diff=$(($(date +%s) - guest))
@@ -321,16 +330,27 @@ GUEST
     sleep 7
     if "$bin" up nested; then exit 1;fi
     "$bin" exec nested -- sudo rm /usr/local/bin/systemctl
-    for _ in 1 2 3 4 5 6 7 8 9 10; do
-      if "$bin" up nested 2>/dev/null; then break;fi
-      sleep 1
-    done
-    "$bin" up nested
+    wait_ready nested
     "$bin" exec nested -- resolvectl default-route | grep -q ' no$'
     "$bin" exec nested -- sudo install -m755 /usr/bin/false /usr/local/bin/date
     "$bin" suspend nested
     if "$bin" up nested --internet; then exit 1; fi
     "$bin" exec nested -- resolvectl default-route | grep -q ' yes$'
+    "$bin" suspend copy
+    mkdir "$d/slow"
+    cat >"$d/slow/ssh" <<'SSH'
+#!/bin/sh
+case "$*" in
+  *"date -u -s @"*|*"/usr/bin/date +%s"*) if [ -f "$ORTAM_HOME/delay" ]; then sleep 3; fi ;;
+esac
+exec /usr/bin/ssh "$@"
+SSH
+    chmod 700 "$d/slow/ssh"
+    touch "$ORTAM_HOME/delay"
+    if PATH="$d/slow:$PATH" "$bin" up copy --offline; then exit 1; fi
+    rm "$ORTAM_HOME/delay"
+    wait_ready copy
+    check_clock copy
     "$bin" delete nested copy
     sessions=$("$bin" ps)
     test -z "$sessions"

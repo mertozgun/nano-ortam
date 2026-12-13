@@ -1329,6 +1329,27 @@ mod tests {
     }
 
     #[test]
+    fn paused_copy_is_local_and_parent_keeps_later_changes() -> Result<()> {
+        let (dir, backend, mut disk) = fixture()?;
+        let root = dir.path();
+        let pos = BLOCK as u64 - 2;
+        disk.write(pos, b"old!")?;
+        let count = || fs::read_dir(root.join("blocks")).unwrap().count();
+        let before = count();
+        let frozen = disk.frozen(root)?;
+        assert_eq!(count(), before);
+        disk.write(pos, b"new!")?;
+        assert_eq!(disk.save("parent", root)?, 2);
+        let mut branch = Disk::mapped(backend.clone(), frozen.store(&backend)?, root, Load::Resume)?;
+        let mut bytes = [0; 4];
+        branch.read(pos, &mut bytes)?;
+        assert_eq!(&bytes, b"old!");
+        Disk::open(backend, "parent", root)?.read(pos, &mut bytes)?;
+        assert_eq!(&bytes, b"new!");
+        Ok(())
+    }
+
+    #[test]
     fn saving_a_fork_preserves_writes_during_publication() -> Result<()> {
         let (dir, backend, mut parent) = fixture()?;
         let root = dir.path();

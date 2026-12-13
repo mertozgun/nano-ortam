@@ -36,8 +36,7 @@ sudo -n systemd-run --quiet --collect --unit=desktop --uid="$(id -u)" --working-
   websockify --web /usr/share/novnc --unix-target "$PWD/view" 127.0.0.1:6080 &
   bridge=$!
   cd "$HOME"
-  xterm -title Workspace -fa "DejaVu Sans Mono" -fs 14 -bg "#152333" -fg "#ebf2ff" -geometry 76x24+32+40 -e tmux new-session -A -s main &
-  openbox &
+  openbox --startup "xterm -title Workspace -fa \"DejaVu Sans Mono\" -fs 14 -bg \"#152333\" -fg \"#ebf2ff\" -geometry 76x24+32+40 -e tmux new-session -A -s main" &
   wait -n "$server" "$bridge" "$!"
 '
 for i in $(seq 1 150); do

@@ -477,7 +477,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
             {
                 let mut h = head.lock().unwrap();
                 h.config = original;
-                if let Some(failed) = h.suspend(&disk, home, *saved)? {
+                if let Some(failed) = h.suspend(&disk, home, *saved, false)? {
                     return Err(failed.context("wake refused, suspension unconfirmed"));
                 }
                 return Err(error.context("wake refused, suspension retained"));
@@ -644,7 +644,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                         )?;
                         let mut h = head.lock().unwrap();
                         disk.snapshot()?;
-                        let conflict = h.suspend(&disk, home, image)?;
+                        let conflict = h.suspend(&disk, home, image, true)?;
                         h.phase = Phase::Stopped;
                         Ok(conflict)
                     })?;

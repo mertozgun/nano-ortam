@@ -610,6 +610,7 @@ impl Head {
         disk: &Disk,
         home: &Path,
         image: crate::portable::Image,
+        can_continue: bool,
     ) -> Result<Option<anyhow::Error>> {
         let Phase::Running { token, .. } = &self.phase else {
             anyhow::bail!("missing claim")
@@ -623,10 +624,15 @@ impl Head {
             Phase::Suspended(Box::new(image)),
             &self.id,
         ))?;
-        let local = match store.local_at(home)?.put(&key, &data) {
+        let local = match store
+            .local_at(home)
+            .and_then(|pending| pending.put(&key, &data))
+        {
             Ok(()) => None,
-            Err(e) if e.is::<crate::store::Linked>() => Some(e),
-            Err(e) => return Err(e.context("cannot stage suspension")),
+            Err(e) if can_continue && !e.is::<crate::store::Linked>() => {
+                return Err(e.context("cannot stage suspension"));
+            }
+            Err(e) => Some(e),
         };
         if let Err(e) = store.put(&next, &data) {
             return Ok(Some(match local {

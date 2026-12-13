@@ -1,9 +1,18 @@
+import os,resource
 import sys,subprocess as sp,time,sqlite3,pathlib
 P=pathlib.Path
+def usage():
+    r=resource.getrusage(resource.RUSAGE_CHILDREN)
+    io={line.split(':')[0]:int(line.split()[1]) for line in P('/proc/self/io').read_text().splitlines()}
+    return [r.ru_utime+r.ru_stime,r.ru_majflt,io['read_bytes']/1048576,io['write_bytes']/1048576]
 def timed(label,fn):
+    measure=bool(os.getenv('MEASURE'))
+    if measure: before=usage()
     t=time.monotonic()
     value=fn()
     print('step',label,round(time.monotonic()-t,5),flush=True)
+    if measure:
+        print('usage',label,'cpu_sec major_faults read_mib write_mib',*(round(x-y,4) for x,y in zip(usage(),before)))
     return value
 def cmd(command):
     return sp.check_output(command,shell=True,stderr=sp.STDOUT)

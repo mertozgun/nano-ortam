@@ -6,7 +6,7 @@ import monitor
 clock = time.monotonic
 order = sys.argv[1]
 reverse = order == 'ephemeral-first'
-assert order in ('persistent-first', 'ephemeral-first') and os.environ['ORTAM_MEMFD'] == '1'
+assert order in ('persistent-first', 'ephemeral-first', 'calibrate') and os.environ['ORTAM_MEMFD'] == '1'
 root = P(tempfile.mkdtemp(dir='/tmp'))
 assert sp.check_output(['findmnt','-n','-o','FSTYPE','-T',root]).strip() in (b'ext4',b'xfs',b'btrfs')
 key = root/'key'
@@ -276,17 +276,44 @@ def forks(online):
     cli('stop','project')
     clean(set())
 
+def calibrate(program):
+    global mode,case
+    mode=program
+    case='repeat-'+mode
+    use(case,seed if mode!='native' else None)
+    if mode=='native':
+        shutil.copytree('kit',root/'dev')
+    else:
+        phase('boot',lambda:cli('up','dev','--internet','--from','tools',*(['--ephemeral'] if mode=='ephemeral' else [])))
+        backing(['dev'],True,'cold')
+    for i in range(1,5):
+        d=f'round{i}'
+        shell('dev',f'mkdir {d} && cp code.bundle click*.whl dev.py {d}/')
+        phase('before',os.sync)
+        result=phase('setup'+str(i),lambda:shell('dev',f'cd {d}; MEASURE=1 python3 dev.py setup'))
+        print(result)
+        print(shell('dev',f'cd {d} && grep -E "^(CC|CFLAGS) *=" z/Makefile'))
+    if mode!='native':
+        phase('stop',lambda:cli('stop','dev',*(['retained'] if mode=='ephemeral' else [])))
+        clean(set())
+    else:
+        shutil.rmtree(root/'dev')
+
 try:
     use('seed')
     case,mode='seed','ephemeral'
     phase('prepare',prepare)
     clean(set())
     seed=store
-    for count in [1,4]:
-        for program in ordered(['persistent','native','ephemeral']):
-            cold(count,program)
-    for online in ordered([False,True]):
-        forks(online)
+    if order=='calibrate':
+        for program in ['persistent','native','ephemeral']:
+            calibrate(program)
+    else:
+        for count in [1,4]:
+            for program in ordered(['persistent','native','ephemeral']):
+                cold(count,program)
+        for online in ordered([False,True]):
+            forks(online)
     assert not qemus() and not list(root.glob('*-home/.vm-*'))
     print('PASS')
 finally:

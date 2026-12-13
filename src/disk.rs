@@ -539,7 +539,7 @@ impl Head {
             return Ok(());
         }
         if pages.len() > MAX_PAGES || self.depth == MAX_DELTAS {
-            disk.update(None, |backend, m| self.publish(backend, m))?;
+            disk.update(|backend, m| self.publish(backend, m))?;
             return Ok(());
         }
         let mut data = vec![0; pages.len() * (PAGE + 4)];
@@ -580,7 +580,7 @@ impl Head {
     ) -> Result<(usize, String, Option<anyhow::Error>)> {
         let mut target = self.next()?;
         let mut conflict = None;
-        let count = disk.update(None, |backend, next| {
+        let count = disk.update(|backend, next| {
             if let Err(e) = self.publish(backend, next) {
                 target = format!("recovery-{}", id());
                 backend
@@ -591,14 +591,6 @@ impl Head {
             Ok(())
         })?;
         Ok((count, target, conflict))
-    }
-    pub fn save(&mut self, disk: &mut Disk, mut child: Head, dir: &Path) -> Result<usize> {
-        disk.update(Some(dir), |backend, manifest| {
-            child.config = self.config;
-            child.publish(backend, manifest)?;
-            self.publish(backend, manifest)
-                .context("copy saved, source revision unconfirmed")
-        })
     }
     pub fn suspend(
         &self,
@@ -635,17 +627,21 @@ impl Head {
     }
     pub fn advance(&mut self, disk: &Disk) -> Result<()> {
         let backend = &disk.work.backend;
-        self.check_claim(&backend.store)?;
+        let local = !backend.store.remote();
+        if local {
+            self.check_claim(&backend.store)?;
+        }
         self.publish(backend, &disk.saved.lock().unwrap())?;
-        self.check_claim(&backend.store)
+        if local {
+            self.check_claim(&backend.store)?;
+        }
+        Ok(())
     }
     fn check_claim(&self, store: &Store) -> Result<()> {
-        if !store.remote() {
-            let latest = store
-                .first(&self.directory)?
-                .map(|key| format!("{}/{key}", self.directory));
-            ensure!(latest == self.current(), "superseded claim");
-        }
+        let latest = store
+            .first(&self.directory)?
+            .map(|key| format!("{}/{key}", self.directory));
+        ensure!(latest == self.current(), "superseded claim");
         Ok(())
     }
 }
@@ -729,7 +725,7 @@ impl Disk {
     }
     pub fn commit(&mut self, mut head: Head) -> Result<()> {
         let key = head.next()?;
-        self.update(None, |backend, next| head.publish(backend,next))
+        self.update(|backend, next| head.publish(backend,next))
             .with_context(|| format!("commit of {key} unconfirmed, the command ran and may have committed; do not replay blindly"))?;
         Ok(())
     }
@@ -777,12 +773,10 @@ impl Disk {
 
     #[cfg(test)]
     pub fn save(&mut self, name: &str) -> Result<usize> {
-        self.update(None, |backend, next| {
-            backend.copy(name, next, Config::default())
-        })
+        self.update(|backend, next| backend.copy(name, next, Config::default()))
     }
     pub fn snapshot(&mut self) -> Result<Manifest> {
-        self.update(None, |_, _| Ok(()))?;
+        self.update(|_, _| Ok(()))?;
         Ok(self.saved.lock().unwrap().clone())
     }
     pub fn frozen(&self, dir: &Path) -> Result<Frame> {
@@ -808,30 +802,30 @@ impl Disk {
         })
     }
 
-    fn update(
-        &mut self,
-        scratch: Option<&Path>,
-        commit: impl FnOnce(&Backend, &Manifest) -> Result<()>,
-    ) -> Result<usize> {
+    pub fn save_copy(&self, mut child: Head, dir: &Path) -> Result<usize> {
+        let backend = &self.work.backend;
+        let mut frame = self.frozen(dir)?;
+        frame.upload(backend)?;
+        self.check()?;
+        {
+            let owner = self.live.as_ref().context("missing claim")?.lock().unwrap();
+            owner.check_claim(&backend.store)?;
+            child.config = owner.config;
+        }
+        child.publish(backend, &frame.manifest)?;
+        Ok(frame.changes.len())
+    }
+
+    fn update(&mut self, commit: impl FnOnce(&Backend, &Manifest) -> Result<()>) -> Result<usize> {
         let mut saved = self.saved.lock().unwrap();
         let backend = &self.work.backend;
-        let mut frame;
-        let uploaded = {
-            let mut state = self.state.lock().unwrap();
-            frame = self.frame(&saved, &state)?;
-            if let Some(dir) = scratch {
-                frame = frame.freeze(tempfile::tempfile_in(dir)?)?;
-            }
-            state.dirty.clear();
-            if scratch.is_some() {
-                drop(state);
-            }
-            frame.upload(backend)
-        };
-        let result = uploaded
-            .and_then(|_| self.check())
-            .and_then(|_| commit(backend, &frame.manifest));
-        if let Err(e) = result {
+        let mut state = self.state.lock().unwrap();
+        let mut frame = self.frame(&saved, &state)?;
+        frame.upload(backend)?;
+        self.check()?;
+        state.dirty.clear();
+        drop(state);
+        if let Err(e) = commit(backend, &frame.manifest) {
             self.state.lock().unwrap().dirty.extend(frame.changes);
             return Err(e);
         }
@@ -1044,15 +1038,9 @@ mod tests {
         disk.write(1, b"late")?;
         rival.advance(&disk)?;
         let basis = serde_json::to_vec(&*disk.saved.lock().unwrap())?;
-        let owner = disk.live.clone().unwrap();
         let rescue = Head::vacant(&backend.store, "rescue")?;
-        assert!(
-            owner
-                .lock()
-                .unwrap()
-                .save(&mut disk, rescue, dir.path())
-                .is_err()
-        );
+        assert!(disk.save_copy(rescue, dir.path()).is_err());
+        assert!(Head::vacant(&backend.store, "rescue").is_ok());
         assert_eq!(basis, serde_json::to_vec(&*disk.saved.lock().unwrap())?);
         assert!(disk.flush().is_err());
         assert!(disk.check().is_err());
@@ -1088,6 +1076,38 @@ mod tests {
     }
 
     #[test]
+    fn saving_live_files_does_not_replace_the_source_revision() -> Result<()> {
+        let (dir, backend, mut disk) = fixture()?;
+        let root = dir.path();
+        let mut parent = Head::read(&backend.store, "live")?;
+        parent.phase = Phase::Running {
+            token: id(),
+            runner: None,
+        };
+        parent.config.memory = 2048;
+        parent.advance(&disk)?;
+        disk.live = Some(Arc::new(Mutex::new(parent)));
+        disk.write(16, b"before")?;
+        disk.flush()?;
+        let revision = Head::read(&backend.store, "live")?.current();
+        let child = Head::vacant(&backend.store, "copy")?;
+        disk.save_copy(child, root)?;
+        assert_eq!(Head::read(&backend.store, "live")?.current(), revision);
+        disk.write(16, b"after!")?;
+        disk.flush()?;
+        let mut current = Head::read(&backend.store, "live")?;
+        let (mut original, _) = current.load(&backend, root, root, true)?;
+        let (mut copy, saved) = Disk::open(backend, "copy", root)?;
+        assert_eq!(saved.config.memory, 2048);
+        let mut buf = [0; 6];
+        original.read(16, &mut buf)?;
+        assert_eq!(&buf, b"after!");
+        copy.read(16, &mut buf)?;
+        assert_eq!(&buf, b"before");
+        Ok(())
+    }
+
+    #[test]
     fn exclusive_disk_publishes_without_a_scratch_copy() -> Result<()> {
         let (dir, backend, mut disk) = fixture()?;
         let root = dir.path();
@@ -1095,9 +1115,9 @@ mod tests {
         let unavailable = root.join("missing");
         let writer = disk.clone();
         assert!(disk.frozen(&unavailable).is_err());
-        let mut live = Head::read(&backend.store, "base")?;
+        disk.live = Some(Arc::new(Mutex::new(Head::read(&backend.store, "base")?)));
         let copy = Head::vacant(&backend.store, "busy")?;
-        assert!(live.save(&mut disk, copy, &unavailable).is_err());
+        assert!(disk.save_copy(copy, &unavailable).is_err());
         assert!(Head::vacant(&backend.store, "busy").is_ok());
         disk.save("done")?;
         drop(writer);
@@ -1454,13 +1474,13 @@ mod tests {
         let mut child = Disk::mapped(backend.clone(), parent.snapshot()?, root, Load::Resume)?;
         child.write(at, b"x")?;
         let mut writer = child.clone();
-        let rejected = child.update(None, |_, _| {
+        let rejected = child.update(|_, _| {
             writer.write(at + 1, b"y")?;
             anyhow::bail!("publication rejected")
         });
         assert!(rejected.is_err());
         assert_eq!(
-            child.update(None, |store, next| {
+            child.update(|store, next| {
                 std::thread::spawn(move || writer.write(at + 2, b"z"))
                     .join()
                     .unwrap()?;

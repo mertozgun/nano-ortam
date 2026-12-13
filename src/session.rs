@@ -655,7 +655,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                 ensure!(!stopped, "use stop to retry checkpoint");
                 let child = disk::Head::vacant(&backend.store, &save)?;
                 checked(ssh(dir, &live.port).arg("sync").stdin(Stdio::null()))?;
-                return head.lock().unwrap().save(&mut disk, child, home);
+                return disk.save_copy(child, dir);
             }
             let mut owner = head.lock().unwrap();
             owner.phase = Phase::Stopped;

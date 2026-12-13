@@ -4,8 +4,14 @@ import json, os, secrets, shutil, subprocess as sp, sys, tempfile, time
 from pathlib import Path as P
 
 root=P(tempfile.mkdtemp(dir='/tmp'))
-threading.Thread(target=monitor.monitor,args=(root,),daemon=True).start()
-atexit.register(monitor.logs,root)
+scratch=P(os.getenv('SCRATCH',root))
+def filesystem(d):
+    return sp.check_output(['findmnt','-n','-o','FSTYPE','-T',str(d)]).decode().strip()
+assert filesystem(root) in ('ext4','xfs','btrfs')
+assert 'SCRATCH' not in os.environ or filesystem(scratch)=='tmpfs'
+print('Encrypted store filesystem',filesystem(root),'home filesystem',filesystem(scratch))
+threading.Thread(target=monitor.monitor,args=(scratch,),daemon=True).start()
+atexit.register(monitor.logs,scratch)
 key=root/'key'
 key.write_text(secrets.token_hex(32))
 os.environ['ORTAM_KEY_FILE']=str(key)
@@ -17,7 +23,7 @@ def use(label,program):
     global store,binary
     binary=program
     store=root/label
-    os.environ.update(ORTAM_HOME=str(root/(label+'-home')),ORTAM_STORE=str(store))
+    os.environ.update(ORTAM_HOME=str(scratch/(label+'-home')),ORTAM_STORE=str(store))
 
 def run(*a,**kw):
     return sp.check_output([binary,*a],timeout=240,**kw)

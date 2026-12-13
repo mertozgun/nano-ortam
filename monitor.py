@@ -9,9 +9,9 @@ def sample(root):
         'cpu':list(map(int,P('/proc/stat').read_text().splitlines()[0].split()[1:])),
         'pressure':{k:pressure(k) for k in ['cpu','io','memory']},
         'mem_kib':{l.split(':')[0]:int(l.split()[1]) for l in P('/proc/meminfo').read_text().splitlines() if l.startswith(('MemAvailable','Dirty','Writeback','SwapFree','Cached:'))}}
-    for d in ['/tmp','/mnt']:
+    for d in ['/tmp','/mnt',str(root)]:
         s=os.statvfs(d)
-        result[d]=[s.f_bavail*s.f_frsize,s.f_ffree]
+        result['home' if d==str(root) else d]=[s.f_bavail*s.f_frsize,s.f_ffree]
     files={}
     for path in root.glob('*-home/.vm-*/*'):
         try:

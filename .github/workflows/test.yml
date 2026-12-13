@@ -12,9 +12,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { variant: old, counts: '8', label: fresh-old }
-          - { variant: new, counts: '8', label: fresh-new }
-          - { variant: old, counts: '1,4,8', label: series-old }
+          - { variant: new, counts: '8', label: tmpfs-new }
     env:
       COUNTS: ${{ matrix.counts }}
       BINARY: ${{ matrix.variant }}
@@ -46,6 +44,11 @@ jobs:
           sha256sum new
           df -hT /tmp /mnt
           lsblk -o NAME,TYPE,SIZE,FSTYPE,MOUNTPOINT
+          test "$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)" -gt 13631488
+          test "$(df --output=avail -k /tmp | tail -1)" -gt 20971520
+          export SCRATCH=$(mktemp -d /dev/shm/w.XXXXXXXX)
+          sudo mount -t tmpfs -o size=11G,mode=700,uid=$(id -u),gid=$(id -g) tmpfs "$SCRATCH"
+          df -hT /tmp "$SCRATCH"
           python3 -u persistent.py "./$BINARY"
           df -hT /tmp /mnt
           python3 summary.py results.jsonl

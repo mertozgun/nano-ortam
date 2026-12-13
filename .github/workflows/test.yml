@@ -1,4 +1,4 @@
-name: v0.16 repeat setup
+name: Ordinary durable forks
 on:
   push:
     branches: [compare17]
@@ -8,6 +8,10 @@ jobs:
   compare:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        order: [old-first, new-first]
     env:
       ORTAM_MEMFD: 1
     steps:
@@ -20,16 +24,26 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils libnbd-bin python3-cryptography genisoimage fuse3 libcurl4-openssl-dev
           sh image.sh
-          curl -fsSL --retry 3 https://github.com/mertozgun/nano-ortam/releases/download/v0.16.0/ortam-linux-x86_64 -o ramvm
-          echo "3a9b2d786d4315d86c75df268b8ba5bb00c5f5c78b7a95e49fec81d051bcb888  ramvm" | sha256sum -c
-          chmod +x ramvm
+          rustc --version
+          for pair in old:41a6ab986963314862471f3a1b22e4edb6ae8ebf new:c822189537b1d7d3759a4098a39dae085b8107bf; do
+            name=${pair%:*}
+            sha=${pair#*:}
+            git fetch --no-tags --depth=1 https://github.com/mertozgun/nano-ortam.git "$sha"
+            test "$(git rev-parse FETCH_HEAD)" = "$sha"
+            mkdir "$RUNNER_TEMP/$name"
+            git archive "$sha" | tar -xf - -C "$RUNNER_TEMP/$name"
+            cmp Cargo.lock "$RUNNER_TEMP/$name/Cargo.lock"
+            cargo build --locked --release --manifest-path "$RUNNER_TEMP/$name/Cargo.toml"
+            cp "$RUNNER_TEMP/$name/target/release/ortam" "ramvm-$name"
+            sha256sum "ramvm-$name"
+          done
           git clone -q --single-branch -b v1.3.1 https://github.com/madler/zlib src-z
           test "$(git -C src-z rev-parse HEAD)" = 51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf
           mkdir kit
           git -C src-z bundle create ../kit/code.bundle HEAD refs/tags/v1.3.1
           python3 -m pip download --only-binary=:all: --no-deps --dest kit click==8.1.8
           echo '63c132bbbed01578a06712a2d1f497bb62d9c1c0d329b7903a866228027263b2  kit/click-8.1.8-py3-none-any.whl' | sha256sum -c
-          cp dev.py kit/
+          cp dev.py echo.py kit/
           tar -cf kit.tar -C kit .
           lscpu | head -23
           free -m
@@ -37,10 +51,11 @@ jobs:
           lsblk -o NAME,TYPE,SIZE,FSTYPE,MOUNTPOINT
           test "$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)" -gt 10000000
           test "$(df --output=avail -k /tmp | tail -1)" -gt 15000000
-          python3 -u compare.py calibrate
+          python3 -u durable.py ${{ matrix.order }}
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: calibrate
+          name: ${{ matrix.order }}
+          retention-days: 1
           path: results*.jsonl
           if-no-files-found: error

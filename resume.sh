@@ -291,7 +291,7 @@ for n in 2 3 4 5; do
     fi
     grep -q claim "$d/other" "$d/ready"
   else
-    "$bin" up dev >"$d/ready" 2>&1 || { cat "$d/ready"; exit 1; }
+    ORTAM_RUNNER=source "$bin" up dev >"$d/ready" 2>&1 || { cat "$d/ready"; exit 1; }
   fi
   cat "$log"
   if [ "$n" -ge 4 ] && [ "$(uname)" = Linux ]; then
@@ -341,6 +341,7 @@ test -f "$record"
 if ORTAM_HOME="$d/rival" "$bin" up dev; then exit 1; fi
 "$bin" up dev
 test ! -e "$record"
+"$bin" inspect dev | python3 -c 'import json,sys; assert json.load(sys.stdin)["runner"] == "source"'
 test "$(ask)" = "${first% *} 6"
 "$bin" save dev final
 "$bin" stop dev

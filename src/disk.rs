@@ -602,7 +602,7 @@ impl Head {
     }
     pub fn suspend(
         &self,
-        disk: &mut Disk,
+        disk: &Disk,
         home: &Path,
         image: crate::portable::Image,
     ) -> Result<Option<anyhow::Error>> {
@@ -611,32 +611,27 @@ impl Head {
         };
         let next = self.next()?;
         let key = format!("pending/{token}");
-        let mut unconfirmed = None;
-        disk.update(None, |backend, manifest| {
-            let data = serde_json::to_vec(&(
-                manifest,
-                self.config,
-                Phase::Suspended(Box::new(image)),
-                &self.id,
-            ))?;
-            let local = backend.store.local_at(home)?.put(&key, &data);
-            if let Err(e) = &local
-                && !e.is::<crate::store::Linked>()
-            {
-                return local.context("cannot stage suspension");
-            }
-            if let Err(e) = backend.store.put(&next, &data) {
-                unconfirmed = Some(match local {
-                    Ok(()) => e.context("retry up on this runner"),
-                    Err(error) => e.context(format!("local recovery uncertain: {error:#}")),
-                });
-            } else {
-                self.retire(&backend.store);
-                let _ = fs::remove_file(home.join(key));
-            }
-            Ok(())
-        })?;
-        Ok(unconfirmed)
+        let store = &disk.work.backend.store;
+        let data = serde_json::to_vec(&(
+            &*disk.saved.lock().unwrap(),
+            self.config,
+            Phase::Suspended(Box::new(image)),
+            &self.id,
+        ))?;
+        let local = match store.local_at(home)?.put(&key, &data) {
+            Ok(()) => None,
+            Err(e) if e.is::<crate::store::Linked>() => Some(e),
+            Err(e) => return Err(e.context("cannot stage suspension")),
+        };
+        if let Err(e) = store.put(&next, &data) {
+            return Ok(Some(match local {
+                None => e.context("retry up on this runner"),
+                Some(error) => e.context(format!("local recovery uncertain: {error:#}")),
+            }));
+        }
+        self.retire(store);
+        let _ = fs::remove_file(home.join(key));
+        Ok(None)
     }
     pub fn advance(&mut self, disk: &Disk) -> Result<()> {
         let backend = &disk.work.backend;

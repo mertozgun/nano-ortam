@@ -373,16 +373,16 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
     let backend = Backend::new(home, false)?;
     let mut head = disk::Head::read(&backend.store, key)?;
     let recover = args.first().is_some_and(|s| s == "--recover");
-    let config = if recover {
+    if recover {
         ensure!(
             args.len() <= 2 && args.get(1).map(String::as_str) == head.claim(),
             "missing or stale claim. Fence the runner, inspect {name} and use up {name} --recover CLAIM"
         );
-        head.config
-    } else {
-        configure(head.config, args)?
-    };
-    let mut live = Live::new(config);
+    }
+    let mut runner = env::var("ORTAM_RUNNER").ok();
+    if !recover && runner.is_none() {
+        runner = head.runner().map(str::to_owned);
+    }
     let (_alias, tmp) = workspace(home)?;
     let dir = tmp.path();
     let pending = head
@@ -394,6 +394,12 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
     } else {
         (Disk::open(backend.clone(), "base", dir)?.0, Phase::Stopped)
     };
+    let config = if recover {
+        head.config
+    } else {
+        configure(head.config, args)?
+    };
+    let mut live = Live::new(config);
     live.id = head.id.clone();
     let (image, source) = if let Phase::Suspended(saved) = phase {
         ensure!(
@@ -442,7 +448,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
         let mut h = head.lock().unwrap();
         h.phase = Phase::Running {
             token: disk::id(),
-            runner: env::var("ORTAM_RUNNER").ok(),
+            runner,
         };
         h.advance(&disk)?;
         if let Some(record) = pending {
@@ -458,9 +464,9 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
             {
                 let mut h = head.lock().unwrap();
                 h.config = original;
-                h.phase = Phase::Suspended(saved);
-                h.advance(&disk)
-                    .context("could not restore suspension after refused wake")?;
+                if let Some(failed) = h.suspend(&disk, home, *saved)? {
+                    return Err(failed.context("wake refused, suspension unconfirmed"));
+                }
                 return Err(error.context("wake refused, suspension retained"));
             }
             return Err(error.context(format!("starting {name}")));
@@ -609,7 +615,8 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                     }
                     let image = prepare(frame)?;
                     let mut h = head.lock().unwrap();
-                    conflict = h.suspend(&mut disk, home, image)?;
+                    disk.snapshot()?;
+                    conflict = h.suspend(&disk, home, image)?;
                     h.phase = Phase::Stopped;
                     Ok(None)
                 })?;

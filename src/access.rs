@@ -15,6 +15,7 @@ cat > "$tmp"
 test "$(wc -c < "$tmp")" = "$2" || { echo 'incomplete write' >&2; exit 1; }
 if test -f "$1" && ! test -L "$1"; then chmod --reference="$1" -- "$tmp"; fi
 mv -fT -- "$tmp" "$1"
+sync -f -- "$1"
 "#;
 
 const SHELL: &str = "if command -v tmux >/dev/null; then exec tmux new-session -A -s main; fi

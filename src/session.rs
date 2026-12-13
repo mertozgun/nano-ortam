@@ -13,6 +13,7 @@ use std::{
         process::CommandExt,
     },
     path::PathBuf,
+    sync::{Arc, Mutex},
 };
 pub const HELP: &str = "ortam up NAME [--from SAVE] [--memory MiB] [--cpus N] [--internet]
 ortam exec NAME [--tty] -- COMMAND ... | exec NAME
@@ -390,10 +391,10 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
     let head = disk::Head::read(&backend.store, name)?;
     let origin = head.base(base)?;
     let mut image = None;
-    let mut saved_disk = None;
-    if head.current().is_some() || recover {
-        let (manifest, phase) = head.load(&backend, home, recover)?;
-        saved_disk = Some(manifest);
+    let tmp = workspace(home)?;
+    let dir = tmp.path();
+    let mut disk = if head.current().is_some() || recover {
+        let (disk, phase) = head.load(&backend, home, dir, recover)?;
         if let Phase::Suspended(saved) = phase {
             ensure!(
                 args.is_empty(),
@@ -402,20 +403,17 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             (live.memory, live.cpus, internet) = saved.config;
             image = Some(saved);
         }
-    }
-    let mut head = (!live.ephemeral).then_some(head);
-    let base = origin.as_str();
+        disk
+    } else {
+        Disk::open(backend.clone(), &origin, dir, branch.is_some())?
+    };
+    let head = (!live.ephemeral).then(|| Arc::new(Mutex::new(head)));
+    disk.live = head.clone();
     ensure!(
         (512..=65536).contains(&live.memory) && (1..=64).contains(&live.cpus),
         "expected 512–65536 MiB and 1–64 CPUs"
     );
-    let interval = env::var("ORTAM_AUTOSAVE_SECS")
-        .unwrap_or_else(|_| "300".into())
-        .parse::<u64>()?;
-    let tmp = workspace(home)?;
-    let dir = tmp.path();
     live.dir = dir.into();
-    let mut checkpoint = base.to_owned();
     let record = |live: &Live| -> Result<()> {
         let mut temp = tempfile::NamedTempFile::new_in(home)?;
         serde_json::to_writer(temp.as_file_mut(), live)?;
@@ -429,19 +427,6 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             || !env::var("ORTAM_STORE")?.starts_with("s3://"),
         "live sessions require long-lived S3 credentials"
     );
-    let mut disk = match saved_disk {
-        Some(manifest) => Disk::mapped(
-            backend.clone(),
-            manifest,
-            dir,
-            if image.is_some() {
-                disk::Load::Resume
-            } else {
-                disk::Load::Boot
-            },
-        )?,
-        None => Disk::open(backend.clone(), base, home, branch.is_some())?,
-    };
     let ram = backend.for_memory();
     let mut memory = image.map(|img| img.stage(&ram, dir)).transpose()?;
     if let Some(saved) = &branch {
@@ -458,10 +443,10 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
     listener.set_nonblocking(true)?;
     let machine = portable::machine()?;
     let claim = || -> Result<()> {
-        if let Some(h) = head.as_mut() {
+        if let Some(h) = &head {
+            let mut h = h.lock().unwrap();
             h.phase = Phase::Running(disk::id());
             h.advance(&disk)?;
-            checkpoint = h.current().unwrap();
         }
         Ok(())
     };
@@ -498,7 +483,6 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             String::new()
         }
     );
-    let mut last = Instant::now();
     let mut io = Some(io);
     let mut stopped = false;
     let mut shutdown_requested = false;
@@ -525,10 +509,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         });
         if let Err(e) = healthy {
             let _ = fs::remove_file(registry);
-            if checkpoint.contains('/') {
-                bail!("session failed: {e:#}. Unsaved changes were lost")
-            }
-            bail!("session failed: {e:#}. Restart from {}", checkpoint)
+            bail!("session failed: {e:#}. Check the last confirmed disk flush before recovery")
         }
         if exited && live.ephemeral && !shutdown_requested {
             fs::remove_file(&registry)?;
@@ -595,13 +576,8 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                 continue;
             }
             (action.to_owned(), target.to_owned())
-        } else if !live.ephemeral
-            && (exited || (!stopped && interval != 0 && last.elapsed().as_secs() >= interval))
-        {
-            (
-                (if stopped { "stop" } else { "save" }).to_owned(),
-                name.to_owned(),
-            )
+        } else if !live.ephemeral && exited {
+            ("stop".to_owned(), name.to_owned())
         } else {
             let mut control = [PollFd::new(&listener, PollFlags::IN)];
             let timeout = Timespec {
@@ -619,6 +595,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         let automatic = client.is_none() || action == "commit";
         let stop = action == "stop" || action == "commit" || suspend;
         let mut conflict = None;
+        let mut checkpoint = String::new();
         let mut freezing = false;
         let mut result = (|| -> Result<usize> {
             disk.check()?;
@@ -631,13 +608,19 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                     "fork needs a persistent computer without internet"
                 );
                 let path = home.join(format!(".fork-{save}"));
-                fs::write(
-                    path.join("config"),
-                    serde_json::to_vec(&(live.memory, live.cpus, &checkpoint))?,
-                )?;
-                fs::write(path.join("disk"), disk.fingerprint()?)?;
                 freezing = true;
                 return resume::freeze(dir, true, || {
+                    let basis = head
+                        .as_ref()
+                        .context("missing computer")?
+                        .lock()
+                        .unwrap()
+                        .basis();
+                    fs::write(
+                        path.join("config"),
+                        serde_json::to_vec(&(live.memory, live.cpus, basis))?,
+                    )?;
+                    fs::write(path.join("disk"), disk.fingerprint()?)?;
                     disk.capture(&path)?;
                     copy_machine(dir, &path, false)?;
                     Ok(0)
@@ -663,10 +646,9 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                         memory.as_mut(),
                         &machine,
                     )?;
-                    conflict = head
-                        .as_ref()
-                        .context("missing computer")?
-                        .suspend(&mut disk, home, img)?;
+                    let mut h = head.as_ref().context("missing computer")?.lock().unwrap();
+                    conflict = h.suspend(&mut disk, home, img)?;
+                    h.phase = Phase::Stopped;
                     Ok(0)
                 });
             }
@@ -690,16 +672,20 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                 ensure!(!stopped, "use stop to retry checkpoint");
                 checked(ssh(dir, &live.port).arg("sync").stdin(Stdio::null()))?;
             }
-            if stop && let Some(h) = head.as_mut() {
+            let mut owner = head.as_ref().map(|h| h.lock().unwrap());
+            if stop && let Some(h) = owner.as_mut() {
                 h.phase = Phase::Stopped;
             }
             let result = if automatic {
-                head.as_mut()
+                owner
+                    .as_mut()
                     .context("missing computer")?
                     .checkpoint(&mut disk, home)
             } else {
-                disk.save(&save, home)
-                    .map(|count| (count, save.clone(), None))
+                disk.save(&save, home).map(|count| {
+                    let failed = owner.as_mut().and_then(|h| h.advance(&disk).err());
+                    (count, save.clone(), failed)
+                })
             };
             let (count, target, failed) = result.with_context(|| {
                 if stopped {
@@ -723,34 +709,22 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             live.state = "unconfirmed".into();
             let _ = record(&live);
         }
-        let publish = result.is_ok() && action != "fork";
-        if publish || client.is_none() {
-            last = Instant::now();
-        }
         let done = stop && result.is_ok();
-        let mut response = match result {
+        let response = match result {
             Ok(_) if action == "fork" => format!("Captured {name}, parent {}", live.state),
             Ok(_) if suspend => match conflict {
                 Some(e) => format!("Error: suspension unconfirmed: {e:#}"),
                 None => format!("Suspended {name}"),
             },
-            Ok(n) if automatic => match conflict {
+            Ok(n) => match conflict {
                 Some(e) => format!(
                     "Error: saved as {checkpoint}, latest revision of {name} unconfirmed: {e:#}"
                 ),
-                None => format!("Committed {name} ({n} touched blocks)"),
+                None if automatic => format!("Committed {name} ({n} touched blocks)"),
+                None => format!("Saved {save} ({n} changed blocks)"),
             },
-            Ok(n) => format!("Saved {save} ({n} changed blocks)"),
             Err(e) => format!("Error: {e:#}"),
         };
-        if publish
-            && !automatic
-            && !suspend
-            && let Some(h) = &mut head
-            && let Err(e) = h.advance(&disk)
-        {
-            response = format!("Error: {response}. Latest revision of {name} unconfirmed: {e:#}");
-        }
         let reply = |response: String, release: Option<fs::File>| {
             drop(release);
             let _ = writeln!(std::io::stderr(), "{response}");

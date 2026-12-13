@@ -17,6 +17,9 @@ use std::{
 };
 
 const BLOCK: usize = 2 << 20;
+const PAGE: usize = 4096;
+const MAX_PAGES: usize = 4096;
+const MAX_DELTAS: u8 = 128;
 const MAX_BLOCKS: usize = 65536;
 
 pub fn id() -> String {
@@ -140,6 +143,7 @@ struct Slot {
 }
 
 struct Working {
+    dir: PathBuf,
     file: File,
     slots: Vec<Mutex<Slot>>,
     fault: OnceLock<String>,
@@ -178,6 +182,7 @@ impl Working {
 }
 #[derive(Default)]
 struct State {
+    pending: BTreeSet<usize>,
     inherited: BTreeMap<usize, Arc<File>>,
     dirty: BTreeSet<usize>,
     hot: BTreeSet<usize>,
@@ -190,6 +195,7 @@ impl State {
 }
 #[derive(Clone)]
 pub struct Disk {
+    pub live: Option<Arc<Mutex<Head>>>,
     work: Arc<Working>,
     state: Arc<Mutex<State>>,
     saved: Arc<Mutex<Manifest>>,
@@ -202,6 +208,7 @@ pub enum Phase {
 }
 
 pub struct Head {
+    depth: u8,
     pub phase: Phase,
     directory: String,
     revision: u64,
@@ -222,6 +229,7 @@ impl Head {
         };
         Ok(Self {
             directory,
+            depth: 0,
             revision,
             phase: Phase::Stopped,
         })
@@ -243,23 +251,116 @@ impl Head {
             .context("revision limit reached")?;
         Ok(format!("{}/{next:020}", self.directory))
     }
-    pub fn load(&self, backend: &Backend, home: &Path, recover: bool) -> Result<(Manifest, Phase)> {
-        let key = self.current().context("no computer to recover")?;
-        let (disk, state): (Manifest, Phase) = serde_json::from_slice(&backend.store.get(&key)?)?;
+    pub fn basis(&self) -> String {
+        self.key(self.depth)
+    }
+    fn key(&self, back: u8) -> String {
+        format!("{}/{:020}", self.directory, self.revision + u64::from(back))
+    }
+    pub fn load(
+        &self,
+        backend: &Backend,
+        home: &Path,
+        dir: &Path,
+        recover: bool,
+    ) -> Result<(Disk, Phase)> {
+        let store = &backend.store;
+        let latest = store.get(&self.current().context("no computer to recover")?)?;
+        let depth = match latest.as_slice() {
+            [0, n @ 1..=MAX_DELTAS, ..] => *n,
+            _ => 0,
+        };
+        ensure!(
+            self.revision < u64::MAX - u64::from(depth),
+            "invalid revision chain"
+        );
+        let (mut manifest, mut state): (Manifest, Phase) = if depth == 0 {
+            serde_json::from_slice(&latest)?
+        } else {
+            serde_json::from_slice(&store.get(&self.key(depth))?)?
+        };
+        ensure!(
+            depth == 0 || matches!(state, Phase::Running(_)),
+            "unexpected delta"
+        );
         if recover {
             ensure!(!matches!(state, Phase::Stopped), "computer already stopped");
-            return Ok((disk, Phase::Stopped));
-        }
-        if let Phase::Running(token) = state {
+            state = Phase::Stopped;
+        } else if let Phase::Running(token) = state {
             let pending = format!("pending/{token}");
-            if home.join(&pending).try_exists()? {
-                return Ok(serde_json::from_slice(
-                    &backend.store.pending(home).get(&pending)?,
-                )?);
+            ensure!(
+                home.join(&pending).try_exists()?,
+                "computer already claimed; fence the runner before disk recovery"
+            );
+            (manifest, state) = serde_json::from_slice(&store.pending(home).get(&pending)?)?;
+        }
+        let load = if matches!(state, Phase::Suspended(_)) {
+            Load::Resume
+        } else {
+            Load::Boot
+        };
+        let mut disk = Disk::mapped(backend.clone(), manifest, dir, load)?;
+        if recover && depth != 0 {
+            let history: Vec<_> = (0..depth).rev().collect();
+            for batch in history.chunks(8) {
+                let records = batch
+                    .par_iter()
+                    .map(|&back| {
+                        if back == 0 {
+                            Ok(latest.clone())
+                        } else {
+                            store.get(&self.key(back))
+                        }
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                for (&back, data) in batch.iter().zip(records) {
+                    ensure!(data.starts_with(&[0, depth - back]), "broken disk history");
+                    let bytes = zstd::bulk::decompress(&data[2..], MAX_PAGES * (PAGE + 4))?;
+                    ensure!(
+                        !bytes.is_empty() && bytes.len().is_multiple_of(PAGE + 4),
+                        "invalid disk delta"
+                    );
+                    for part in bytes.as_chunks::<{ PAGE + 4 }>().0 {
+                        let offset =
+                            u64::from(u32::from_be_bytes(part[..4].try_into()?)) * PAGE as u64;
+                        ensure!(offset < disk.size(), "invalid page");
+                        disk.write(offset, &part[4..])?;
+                    }
+                }
             }
-            anyhow::bail!("computer already claimed; fence the runner before disk recovery")
+            disk.snapshot(dir)?;
         }
         Ok((disk, state))
+    }
+    fn flush(&mut self, disk: &mut Disk) -> Result<()> {
+        if !matches!(self.phase, Phase::Running(_)) {
+            return Ok(());
+        }
+        let pages = std::mem::take(&mut disk.state.lock().unwrap().pending);
+        if pages.is_empty() {
+            return Ok(());
+        }
+        if pages.len() > MAX_PAGES || self.depth == MAX_DELTAS {
+            let dir = disk.work.dir.clone();
+            disk.update(&dir, |backend, m| self.publish(backend, m))?;
+            return Ok(());
+        }
+        let mut data = vec![0; pages.len() * (PAGE + 4)];
+        for (page, part) in pages
+            .into_iter()
+            .zip(data.as_chunks_mut::<{ PAGE + 4 }>().0)
+        {
+            part[..4].copy_from_slice(&(page as u32).to_be_bytes());
+            disk.work
+                .file
+                .read_exact_at(&mut part[4..], (page * PAGE) as u64)?;
+        }
+        let mut record = vec![0, self.depth + 1];
+        zstd::stream::copy_encode(data.as_slice(), &mut record, 1)?;
+        disk.work.backend.store.put(&self.next()?, &record)?;
+        self.revision -= 1;
+        self.depth += 1;
+        Ok(())
     }
     fn publish(&mut self, backend: &Backend, manifest: &Manifest) -> Result<()> {
         backend.store.put(
@@ -267,6 +368,7 @@ impl Head {
             &serde_json::to_vec(&(manifest, &self.phase))?,
         )?;
         self.revision -= 1;
+        self.depth = 0;
         Ok(())
     }
     pub fn checkpoint(
@@ -367,12 +469,12 @@ impl Disk {
         let head = Head::read(&backend.store, name)?;
         let base = head.base(from)?;
         let disk = if head.current().is_some() {
-            let (m, state) = head.load(&backend, dir, false)?;
+            let (disk, state) = head.load(&backend, dir, dir, false)?;
             ensure!(
                 matches!(state, Phase::Stopped),
                 "computer suspended; use up"
             );
-            Self::mapped(backend, m, dir, Load::Boot)?
+            disk
         } else {
             Self::open(backend, &base, dir, false)?
         };
@@ -403,6 +505,7 @@ impl Disk {
         let file = tempfile::tempfile_in(dir)?;
         file.set_len((n * BLOCK) as u64)?;
         let work = Arc::new(Working {
+            dir: dir.into(),
             file,
             slots: m
                 .blocks
@@ -440,6 +543,7 @@ impl Disk {
         }
         Ok(Self {
             work,
+            live: None,
             state: Arc::new(Mutex::new(state)),
             saved: Arc::new(Mutex::new(m)),
         })
@@ -628,6 +732,11 @@ impl Disk {
         operation(&self.work.file, &state).inspect_err(|error| self.fault(error))?;
         if write {
             state.dirty.extend(low..high);
+            if self.live.is_some() && state.pending.len() <= MAX_PAGES && len != 0 {
+                state
+                    .pending
+                    .extend((start / PAGE..end.div_ceil(PAGE)).take(MAX_PAGES + 1));
+            }
         }
         Ok(())
     }
@@ -679,7 +788,15 @@ impl Device for Disk {
         })
     }
     fn flush(&mut self) -> Result<()> {
-        self.transfer(0, 0, false, |f, _| Ok(f.sync_data()?))
+        if let Some(head) = self.live.clone() {
+            self.check()?;
+            head.lock()
+                .unwrap()
+                .flush(self)
+                .inspect_err(|e| self.fault(e))
+        } else {
+            self.transfer(0, 0, false, |f, _| Ok(f.sync_data()?))
+        }
     }
 }
 
@@ -701,6 +818,67 @@ mod tests {
         backend.import("base", &file)?;
         let disk = Disk::open(backend.clone(), "base", root, false)?;
         Ok((dir, backend, disk))
+    }
+
+    #[test]
+    fn only_flushed_pages_survive_loss_of_the_runner() -> Result<()> {
+        let (dir, backend, mut disk) = fixture()?;
+        let root = dir.path();
+        let mut head = Head::read(&backend.store, "live")?;
+        head.phase = Phase::Running(id());
+        head.advance(&disk)?;
+        disk.live = Some(Arc::new(Mutex::new(head)));
+        let revision = || Head::read(&backend.store, "live");
+        let before = revision()?.current();
+        disk.flush()?;
+        assert_eq!(before, revision()?.current());
+        for byte in 0..=MAX_DELTAS {
+            disk.write((BLOCK - 1) as u64, &[byte, byte])?;
+            disk.flush()?;
+        }
+        let base = revision()?.current();
+        assert_eq!(
+            base,
+            Some(disk.live.as_ref().unwrap().lock().unwrap().basis())
+        );
+        disk.write(10, b"ack")?;
+        disk.write(11, b"bc")?;
+        disk.flush()?;
+        disk.write(10, b"bad")?;
+        let durable = revision()?;
+        assert!(durable.load(&backend, root, root, false).is_err());
+        let recover = || durable.load(&backend, root, root, true);
+        let (mut other, _) = recover()?;
+        let mut data = [0; 3];
+        other.read(10, &mut data)?;
+        assert_eq!(&data, b"abc");
+        other.read((BLOCK - 1) as u64, &mut data[..2])?;
+        assert_eq!(data[..2], [MAX_DELTAS; 2]);
+        let key = durable.current().unwrap();
+        fs::remove_file(root.join(key))?;
+        assert!(recover().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_conflicting_flush_fails_closed() -> Result<()> {
+        let (dir, backend, mut disk) = fixture()?;
+        let root = dir.path();
+        let mut head = Head::read(&backend.store, "live")?;
+        head.phase = Phase::Running(id());
+        head.advance(&disk)?;
+        let mut rival = Head::read(&backend.store, "live")?;
+        disk.live = Some(Arc::new(Mutex::new(head)));
+        disk.write(1, b"late")?;
+        rival.advance(&disk)?;
+        assert!(disk.flush().is_err());
+        assert!(disk.check().is_err());
+        assert_eq!(
+            Head::read(&backend.store, "live")?.current(),
+            rival.current()
+        );
+        assert!(disk.save("wrong", root).is_err());
+        Ok(())
     }
 
     #[cfg(target_os = "linux")]

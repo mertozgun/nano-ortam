@@ -19,7 +19,7 @@ trap cleanup EXIT
 mkdir "$ORTAM_STORE"
 openssl rand -hex 32 >"$ORTAM_KEY_FILE"
 "$bin" import base "$image"
-ORTAM_AUTOSAVE_SECS=4 "$bin" up dev --internet
+"$bin" up dev --internet
 printf 'binary\000data\377' >"$d/bytes"
 path="-a user's file"
 "$bin" write dev "$path" <"$d/bytes"
@@ -79,12 +79,9 @@ test "$(cat "$d/live")" = changed
 revisions() {
   find "$ORTAM_STORE" -type f -path '*/env-dev/[0-9]*' | wc -l
 }
-target=$(($(revisions) + 2))
-for i in $(seq 1 30); do
-  if [ "$(revisions)" -ge "$target" ]; then break; fi
-  test "$i" -lt 30
-  sleep 1
-done
+before=$(revisions)
+"$bin" exec dev -- sh -ec 'echo committed > durable; sync'
+test "$(revisions)" -gt "$before"
 test "$("$bin" saves)" = base
 status=0
 if ORTAM_HOME="$d/read" "$bin" run dev -- true; then exit 1; fi
@@ -96,6 +93,7 @@ recovery() {
 }
 recovery up dev --recover
 test "$(recovery exec dev -- cat /opt/proof)" = original
+test "$(recovery exec dev -- cat durable)" = committed
 recovery stop dev
 "$bin" save dev point
 marker=$(ORTAM_HOME="$d/read" "$bin" run --from point -- sh -ec 'cat /opt/proof; exit 42') || status=$?
@@ -154,7 +152,7 @@ test "$("$bin" exec dev -- cat note)" = later
 "$bin" up earlier
 test "$("$bin" exec earlier -- cat note)" = divergent
 "$bin" exec earlier -- sh -ec 'echo proof > pending; sync'
-for path in env-earlier saves; do
+for path in blocks saves; do
   mv "$ORTAM_STORE/$path" "$d/$path"
   touch "$ORTAM_STORE/$path"
 done
@@ -162,7 +160,7 @@ if "$bin" stop earlier 2>"$d/problem"; then exit 1; fi
 grep -q 'retry ortam stop earlier' "$d/problem"
 "$bin" ps | grep '^earlier[[:space:]].*unsaved'
 test -z "$(find "$ORTAM_HOME" -name memory)"
-for path in env-earlier saves; do
+for path in blocks saves; do
   unlink "$ORTAM_STORE/$path"
   mv "$d/$path" "$ORTAM_STORE/$path"
 done
@@ -191,7 +189,7 @@ code=0
 "$bin" exec build -- sh -ec 'echo partial > note; exit 42' || code=$?
 test "$code" = 42
 test "$("$bin" exec build -- cat note)" = partial
-test "$(find "$ORTAM_STORE/env-build" -type f | wc -l)" -eq 3
+test "$(find "$ORTAM_STORE/env-build" -type f | wc -l)" -gt 3
 "$bin" stop build
 ORTAM_HOME="$d/a" "$bin" run build -- sh -ec 'test "$(cat note)" = partial'
 for home in "$d/a" "$d/b"; do

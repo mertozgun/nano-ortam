@@ -17,7 +17,6 @@ cleanup() {
 trap cleanup EXIT
 openssl rand -hex 32 >"$ORTAM_KEY_FILE"
 "$bin" import base "$image"
-export ORTAM_MEMFD=1
 "$bin" up dev
 if [ -c /dev/kvm ]; then
   "$bin" exec dev -- sh -ec 'test -d /sys/bus/virtio/drivers/virtio_balloon/virtio*'
@@ -79,10 +78,9 @@ home = pathlib.Path(sys.argv[1])
 def ram(name):
     return pathlib.Path(json.loads((home / (name + ".live")).read_text())["dir"]) / "memory"
 assert os.readlink(os.readlink(ram("dev"))) == "/memfd:ortam-ram (deleted)"
-assert all(os.readlink(ram(n)) == "pages/memory" for n in ("one","two","three"))
+assert all(os.readlink(os.readlink(ram(n))) == "/memfd:ortam-ram (deleted)" for n in ("one","two","three"))
 PYTHON
 fi
-unset ORTAM_MEMFD
 test "$("$bin" ls)" = "$(printf 'base\ndev\none\nthree\ntwo')"
 for vm in one two three; do
   test "$(ask "$vm")" = "${first% *} 2"
@@ -297,11 +295,12 @@ for n in 2 3 4 5; do
   cat "$log"
   if [ "$n" -ge 4 ] && [ "$(uname)" = Linux ]; then
     bytes=$(sed -n 's/.*[,] \([0-9]*\) compressed RAM bytes fetched/\1/p' "$log")
-    test "$bytes" -lt 167772160
+    test "$bytes" -ge 167772160
   fi
   test "$(ask)" = "${first% *} $n"
   test "$("$bin" exec dev -- cat sequence)" = "$n"
   "$bin" exec dev -- cmp before /proc/sys/kernel/random/boot_id
+  test "$("$bin" exec dev -- cat /proc/sys/kernel/tainted)" = 0
   check_clock
 done
 mkdir -p "$ORTAM_HOME/pending"

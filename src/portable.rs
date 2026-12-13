@@ -1,5 +1,5 @@
 use super::*;
-use crate::disk::{self, Backend, Disk, Manifest};
+use crate::disk::{self, Backend, Manifest};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
@@ -54,7 +54,7 @@ pub fn machine() -> Result<String> {
 }
 
 impl Image {
-    pub fn stage(self, backend: &Backend, dir: &Path, memory: u32) -> Result<Option<Memory>> {
+    pub fn stage(self, backend: &Backend, dir: &Path, memory: u32) -> Result<Manifest> {
         ensure!(
             self.version == 1 && self.machine == machine()?,
             "incompatible QEMU or CPU, choose a matching runner or use up --recover for disk only"
@@ -73,20 +73,11 @@ impl Image {
                 ensure!(len <= LIMIT, "oversized {file}");
                 Ok(())
             })?;
-        let lazy = self.memory.lazy();
-        let ram = Disk::mapped(backend.clone(), self.memory, dir, disk::Load::Memory)?;
-        ensure!(ram.size() == u64::from(memory) << 20, "wrong RAM size");
-        lazy.then(|| Memory::open(dir, ram)).transpose()
+        self.memory.restore(backend, &dir.join("memory"), memory)?;
+        Ok(self.memory)
     }
-    pub fn capture(dir: &Path, mapped: Option<&Memory>, restart: bool) -> Result<disk::Frame> {
-        if let Some(m) = mapped {
-            fs::File::options()
-                .read(true)
-                .write(true)
-                .open(dir.join("memory"))?
-                .sync_all()?;
-            return m.disk.frozen(dir);
-        }
+
+    pub fn capture(dir: &Path, restart: bool) -> Result<disk::Frame> {
         let path = dir.join("memory");
         #[cfg(target_os = "macos")]
         {
@@ -131,62 +122,5 @@ impl Image {
             memory,
             files,
         })
-    }
-}
-
-pub struct Memory {
-    disk: Disk,
-    mount: std::path::PathBuf,
-    child: Child,
-}
-impl Memory {
-    fn open(dir: &Path, disk: Disk) -> Result<Self> {
-        let mount = dir.join("pages");
-        fs::create_dir(&mount)?;
-        let socket = std::os::unix::net::UnixListener::bind(dir.join("ram.sock"))?;
-        let device = disk.clone();
-        std::thread::spawn(move || nbd::serve(socket, device.size(), device));
-        let child = clean(
-            Command::new("setpriv")
-                .current_dir(dir)
-                .args([
-                    "--pdeathsig",
-                    "TERM",
-                    "nbdfuse",
-                    "-C",
-                    "1",
-                    "-o",
-                    "kernel_cache",
-                    "pages/memory",
-                    "--unix",
-                    "ram.sock",
-                ])
-                .stdout(Stdio::null()),
-        )
-        .spawn()?;
-        let mut memory = Self { disk, mount, child };
-        let started = Instant::now();
-        while !memory.mount.join("memory").exists() {
-            ensure!(
-                memory.child.try_wait()?.is_none() && started.elapsed() < Duration::from_secs(8),
-                "RAM mount failed, check nbdfuse and /dev/fuse"
-            );
-            sleep(Duration::from_millis(10));
-        }
-        std::os::unix::fs::symlink("pages/memory", dir.join("memory"))?;
-        Ok(memory)
-    }
-    pub fn ready(&self) {
-        self.disk.ready()
-    }
-    pub fn check(&self) -> Result<()> {
-        self.disk.check().context("RAM fault")
-    }
-}
-impl Drop for Memory {
-    fn drop(&mut self) {
-        let _ = clean(Command::new("fusermount3").arg("-uz").arg(&self.mount)).status();
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }

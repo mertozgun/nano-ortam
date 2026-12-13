@@ -431,16 +431,10 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
     );
     let ram = backend.for_memory();
     #[cfg(target_os = "linux")]
-    let mut backing = (image.as_ref().is_none_or(|i| !i.memory.lazy())
-        && env::var_os("ORTAM_MEMFD").as_deref() == Some("1".as_ref()))
-    .then(|| volatile_ram(dir))
-    .transpose()?;
-    let mut previous = image.as_ref().map(|i| i.memory.clone());
-    let restored = image.is_some();
-    let mut memory = match image {
-        Some(image) => image.stage(&ram, dir, live.config.memory)?,
-        None => None,
-    };
+    let mut backing = Some(volatile_ram(dir)?);
+    let mut previous = image
+        .map(|i| i.stage(&ram, dir, live.config.memory))
+        .transpose()?;
     let io = serve_disk(dir, &disk)?;
     let listener = UnixListener::bind(dir.join("control"))?;
     listener.set_nonblocking(true)?;
@@ -462,10 +456,6 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
 
     disk.check()?;
     disk.ready();
-    if let Some(m) = &memory {
-        m.check()?;
-        m.ready();
-    }
     record(&live)?;
     let status = if live.state == "running" {
         "Ready"
@@ -477,7 +467,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
         "{status} {name} in {:.2}s, {} compressed block bytes fetched{}",
         started.elapsed().as_secs_f64(),
         backend.bytes(),
-        if restored {
+        if previous.is_some() {
             format!(", {} compressed RAM bytes fetched", ram.bytes())
         } else {
             String::new()
@@ -491,12 +481,6 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
         let status = vm.0.try_wait()?;
         let exited = !stopped && status.is_some();
         let healthy = disk.check().and_then(|_| {
-            if !stopped
-                && status.is_none_or(|s| !s.success())
-                && let Some(m) = &memory
-            {
-                m.check()?;
-            }
             ensure!(status.is_none_or(|s| s.success()), "VM failed");
             if io.as_ref().is_some_and(|thread| thread.is_finished()) {
                 io.take()
@@ -605,7 +589,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                     portable::Image::prepare(&ram, dir, &live, frame, &machine, &mut previous)
                 };
                 let copy = resume::freeze(dir, !suspend, || {
-                    let frame = portable::Image::capture(dir, memory.as_ref(), !suspend)?;
+                    let frame = portable::Image::capture(dir, !suspend)?;
                     if !suspend {
                         return Ok(Some((frame, disk.frozen(dir)?)));
                     }
@@ -634,7 +618,6 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                     let _ = record(&live);
                 }
                 ensure!(vm.0.wait()?.success(), "guest failed");
-                memory = None;
                 #[cfg(target_os = "linux")]
                 backing.take();
                 let _ = fs::remove_file(dir.join("memory"));
@@ -698,7 +681,6 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
         };
         if done {
             drop(vm);
-            memory.take();
             let _ = fs::remove_file(registry);
             drop(tmp);
             reply(response, Some(guard));

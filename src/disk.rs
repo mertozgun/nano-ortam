@@ -37,9 +37,34 @@ pub struct Manifest {
 }
 
 impl Manifest {
-    pub fn lazy(&self) -> bool {
-        cfg!(target_os = "linux")
-            && (!self.hot.is_empty() || self.blocks.iter().flatten().count() > (384 << 20) / BLOCK)
+    fn size(&self) -> Result<u64> {
+        ensure!(
+            self.version == 2 && self.arch == std::env::consts::ARCH,
+            "incompatible checkpoint"
+        );
+        let n = self.blocks.len();
+        ensure!(
+            (1..=MAX_BLOCKS).contains(&n) && self.hot.iter().all(|&i| i < n),
+            "invalid block map"
+        );
+        for b in self.blocks.iter().flatten() {
+            ensure!(
+                b.len() == 64 && b.bytes().all(|v| v.is_ascii_hexdigit()),
+                "invalid block ID"
+            );
+        }
+        Ok((n * BLOCK) as u64)
+    }
+
+    pub fn restore(&self, backend: &Backend, path: &Path, memory: u32) -> Result<()> {
+        let size = self.size()?;
+        ensure!(size == u64::from(memory) << 20, "wrong RAM size");
+        let file = File::create(path)?;
+        file.set_len(size)?;
+        self.blocks
+            .par_iter()
+            .enumerate()
+            .try_for_each(|(i, block)| backend.load(&file, i, block))
     }
 }
 
@@ -99,6 +124,12 @@ impl Backend {
         let data = zstd::bulk::decompress(&bytes, BLOCK)?;
         ensure!(data.len() == BLOCK, "short disk block");
         Ok(data)
+    }
+    fn load(&self, file: &File, i: usize, block: &Option<String>) -> Result<()> {
+        if let Some(id) = block {
+            populate_empty_range(file, (i * BLOCK) as u64, &self.fetch(id)?)?;
+        }
+        Ok(())
     }
     fn upload(&self, file: &File, i: usize, known: Option<&str>) -> Result<Option<String>> {
         let mut data = vec![0; BLOCK];
@@ -239,10 +270,7 @@ impl Working {
     fn load(&self, i: usize) -> Result<()> {
         let mut slot = self.slots[i].lock().unwrap();
         if !slot.loaded {
-            if let Some(block) = &slot.stored {
-                let bytes = self.backend.fetch(block)?;
-                populate_empty_range(&self.file, (i * BLOCK) as u64, &bytes)?;
-            }
+            self.backend.load(&self.file, i, &slot.stored)?;
             slot.loaded = true;
         }
         Ok(())
@@ -693,7 +721,6 @@ pub fn pack(store: &Store, destination: &Path) -> Result<()> {
 pub enum Load {
     Boot,
     Resume,
-    Memory,
 }
 
 impl Disk {
@@ -735,28 +762,8 @@ impl Disk {
         Ok(())
     }
     pub fn mapped(backend: Backend, m: Manifest, dir: &Path, load: Load) -> Result<Self> {
-        ensure!(
-            m.version == 2 && m.arch == std::env::consts::ARCH,
-            "incompatible checkpoint"
-        );
-        let n = m.blocks.len();
-        ensure!(
-            (1..=MAX_BLOCKS).contains(&n) && m.hot.iter().all(|&i| i < n),
-            "invalid disk map"
-        );
-        for b in m.blocks.iter().flatten() {
-            ensure!(
-                b.len() == 64 && b.bytes().all(|v| v.is_ascii_hexdigit()),
-                "invalid block ID"
-            );
-        }
-        let direct = matches!(load, Load::Memory) && !m.lazy();
-        let file = if direct {
-            File::create(dir.join("memory"))?
-        } else {
-            tempfile::tempfile_in(dir)?
-        };
-        file.set_len((n * BLOCK) as u64)?;
+        let file = tempfile::tempfile_in(dir)?;
+        file.set_len(m.size()?)?;
         let work = Arc::new(Working {
             dir: dir.into(),
             file,
@@ -775,12 +782,7 @@ impl Disk {
         });
         let hot = m.hot.clone();
         let mut state = State::default();
-        if direct {
-            (0..n)
-                .into_par_iter()
-                .filter(|&i| m.blocks[i].is_some())
-                .try_for_each(|i| work.load(i))?;
-        } else if matches!(load, Load::Resume) {
+        if matches!(load, Load::Resume) {
             state.hot.extend(hot);
             state.ready = true;
         } else if !hot.is_empty() {
@@ -1242,43 +1244,28 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn first_ram_prefetch_counts_populated_blocks_and_respects_history() -> Result<()> {
+    fn ram_is_complete_before_running_even_when_only_one_block_is_hot() -> Result<()> {
         let (dir, backend, _) = fixture()?;
+        let root = dir.path();
+        let file = tempfile::tempfile_in(root)?;
+        file.set_len((3 * BLOCK) as u64)?;
+        file.write_all_at(b"hot", 0)?;
+        file.write_all_at(b"cold", (2 * BLOCK) as u64)?;
         let ram = backend.for_memory();
-        let file = tempfile::tempfile_in(dir.path())?;
-        file.set_len(BLOCK as u64)?;
-        file.write_all_at(b"page", 0)?;
-        let page = ram.image(&file)?;
-        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build()?;
-        let loaded = |count, hot| -> Result<Vec<usize>> {
-            let mut image = page.clone();
-            image.blocks = vec![page.blocks[0].clone(); count];
-            image.blocks.insert(0, None);
-            image.hot = hot;
-            pool.install(|| {
-                let disk = Disk::mapped(ram.clone(), image, dir.path(), Load::Memory)?;
-                while rayon::yield_now() == Some(rayon::Yield::Executed) {}
-                if count == 192 {
-                    let memory = File::open(dir.path().join("memory"))?;
-                    let mut buf = [0; 4];
-                    for i in 0..=count {
-                        memory.read_exact_at(&mut buf, (i * BLOCK) as u64)?;
-                        assert_eq!(&buf, if i == 0 { b"\0\0\0\0" } else { b"page" });
-                    }
-                    fs::remove_file(dir.path().join("memory"))?;
-                } else {
-                    assert!(!dir.path().join("memory").exists());
-                }
-                Ok((0..=count)
-                    .filter(|&i| disk.work.slots[i].lock().unwrap().loaded)
-                    .collect())
-            })
-        };
-        assert_eq!(loaded(192, vec![])?, (1..=192).collect::<Vec<_>>());
-        assert!(loaded(193, vec![])?.is_empty());
-        assert_eq!(loaded(2, vec![2])?, [2]);
+        let mut pages = ram.image(&file)?;
+        pages.hot = vec![0];
+        let path = root.join("memory");
+        let restore = || pages.restore(&ram, &path, 6);
+        assert!(pages.restore(&ram, &path, 8).is_err());
+        restore()?;
+        let read = fs::read(&path)?;
+        assert_eq!(&read[..3], b"hot");
+        assert!(read[BLOCK..2 * BLOCK].iter().all(|&b| b == 0));
+        assert_eq!(&read[2 * BLOCK..2 * BLOCK + 4], b"cold");
+        let cold = root.join("blocks").join(pages.blocks[2].as_ref().unwrap());
+        fs::write(cold, b"damaged")?;
+        assert!(restore().is_err());
         Ok(())
     }
 

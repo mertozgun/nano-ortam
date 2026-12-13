@@ -24,7 +24,7 @@ ortam save NAME COPY | stop NAME
 ortam suspend NAME | up NAME --recover
 ortam fork NAME [--internet | --offline] CHILD ...
 ortam run NAME [--discard] [--internet | --offline] -- COMMAND ...
-ortam import NAME IMAGE.qcow2 | ls";
+ortam ls | import NAME IMAGE.qcow2 | pack NEW_DIRECTORY";
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Live {
@@ -699,6 +699,9 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
                     .arg(&raw),
             )?;
             backend.import(name, &fs::File::open(raw)?)?;
+        }
+        [cmd, dir] if cmd == "pack" => {
+            disk::pack(&Store::open(&home()?, false)?, Path::new(dir))?;
         }
         [cmd] if cmd == "ls" => {
             let store = Store::open(&home()?, false)?;

@@ -8,7 +8,7 @@ use std::{
     collections::BTreeSet,
     fs::{self, File},
     io::Write,
-    os::unix::fs::FileExt,
+    os::unix::fs::{FileExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock,
@@ -367,7 +367,7 @@ impl Head {
         } else if let Phase::Running(token) = state {
             let pending = format!("pending/{token}");
             (manifest, self.config, state, self.id) =
-                serde_json::from_slice(&store.pending(home).get(&pending)?)?;
+                serde_json::from_slice(&store.local_at(home).get(&pending)?)?;
         }
         let load = if matches!(state, Phase::Suspended(_)) {
             Load::Resume
@@ -493,7 +493,7 @@ impl Head {
                 Phase::Suspended(Box::new(image)),
                 &self.id,
             ))?;
-            let local = backend.store.pending(home).put(&key, &data);
+            let local = backend.store.local_at(home).put(&key, &data);
             if let Err(e) = &local
                 && !e.is::<crate::store::Linked>()
             {
@@ -528,6 +528,67 @@ impl Head {
         Ok(())
     }
 }
+fn retained(store: &Store) -> Result<BTreeSet<String>> {
+    let mut keys = BTreeSet::new();
+    let names = store.computers()?;
+    ensure!(
+        !names.is_empty(),
+        "no computers found, check the source store"
+    );
+    for name in names {
+        let head = Head::read(store, &name)?;
+        if head.state().is_none() {
+            continue;
+        }
+        keys.insert(head.key(0));
+        let (disk, _, phase, _) = head
+            .snapshot()
+            .with_context(|| format!("cannot pack {name}"))?;
+        let mut blocks = |m: Manifest| {
+            keys.extend(
+                m.blocks
+                    .into_iter()
+                    .flatten()
+                    .map(|id| format!("blocks/{id}")),
+            )
+        };
+        blocks(disk);
+        if let Phase::Suspended(image) = phase {
+            blocks(image.memory);
+            keys.extend(image.files);
+        }
+    }
+    Ok(keys)
+}
+
+pub fn pack(store: &Store, destination: &Path) -> Result<()> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    let path = std::path::absolute(destination)?;
+    ensure!(!path.try_exists()?, "choose a new destination");
+    let parent = path.parent().context("missing parent directory")?;
+    let keys = retained(store)?;
+    let temp = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(parent)?;
+    let target = store.local_at(temp.path());
+    keys.par_iter().try_for_each(|key| {
+        let bytes = store.get(key)?;
+        if let Some(id) = key.strip_prefix("blocks/") {
+            ensure!(store.block_id(&bytes) == id, "invalid block {id}");
+        }
+        target.put(key, &bytes)
+    })?;
+    ensure!(retained(store)? == keys, "source changed during pack");
+    File::open(temp.path())?.sync_all()?;
+    renameat_with(CWD, temp.path(), CWD, &path, RenameFlags::NOREPLACE)?;
+    let _ = temp.keep();
+    File::open(parent)?
+        .sync_all()
+        .context("pack published but directory sync failed")?;
+    println!("{} objects", keys.len());
+    Ok(())
+}
+
 pub enum Load {
     Boot,
     Resume,
@@ -1261,6 +1322,36 @@ mod tests {
             reopened.read(at, &mut bytes)?;
             assert_eq!(&bytes, expected);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn pack_keeps_shared_blocks_and_rejects_missing_payloads() -> Result<()> {
+        let (dir, backend, mut disk) = fixture()?;
+        let root = dir.path();
+        let store = &backend.store;
+        let save = tempfile::tempdir()?;
+        let path = save.path().join("packed");
+        disk.save("shared", root)?;
+        Head::read(store, "base")?.delete(store)?;
+        disk.write(0, b"temporary")?;
+        disk.save("gone", root)?;
+        Head::read(store, "gone")?.delete(store)?;
+        let keys = retained(store)?;
+        assert_eq!(keys.len(), 2);
+        let block = keys.iter().find(|k| k.starts_with("blocks/")).unwrap();
+        let data = fs::read(root.join(block))?;
+        fs::remove_file(root.join(block))?;
+        assert!(pack(store, &path).is_err());
+        assert!(!path.exists());
+        fs::write(root.join(block), data)?;
+        pack(store, &path)?;
+        assert!(pack(store, &path).is_err());
+        let target = store.local_at(&path);
+        assert_eq!(target.computers()?, ["shared"]);
+        assert_eq!(retained(&target)?, keys);
+        assert_eq!(fs::read_dir(path.join("blocks"))?.count(), 1);
+        assert_eq!(target.get(block)?, store.get(block)?);
         Ok(())
     }
 

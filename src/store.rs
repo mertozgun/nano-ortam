@@ -96,7 +96,7 @@ impl Store {
         hex::encode(mac.finalize().into_bytes())
     }
 
-    pub fn pending(&self, home: &std::path::Path) -> Self {
+    pub fn local_at(&self, home: &std::path::Path) -> Self {
         Self {
             backend: Arc::new(Backend::Local(home.to_owned())),
             ..self.clone()

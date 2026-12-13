@@ -13,8 +13,8 @@ pub struct Image {
     pub balloon: bool,
     pub session: Option<String>,
     machine: String,
-    memory: Manifest,
-    files: [String; 4],
+    pub memory: Manifest,
+    pub files: [String; 4],
 }
 
 pub fn machine() -> Result<String> {

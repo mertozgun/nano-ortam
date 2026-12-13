@@ -323,6 +323,8 @@ test ! -w "$ORTAM_STORE/env-dev"
 chmod 700 "$ORTAM_STORE/env-dev"
 test -z "$("$bin" ps)"
 "$bin" ls | grep -Fx dev
+if "$bin" pack "$d/premature"; then exit 1;fi
+test ! -e "$d/premature"
 record=$(find "$ORTAM_HOME/pending" -type f)
 test -f "$record"
 if ORTAM_HOME="$d/rival" "$bin" up dev; then exit 1; fi
@@ -341,6 +343,17 @@ if "$bin" exec history -- cmp before /proc/sys/kernel/random/boot_id; then exit 
 "$bin" save history untouched
 boot=$("$bin" exec history -- cat /proc/sys/kernel/random/boot_id)
 "$bin" suspend history
+"$bin" inspect history >"$d/check-head"
+"$bin" ls >"$d/retained"
+"$bin" pack "$d/compact"
+if "$bin" pack "$d/compact"; then exit 1;fi
+export ORTAM_STORE="$d/compact" ORTAM_HOME="$d/clean"
+"$bin" ls | cmp "$d/retained" -
+"$bin" inspect history | cmp "$d/check-head" -
+"$bin" fork history nested
+test "$("$bin" exec nested -- cat /proc/sys/kernel/random/boot_id)" = "$boot"
+test "$("$bin" exec nested -- cat sequence)" = 2
+"$bin" delete nested
 if "$bin" run history -- sh -c 'echo changed >sequence'; then exit 1; fi
 "$bin" fork untouched earlier
 test "$("$bin" exec earlier -- cat sequence)" = 2

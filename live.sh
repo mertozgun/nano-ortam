@@ -112,7 +112,8 @@ with subprocess.Popen([sys.argv[1], 'preview', 'dev', '8123'], stdout=subprocess
 PYTHON
 test "$session" = "$("$bin" __connect dev)"
 if ORTAM_KEY_FILE="$d/missing" "$bin" ps; then exit 1; fi
-"$bin" ps | grep -E '^dev[[:space:]]768[[:space:]]1[[:space:]]running$'
+"$bin" ps >"$d/ps-out"
+grep -E '^dev[[:space:]]768[[:space:]]1[[:space:]]running$' "$d/ps-out"
 if [ -c /dev/kvm ] && [ "$(uname -s)" = Linux ]; then
   "$bin" exec dev -- sh -ec 'test -d /sys/bus/virtio/drivers/virtio_balloon/virtio*'
 fi
@@ -132,7 +133,8 @@ revisions() {
 before=$(revisions)
 "$bin" exec dev -- sh -ec 'echo committed > durable; sync'
 test "$(revisions)" != "$before"
-test "$("$bin" ls)" = "$(printf 'base\ndev')"
+names=$("$bin" ls)
+test "$names" = "$(printf 'base\ndev')"
 status=0
 if ORTAM_HOME="$d/read" "$bin" run dev -- true; then exit 1; fi
 mkdir "$d/isolate"
@@ -157,7 +159,8 @@ recovery stop dev
 marker=$(ORTAM_HOME="$d/read" "$bin" run point --discard -- sh -ec 'cat /opt/proof; exit 42') || status=$?
 test "$status" = 42
 test "$marker" = original
-"$bin" ls | grep -Fx "$(printf 'point')"
+"$bin" ls >"$d/ls-out"
+grep -Fx point "$d/ls-out"
 if "$bin" save dev point; then exit 1; fi
 if "$bin" stop dev point; then exit 1; fi
 "$bin" exec dev -- sh -c 'echo later > note'
@@ -189,7 +192,8 @@ cat "$d/error" >&2
 test "$a" = 0 && test "$b" = 42 || exit 1
 cmp "$d/input" "$d/output"
 grep -Fq "agent's result" "$d/error"
-test -z "$("$bin" ps)"
+sessions=$("$bin" ps)
+test -z "$sessions"
 code=0
 "$bin" run missing --discard -- true || code=$?
 test "$code" = 125
@@ -220,7 +224,8 @@ test "$("$bin" exec earlier -- cat note)" = divergent
 chmod 500 "$ORTAM_STORE/blocks"
 if "$bin" stop earlier 2>"$d/problem"; then exit 1; fi
 grep -q 'retry ortam stop earlier' "$d/problem"
-"$bin" ps | grep '^earlier[[:space:]].*unsaved'
+"$bin" ps >"$d/ps-out"
+grep '^earlier[[:space:]].*unsaved' "$d/ps-out"
 test -z "$(find "$ORTAM_HOME" -name memory)"
 chmod 700 "$ORTAM_STORE/blocks"
 "$bin" stop earlier 2>"$d/receipt"
@@ -253,7 +258,8 @@ test "$(find "$ORTAM_STORE/env-build" -type f | wc -l)" -gt 3
 "$bin" stop build
 ORTAM_HOME="$d/a" "$bin" run build -- sh -ec 'test "$(cat note)" = partial'
 for home in "$d/a" "$d/b"; do
-  test -z "$(ORTAM_HOME="$home" "$bin" ps)"
+  sessions=$(ORTAM_HOME="$home" "$bin" ps)
+  test -z "$sessions"
   test -z "$(find "$home" -name '.vm-*' -print)"
 done
 "$bin" delete "dev@$original"

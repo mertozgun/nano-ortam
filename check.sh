@@ -34,7 +34,8 @@ if "$bin" import ../escape "$image"; then exit 1; fi
 if "$bin" import base "$image"; then exit 1; fi
 openssl rand -hex 32 >"$d/other-key"
 if ORTAM_KEY_FILE="$d/other-key" "$bin" import other "$image"; then exit 1; fi
-test "$("$bin" ls)" = base
+names=$("$bin" ls)
+test "$names" = base
 test "$before" = "$(cksum <"$image")"
 if "$bin" base original -- true; then exit 1; fi
 if "$bin" up Mixed; then exit 1; fi
@@ -42,12 +43,14 @@ if "$bin" up dev --resumable; then exit 1; fi
 if "$bin" up dev --resume base; then exit 1; fi
 if "$bin" up dev --from ../escape; then exit 1; fi
 if "$bin" run --env build -- true; then exit 1; fi
-test -z "$("$bin" ps)"
+sessions=$("$bin" ps)
+test -z "$sessions"
 v="$(date +%s)-$$ agent's work"
 code=0
 "$bin" run project -- true || code=$?
 test "$code" = 125
-test "$("$bin" ls)" = base
+names=$("$bin" ls)
+test "$names" = base
 "$bin" save base project
 "$bin" run project -- sh -es -- "$v" <<'GUEST'
 echo "$1" >work
@@ -93,14 +96,16 @@ PYTHON
 )
 test "$(find "$ORTAM_STORE/env-project" -type f | wc -l)" -eq 3
 test "$("$bin" run project -- cat work)" = "$winner"
-test "$("$bin" ls)" = "$(printf 'base\nproject')"
+names=$("$bin" ls)
+test "$names" = "$(printf 'base\nproject')"
 id=$("$bin" inspect project | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
 mkdir "$d/unmounted"
 if ORTAM_STORE="$d/unmounted" "$bin" ls; then exit 1; fi
 if ORTAM_STORE="$d/unmounted" "$bin" delete "project@$id"; then exit 1; fi
 if "$bin" delete "project@$id" base project; then exit 1; fi
 "$bin" inspect "project@$id" >/dev/null
-test "$("$bin" ls)" = "$(printf 'base\nproject')"
+names=$("$bin" ls)
+test "$names" = "$(printf 'base\nproject')"
 
 if "$bin" up project --ephemeral; then exit 1; fi
 test -z "$(find "$ORTAM_HOME" -name '.vm-*')"

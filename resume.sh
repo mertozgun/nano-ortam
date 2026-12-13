@@ -82,7 +82,8 @@ assert os.readlink(os.readlink(ram("dev"))) == "/memfd:ortam-ram (deleted)"
 assert all(os.readlink(os.readlink(ram(n))) == "/memfd:ortam-ram (deleted)" for n in ("one","two","three"))
 PYTHON
 fi
-test "$("$bin" ls)" = "$(printf 'base\ndev\none\nthree\ntwo')"
+names=$("$bin" ls)
+test "$names" = "$(printf 'base\ndev\none\nthree\ntwo')"
 for vm in one two three; do
   test "$(ask "$vm")" = "${first% *} 2"
   test "$(ask "$vm")" = "${first% *} 3"
@@ -120,7 +121,8 @@ if PATH="$d/status:$PATH" "$bin" up two 2>"$d/problem"; then exit 1;fi
 grep -q 'runner status unconfirmed' "$d/problem"
 chmod 700 "$ORTAM_HOME"
 for i in $(seq 1 10); do
-  if "$bin" ps | grep '^two[[:space:]].*running'; then break; fi
+  "$bin" ps >"$d/ps-out"
+  if grep '^two[[:space:]].*running' "$d/ps-out"; then break; fi
   sleep 1
 done
 "$bin" up two
@@ -176,10 +178,12 @@ test "$("$bin" exec nested -- cat branch)" = a
 "$bin" delete nested a
 "$bin" exec b -- sudo systemd-run --quiet --on-active=1s --timer-property=AccuracySec=100ms systemctl poweroff
 for i in $(seq 1 30); do
-  if ! "$bin" ps | grep '^b[[:space:]]' >/dev/null; then break; fi
+  "$bin" ps >"$d/ps-out"
+  if ! grep '^b[[:space:]]' "$d/ps-out" >/dev/null; then break; fi
   sleep 1
 done
-if "$bin" ps | grep '^[ab][[:space:]]' >/dev/null; then exit 1; fi
+"$bin" ps >"$d/ps-out"
+if grep '^[ab][[:space:]]' "$d/ps-out" >/dev/null; then exit 1; fi
 "$bin" inspect b | python3 -c 'import json,sys; assert json.load(sys.stdin)["state"]=="stopped"'
 test "$("$bin" run b --discard -- cat branch)" = b
 "$bin" delete b
@@ -187,14 +191,16 @@ test "$("$bin" exec dev -- cat branch)" = dev
 test "$("$bin" exec c -- cat branch)" = c
 if "$bin" stop c; then exit 1; fi
 for i in $(seq 1 30); do
-  if ! "$bin" ps | grep '^c[[:space:]]' >/dev/null; then break; fi
+  "$bin" ps >"$d/ps-out"
+  if ! grep '^c[[:space:]]' "$d/ps-out" >/dev/null; then break; fi
   sleep 1
 done
 "$bin" inspect c | python3 -c 'import json,sys; assert json.load(sys.stdin)["state"]=="stopped"'
 "$bin" fork c result
 test "$("$bin" exec result -- cat branch)" = c
 "$bin" delete result c
-test "$("$bin" ls)" = "$before"
+names=$("$bin" ls)
+test "$names" = "$before"
 printf '%s\n' '#!/bin/sh' 'case "$*" in *RNDRESEEDCRNG*) exit 1;; esac' 'exec /usr/bin/ssh "$@"' >"$d/inject/ssh"
 if PATH="$d/inject:$PATH" "$bin" fork dev broken 2>"$d/problem"; then exit 1;fi
 grep -q 'recover' "$d/problem"
@@ -214,7 +220,8 @@ if "$bin" fork dev --from-template a; then exit 1; fi
 if "$bin" template dev; then exit 1; fi
 "$bin" exec dev -- sh -c 'echo changed > branch'
 "$bin" suspend dev
-test -z "$("$bin" ps)"
+sessions=$("$bin" ps)
+test -z "$sessions"
 "$bin" inspect dev >"$d/suspended"
 find "$ORTAM_STORE/pages" -type f | sort >"$d/files"
 if "$bin" fork dev two 2>"$d/conflict"; then exit 1; fi
@@ -229,7 +236,8 @@ test "$(ask a)" = "$(ask b)"
 "$bin" delete a b
 find "$ORTAM_STORE/pages" -type f | sort | cmp "$d/files" -
 "$bin" inspect dev | cmp "$d/suspended" -
-test "$("$bin" ls)" = "$before"
+names=$("$bin" ls)
+test "$names" = "$before"
 "$bin" up dev
 test "$("$bin" exec dev -- cat branch)" = changed
 if "$bin" stop dev --portable; then exit 1; fi
@@ -266,7 +274,8 @@ for n in 2 3 4 5; do
   "$bin" suspend dev
   if "$bin" run dev -- true; then exit 1; fi
   if "$bin" up dev --memory 768; then exit 1; fi
-  test -z "$("$bin" ps)"
+  sessions=$("$bin" ps)
+  test -z "$sessions"
   if "$bin" exec dev -- true; then exit 1; fi
   if [ "$n" = 2 ]; then
     "$bin" inspect dev >"$d/suspended"
@@ -296,7 +305,8 @@ GUEST
     "$bin" inspect copy | python3 -c 'import json,sys; assert json.load(sys.stdin)["config"]["internet"]'
     "$bin" inspect nested | python3 -c 'import json,sys; assert not json.load(sys.stdin)["config"]["internet"]'
     "$bin" delete nested copy
-    test -z "$("$bin" ps)"
+    sessions=$("$bin" ps)
+    test -z "$sessions"
     "$bin" inspect dev | cmp "$d/suspended" -
     if "$bin" inspect nested; then exit 1; fi
     openssl rand -hex 32 >"$d/wrong"
@@ -363,8 +373,10 @@ test "$("$bin" exec dev -- cat sequence)" = 5
 reject_publication
 test ! -w "$ORTAM_STORE/env-dev"
 chmod 700 "$ORTAM_STORE/env-dev"
-test -z "$("$bin" ps)"
-"$bin" ls | grep -Fx dev
+sessions=$("$bin" ps)
+test -z "$sessions"
+"$bin" ls >"$d/ls-out"
+grep -Fx dev "$d/ls-out"
 if "$bin" pack "$d/premature"; then exit 1;fi
 test ! -e "$d/premature"
 record=$(find "$ORTAM_HOME/pending" -type f)
@@ -392,7 +404,8 @@ boot=$("$bin" exec history -- cat /proc/sys/kernel/random/boot_id)
 "$bin" pack "$d/compact"
 if "$bin" pack "$d/compact"; then exit 1;fi
 export ORTAM_STORE="$d/compact" ORTAM_HOME="$d/clean"
-"$bin" ls | cmp "$d/retained" -
+"$bin" ls >"$d/ls-out"
+cmp "$d/retained" "$d/ls-out"
 "$bin" inspect history | cmp "$d/check-head" -
 "$bin" fork history nested
 test "$("$bin" exec nested -- cat /proc/sys/kernel/random/boot_id)" = "$boot"
@@ -416,7 +429,7 @@ if [ -c /dev/kvm ]; then
   "$bin" exec online -- sh -ec 'test -d /sys/bus/virtio/drivers/virtio_balloon/virtio*'
   proof online
   count=1
-  for save in fresh reclaimed; do
+  for _ in 1 2; do
     "$bin" suspend online
     "$bin" up online
     "$bin" exec online -- cmp before /proc/sys/kernel/random/boot_id

@@ -59,7 +59,8 @@ if "$bin" up Dev; then exit 1;fi
 if ORTAM_CONTROLLER=controller "$bin" --pool a,b up bypass; then exit 1;fi
 if ORTAM_CONTROLLER=controller "$bin" --host a up bypass; then exit 1;fi
 if (unset ORTAM_POOL; "$bin" --controller up missing);then exit 1;fi
-test "$(ORTAM_CONTROLLER=standalone "$bin" ls)" = base
+names=$(ORTAM_CONTROLLER=standalone "$bin" ls)
+test "$names" = base
 if "$bin" --controller __run dev;then exit 1;fi
 if WRONG=b "$bin" ps;then exit 1;fi
 if ORTAM_POOL=b WRONG=b "$bin" fork base misplaced;then exit 1;fi
@@ -143,10 +144,10 @@ if fetch; then exit 1;fi
 kill "$preview"
 wait "$preview" || true
 preview=
-export ORTAM_POOL=$(python3 -c 'print(",".join(["a","b"]+[f"h{i}" for i in range(98)]))')
+ORTAM_POOL=$(python3 -c 'print(",".join(["a","b"]+[f"h{i}" for i in range(98)]))')
 : >"$TRACE"
 pids=""
-for i in 1 2 3 4 5 6 7 8;do
+for _ in 1 2 3 4 5 6 7 8;do
   "$bin" up dev &
   pids="$pids $!"
 done
@@ -155,6 +156,8 @@ test "$(grep -c "'up' 'dev'" "$TRACE")" -eq 8
 test "$(cut -d' ' -f1 "$TRACE"|sort -u|wc -l)" -eq 1
 export ORTAM_POOL=a,b
 "$bin" delete dev disk
-test "$("$bin" ls)" = base
-test -z "$("$bin" ps)"
+names=$("$bin" ls)
+test "$names" = base
+sessions=$("$bin" ps)
+test -z "$sessions"
 echo PASS

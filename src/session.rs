@@ -755,16 +755,17 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
                 if disk::Head::read(&store, &name)?.state().is_none() {
                     continue;
                 }
-                println!("{name}");
+                writeln!(std::io::stdout(), "{name}")?;
             }
         }
         [cmd, name] if cmd == "inspect" => {
             let head = disk::Head::read(&Store::open(&home()?, false)?, name)?;
             let state = head.state().context("no such computer")?;
-            println!(
+            writeln!(
+                std::io::stdout(),
                 "{}",
                 serde_json::json!({"name":target(name)?.0,"state":state,"id":head.id,"config":head.config,"runner":head.runner(),"claim":head.claim(),"revision":head.number()})
-            );
+            )?;
         }
         [cmd, names @ ..] if cmd == "delete" && !names.is_empty() => {
             let home = home()?;
@@ -799,22 +800,27 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
                 Store::open(&home, false)?;
             }
             if cmd == "__probe" {
-                println!("{}", portable::machine()?);
+                writeln!(std::io::stdout(), "{}", portable::machine()?)?;
             }
             for entry in fs::read_dir(&home)? {
                 let file = entry?.file_name();
                 if let Some(name) = file.to_str().and_then(|v| v.strip_suffix(".live"))
                     && let Ok(vm) = current(&home, name)
                 {
-                    println!(
+                    writeln!(
+                        std::io::stdout(),
                         "{name}\t{}\t{}\t{}",
-                        vm.config.memory, vm.config.cpus, vm.state
-                    );
+                        vm.config.memory,
+                        vm.config.cpus,
+                        vm.state
+                    )?;
                 }
             }
         }
         [cmd, name, opts @ ..] if cmd == "__run" => serve(&home()?, name, opts)?,
-        [cmd, name] if cmd == "__capture" => print!("{}", capture(&home()?, name)?),
+        [cmd, name] if cmd == "__capture" => {
+            write!(std::io::stdout(), "{}", capture(&home()?, name)?)?
+        }
         [cmd, name, children @ ..] if cmd == "fork" => fork(&home()?, name, children, &[])?,
         [cmd, name, opts @ ..] if cmd == "up" => {
             let home = home()?;
@@ -845,7 +851,7 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
                     guest_command(&vm.dir, &vm.port, &opts[2..], tty(args))
                 }
                 ("__connect", []) => {
-                    println!("{id}");
+                    writeln!(std::io::stdout(), "{id}")?;
                     return Ok(ExitCode::SUCCESS);
                 }
                 ("__connect", [port, expected]) => {

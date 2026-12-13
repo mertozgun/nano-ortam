@@ -676,7 +676,7 @@ pub fn pack(store: &Store, destination: &Path) -> Result<()> {
     File::open(parent)?
         .sync_all()
         .context("pack published but directory sync failed")?;
-    println!("{} objects", keys.len());
+    writeln!(std::io::stdout(), "{} objects", keys.len())?;
     Ok(())
 }
 

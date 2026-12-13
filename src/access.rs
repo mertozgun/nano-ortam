@@ -2,7 +2,7 @@ use crate::fleet;
 use anyhow::{Result, bail, ensure};
 use std::{
     env,
-    io::{self, IsTerminal, Seek},
+    io::{self, IsTerminal, Seek, Write},
     net::{Shutdown, TcpListener},
     process::{Command, ExitCode, Stdio},
     sync::Arc,
@@ -79,11 +79,12 @@ fn preview(name: &str, port: &str) -> Result<ExitCode> {
         "invalid preview target"
     );
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
-    println!(
+    writeln!(
+        std::io::stdout(),
         "http://{}{}",
         listener.local_addr()?,
         env::var("ORTAM_PREVIEW_PATH").unwrap_or_default()
-    );
+    )?;
     let slots = Arc::new(());
     for stream in listener.incoming() {
         let socket = stream?;

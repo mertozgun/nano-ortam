@@ -358,11 +358,11 @@ fn shutdown(dir: &Path, live: &Live, vm: &mut ChildGuard) -> Result<()> {
 fn main() -> Result<ExitCode> {
     let args: Vec<_> = env::args().skip(1).collect();
     if args.is_empty() || matches!(args.as_slice(), [flag] if flag=="--help" || flag=="-h") {
-        println!("{}", session::HELP);
+        writeln!(std::io::stdout(), "{}", session::HELP)?;
         return Ok(ExitCode::SUCCESS);
     }
     if args == ["--version"] {
-        println!("ortam {}", env!("CARGO_PKG_VERSION"));
+        writeln!(std::io::stdout(), "ortam {}", env!("CARGO_PKG_VERSION"))?;
         return Ok(ExitCode::SUCCESS);
     }
     access::client(&args)

@@ -241,6 +241,18 @@ fn copy_machine(from: &Path, to: &Path, private: bool) -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+fn volatile_ram(dir: &Path) -> Result<std::os::fd::OwnedFd> {
+    use rustix::fs::{MemfdFlags, memfd_create};
+    use std::os::{fd::AsRawFd, unix::fs::symlink};
+    let ram = memfd_create("ortam-ram", MemfdFlags::CLOEXEC)?;
+    symlink(
+        format!("/proc/{}/fd/{}", std::process::id(), ram.as_raw_fd()),
+        dir.join("memory"),
+    )?;
+    Ok(ram)
+}
+
 fn stage_local(saved: &Path, dir: &Path, live: &Live, disk: &Disk) -> Result<()> {
     ensure!(
         fs::read_to_string(saved.join("disk"))? == disk.fingerprint()?,
@@ -533,6 +545,11 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
     let mut memory = image
         .map(|img| img.stage(&ram, dir, live.memory))
         .transpose()?;
+    #[cfg(target_os = "linux")]
+    let mut backing = (memory.is_none()
+        && (!live.ephemeral || branch.is_some() && !live.private_memory()))
+    .then(|| volatile_ram(dir))
+    .transpose()?;
     if let Some(saved) = &branch {
         stage_local(saved, dir, &live, &disk)?;
         disk.inherit(saved)?;
@@ -765,6 +782,8 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
                 }
                 ensure!(vm.0.wait()?.success(), "guest failed");
                 memory = None;
+                #[cfg(target_os = "linux")]
+                backing.take();
                 let _ = fs::remove_file(dir.join("memory"));
                 if let Some(thread) = io.take() {
                     thread

@@ -15,8 +15,24 @@ check_clean() {
   done
   return 1
 }
+check_ram() {
+  local expected=$1
+  local files=("$ORTAM_HOME"/.vm-*/memory)
+  test "${#files[@]}" = "$expected"
+  for f in "${files[@]}"; do
+    if [[ ${ORTAM_MEMFD-unset} == 1 ]]; then
+      test "$(readlink "$(readlink "$f")")" = '/memfd:ortam-ram (deleted)'
+    else
+      test "${ORTAM_MEMFD-unset}" = unset
+      test ! -L "$f"
+      test -f "$f"
+    fi
+  done
+  echo "checked $expected RAM files with ORTAM_MEMFD=${ORTAM_MEMFD-unset}"
+}
 if [[ $# == 2 ]]; then
-  sudo systemd-run --unit=ramvictim --scope -p MemoryMax=1500M -p MemorySwapMax=0 sudo -u "$USER" env ORTAM_HOME="$ORTAM_HOME" ORTAM_STORE="$ORTAM_STORE" ORTAM_KEY_FILE="$ORTAM_KEY_FILE" "$bin" up dev --memory 768 --internet --cpus 1
+  sudo systemd-run --unit=ramvictim --scope -p MemoryMax=1500M -p MemorySwapMax=0 sudo -u "$USER" env ORTAM_MEMFD="$ORTAM_MEMFD" ORTAM_HOME="$ORTAM_HOME" ORTAM_STORE="$ORTAM_STORE" ORTAM_KEY_FILE="$ORTAM_KEY_FILE" "$bin" up dev --memory 768 --internet --cpus 1
+  check_ram 1
   "$bin" exec dev -- sh -ec 'echo committed > durable; sync'
   cg=/sys/fs/cgroup/system.slice/ramvictim.scope
   cat "$cg/memory.current"
@@ -29,7 +45,8 @@ if [[ $# == 2 ]]; then
   sudo journalctl -k | grep -i 'oom.*ramvictim'
   check_clean
   export ORTAM_HOME=$d/recovery
-  sudo systemd-run --scope -p MemoryMax=1500M -p MemorySwapMax=0 sudo -u "$USER" env ORTAM_HOME="$ORTAM_HOME" ORTAM_STORE="$ORTAM_STORE" ORTAM_KEY_FILE="$ORTAM_KEY_FILE" "$bin" up dev --recover
+  sudo systemd-run --scope -p MemoryMax=1500M -p MemorySwapMax=0 sudo -u "$USER" env ORTAM_MEMFD="$ORTAM_MEMFD" ORTAM_HOME="$ORTAM_HOME" ORTAM_STORE="$ORTAM_STORE" ORTAM_KEY_FILE="$ORTAM_KEY_FILE" "$bin" up dev --recover
+  check_ram 1
   test "$("$bin" exec dev -- cat durable)" = committed
   echo 'Recovered synced write after cgroup OOM'
   "$bin" stop dev
@@ -48,9 +65,7 @@ test "$(cat "$cg/memory.max")" = 3221225472
 "$bin" exec dev -- sh -ec 'echo start > branch; cat /proc/sys/kernel/random/boot_id > before; sync'
 "$bin" fork dev --internet one two three
 find "$ORTAM_HOME" -name memory -ls
-if [[ $1 == candidate ]]; then
-  test "$(find "$ORTAM_HOME" -name memory -type l | wc -l)" = 4
-fi
+check_ram 4
 for vm in dev one two three; do
   "$bin" exec "$vm" -- sh -ec 'test "$(cat branch)" = start; echo "$0" > branch; sync; python3 -c "import time; data=bytearray(192<<20); time.sleep(3)"' "$vm" &
   jobs_list+=("$!")

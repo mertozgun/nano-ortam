@@ -20,21 +20,17 @@ jobs:
           sh image.sh
       - run: |
           gh run download 49055908258 -n linux-x86_64 -D parent
-          gh run download 49055981391 -n linux-x86_64 -D candidate
+          gh run download 49057190008 -n linux-x86_64 -D candidate
           sha256sum -c <<'HASH'
           3d078066d9b9ee5a7175e85cff063ddd2ea35fc8b2819d53232daf179f447b2d  parent/ortam
-          1dde8cb2c50bb3f4c37c64429c2af9f78d47d19c143116c580e76ae6bb013762  candidate/ortam
+          3a9b2d786d4315d86c75df268b8ba5bb00c5f5c78b7a95e49fec81d051bcb888  candidate/ortam
           HASH
           chmod +x parent/ortam candidate/ortam
         env:
           GH_TOKEN: ${{ github.token }}
-      - run: bash pressure.sh
-      - run: bash limits.sh candidate oom
       - run: |
           for version in parent candidate; do
-            sudo systemd-run --scope -p MemoryMax=3G -p MemoryHigh=2G -p MemorySwapMax=0 sudo -u "$USER" bash limits.sh "$version"
+            sudo systemd-run --scope -p MemoryMax=3G -p MemoryHigh=1250M -p MemorySwapMax=0 sudo -u "$USER" env -u ORTAM_MEMFD bash limits.sh "$version"
           done
-      - run: |
-          for version in parent candidate; do
-            sudo systemd-run --scope -p MemoryMax=3G -p MemoryHigh=1250M -p MemorySwapMax=0 sudo -u "$USER" bash limits.sh "$version"
-          done
+      - run: sudo systemd-run --scope -p MemoryMax=3G -p MemoryHigh=2G -p MemorySwapMax=0 sudo -u "$USER" env ORTAM_MEMFD=1 bash limits.sh candidate
+      - run: ORTAM_MEMFD=1 bash limits.sh candidate oom

@@ -242,7 +242,7 @@ impl Store {
     }
     pub fn list_saves(&self) -> Result<Vec<String>> {
         let mut names = self.list("saves", false)?;
-        names.retain(|name| valid(name) && !name.starts_with('.') && !name.contains('/'));
+        names.retain(|name| crate::session::valid(name).is_ok());
         names.sort_unstable();
         Ok(names)
     }
@@ -548,7 +548,12 @@ mod tests {
                 (
                     "GET",
                     200,
-                    "<ListBucketResult><IsTruncated>false</IsTruncated><CommonPrefixes><Prefix>trial/env-dev/</Prefix></CommonPrefixes><CommonPrefixes><Prefix>trial/blocks/</Prefix></CommonPrefixes></ListBucketResult>",
+                    "<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>a+b</NextContinuationToken><CommonPrefixes><Prefix>trial/env-dev/</Prefix></CommonPrefixes></ListBucketResult>",
+                ),
+                (
+                    "GET",
+                    200,
+                    "<ListBucketResult><EncodingType>url</EncodingType><IsTruncated>false</IsTruncated><CommonPrefixes><Prefix>trial%2Fblocks%2F</Prefix></CommonPrefixes></ListBucketResult>",
                 ),
                 ("PUT", 0, ""),
                 ("PUT", 412, ""),
@@ -566,7 +571,9 @@ mod tests {
                 while !headers.ends_with("\r\n\r\n") {
                     ensure!(reader.read_line(&mut headers)? > 0);
                 }
-                if body.contains("<CommonPrefixes>") {
+                if body.contains("trial%2Fblocks") {
+                    ensure!(headers.starts_with("GET /bucket/?continuation-token=a%2Bb&list-type=2&delimiter=%2F&prefix=trial%2F "));
+                } else if body.contains("<CommonPrefixes>") {
                     ensure!(
                         headers
                             .starts_with("GET /bucket/?list-type=2&delimiter=%2F&prefix=trial%2F ")

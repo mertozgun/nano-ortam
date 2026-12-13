@@ -31,8 +31,9 @@ jobs:
           df -h .
           cargo build --release --locked
           cp target/release/ortam new
+          echo "fd86fae9bd9576f4182dd4f89395ed84392cb0fff66804e39fd82f3c4cd529ae  new" | sha256sum -c
           python3 -m pip install cryptography
-          python3 -u warm.py
+          python3 -u order.py
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

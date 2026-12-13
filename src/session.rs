@@ -364,7 +364,9 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             }
             "--memory" => live.memory = opts.next().context("expected MiB")?.parse()?,
             "--cpus" => live.cpus = opts.next().context("expected CPU count")?.parse()?,
-            "--branch" | "--private-branch" | "--template-branch" if args.len() == 2 => {
+            "--branch" | "--private-branch" | "--template-branch"
+                if args.len() == 2 && args[0] == *opt =>
+            {
                 let saved = if opt == "--template-branch" {
                     let name = opts.next().context("missing template name")?;
                     valid(name)?;
@@ -386,15 +388,14 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             }
             "--recover" if recover => {}
             "--internet" => internet = true,
-            "--ephemeral" => live.ephemeral = true,
+            "--ephemeral" => {
+                live.ephemeral = true;
+                base.get_or_insert("base");
+            }
             _ => bail!("unknown option {opt}"),
         }
     }
     let mut head = disk::Head::read(&backend.store, name)?;
-    ensure!(
-        !live.ephemeral || head.current().is_none(),
-        "computer already exists"
-    );
     let origin = head.base(base)?;
     let mut image = None;
     let tmp = workspace(home)?;
@@ -429,8 +430,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
     live.state = "starting".into();
     record(&live)?;
     ensure!(
-        env::var_os("AWS_SESSION_TOKEN").is_none()
-            || !env::var("ORTAM_STORE")?.starts_with("s3://"),
+        env::var_os("AWS_SESSION_TOKEN").is_none() || !backend.store.remote(),
         "live sessions require long-lived S3 credentials"
     );
     let ram = backend.for_memory();
@@ -568,6 +568,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             if line == "discard .ephemeral" && live.ephemeral {
                 drop(vm);
                 fs::remove_file(&registry)?;
+                tmp.close()?;
                 drop(guard);
                 writeln!(s, "Discarded {name}")?;
                 return Ok(());

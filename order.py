@@ -46,7 +46,7 @@ def bench():
     print(run('stop','fetch','cache'))
     seed=store
     analyze()
-    for i,temporary in enumerate([True,False,False,True]):
+    for i,temporary in enumerate([False,True,True,False]):
         store=root/str(i)
         shutil.copytree(seed,store,copy_function=os.link)
         os.environ['ORTAM_STORE']=str(store)

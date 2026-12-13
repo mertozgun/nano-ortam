@@ -28,6 +28,11 @@ path="-a user's file"
 "$bin" exec dev -- chmod 750 -- "$path"
 "$bin" write dev "$path" <"$d/bytes"
 test "$("$bin" exec dev -- stat -c %a -- "$path")" = 750
+"$bin" exec dev -- chmod 000 -- "$path"
+"$bin" write dev "$path" <"$d/bytes"
+test "$("$bin" exec dev -- stat -c %a -- "$path")" = 0
+"$bin" exec dev -- chmod 750 -- "$path"
+"$bin" read dev "$path" | cmp "$d/bytes" -
 if "$bin" read dev missing; then exit 1; fi
 if "$bin" exec dev -- sh -c 'exit 42'; then exit 1; else test "$?" = 42; fi
 "$bin" exec dev -- sudo systemd-run --quiet python3 -m http.server 8123 --protocol HTTP/1.1 --bind 127.0.0.1 --directory /home/debian
@@ -78,11 +83,11 @@ job=$!
 wait "$job"
 test "$(cat "$d/live")" = changed
 revisions() {
-  find "$ORTAM_STORE" -type f -path '*/env-dev/[0-9]*' | wc -l
+  find "$ORTAM_STORE" -type f -path '*/env-dev/[0-9]*' | sort | head -1
 }
 before=$(revisions)
 "$bin" exec dev -- sh -ec 'echo committed > durable; sync'
-test "$(revisions)" -gt "$before"
+test "$(revisions)" != "$before"
 test "$("$bin" saves)" = base
 status=0
 if ORTAM_HOME="$d/read" "$bin" run dev -- true; then exit 1; fi

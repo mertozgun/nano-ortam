@@ -258,7 +258,7 @@ impl Head {
         format!("{}/{:020}", self.directory, self.revision + u64::from(back))
     }
     pub fn load(
-        &self,
+        &mut self,
         backend: &Backend,
         home: &Path,
         dir: &Path,
@@ -332,6 +332,7 @@ impl Head {
             disk.state.lock().unwrap().ready = false;
             disk.snapshot(dir)?;
         }
+        self.depth = depth;
         Ok((disk, state))
     }
     fn flush(&mut self, disk: &mut Disk) -> Result<()> {
@@ -439,7 +440,19 @@ impl Head {
         Ok(unconfirmed)
     }
     pub fn advance(&mut self, disk: &Disk) -> Result<()> {
-        self.publish(&disk.work.backend, &disk.saved.lock().unwrap())
+        let backend = &disk.work.backend;
+        self.check_claim(&backend.store)?;
+        self.publish(backend, &disk.saved.lock().unwrap())?;
+        self.check_claim(&backend.store)
+    }
+    fn check_claim(&self, store: &Store) -> Result<()> {
+        if !store.remote() {
+            let latest = store
+                .first(&self.directory)?
+                .map(|key| format!("{}/{key}", self.directory));
+            ensure!(latest == self.current(), "superseded claim");
+        }
+        Ok(())
     }
 }
 pub enum Load {
@@ -482,7 +495,7 @@ impl Disk {
         from: Option<&str>,
         dir: &Path,
     ) -> Result<(Self, Head)> {
-        let head = Head::read(&backend.store, name)?;
+        let mut head = Head::read(&backend.store, name)?;
         let base = head.base(from)?;
         let disk = if head.current().is_some() {
             let (disk, state) = head.load(&backend, dir, dir, false)?;
@@ -854,6 +867,7 @@ mod tests {
         }
         assert_eq!(fs::read_dir(root.join("env-live"))?.count(), 2);
         assert!(stale.advance(&disk).is_err());
+        assert_eq!(fs::read_dir(root.join("env-live"))?.count(), 2);
         let base = revision()?.current();
         assert_eq!(
             base,
@@ -863,10 +877,10 @@ mod tests {
         disk.write(11, b"bc")?;
         disk.flush()?;
         disk.write(10, b"bad")?;
-        let durable = revision()?;
+        let mut durable = revision()?;
         assert!(durable.load(&backend, root, root, false).is_err());
-        let recover = || durable.load(&backend, root, root, true);
-        let (mut other, _) = recover()?;
+        let (mut other, _) = durable.load(&backend, root, root, true)?;
+        assert_eq!(durable.depth, 1);
         let mut data = [0; 3];
         other.read(10, &mut data)?;
         assert_eq!(&data, b"abc");

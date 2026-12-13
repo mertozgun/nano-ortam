@@ -388,7 +388,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             _ => bail!("unknown option {opt}"),
         }
     }
-    let head = disk::Head::read(&backend.store, name)?;
+    let mut head = disk::Head::read(&backend.store, name)?;
     let origin = head.base(base)?;
     let mut image = None;
     let tmp = workspace(home)?;

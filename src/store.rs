@@ -167,14 +167,6 @@ impl Store {
                         Err(e) => return Err(e).with_context(|| format!("publishing {key}")),
                     }
                 };
-                if let Some((folder, revision)) = key.split_once('/')
-                    && folder.starts_with("env-")
-                {
-                    ensure!(
-                        self.first(folder)?.as_deref() == Some(revision),
-                        "superseded revision"
-                    );
-                }
                 if existed {
                     ensure!(self.get(key)? == bytes, "conflicting block {key}");
                 }

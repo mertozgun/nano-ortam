@@ -111,8 +111,9 @@ impl Image {
         live: &Live,
         frame: disk::Frame,
         machine: &str,
+        last: &mut Option<Manifest>,
     ) -> Result<Self> {
-        let memory = frame.store(backend)?;
+        let memory = frame.remember(backend, last)?;
         let files = FILES.map(|_| format!("pages/{}", disk::id()));
         FILES
             .into_par_iter()

@@ -174,6 +174,16 @@ impl Frame {
         Ok(self)
     }
 
+    pub fn remember(mut self, backend: &Backend, last: &mut Option<Manifest>) -> Result<Manifest> {
+        if let Some(previous) = last {
+            for &i in &self.changes {
+                self.manifest.blocks[i].clone_from(&previous.blocks[i]);
+            }
+        }
+        let image = self.store(backend)?;
+        *last = Some(image.clone());
+        Ok(image)
+    }
     pub fn store(mut self, backend: &Backend) -> Result<Manifest> {
         self.upload(backend)?;
         Ok(self.manifest)
@@ -963,6 +973,38 @@ mod tests {
         backend.import("base", &file)?;
         let disk = Disk::open(backend.clone(), "base", root)?;
         Ok((dir, backend, disk))
+    }
+
+    #[test]
+    fn recapture_reuses_confirmed_blocks_and_forgets_holes() -> Result<()> {
+        let (dir, backend, _) = fixture()?;
+        let root = dir.path();
+        let file = tempfile::tempfile_in(root)?;
+        file.set_len((2 * BLOCK) as u64)?;
+        file.write_all_at(b"same", 0)?;
+        file.write_all_at(b"former", BLOCK as u64)?;
+        let first = backend.image(&file)?;
+        let mut previous = Some(first.clone());
+        let capture =
+            |last: &mut Option<Manifest>| Frame::raw(file.try_clone()?)?.remember(&backend, last);
+        fs::rename(root.join("blocks"), root.join("original"))?;
+        File::create(root.join("blocks"))?;
+        assert_eq!(capture(&mut previous)?.blocks, first.blocks);
+        file.write_all_at(b"edit", 0)?;
+        assert!(capture(&mut previous).is_err());
+        assert_eq!(previous.as_ref().unwrap().blocks, first.blocks);
+        fs::remove_file(root.join("blocks"))?;
+        fs::rename(root.join("original"), root.join("blocks"))?;
+        file.set_len(BLOCK as u64)?;
+        file.set_len((2 * BLOCK) as u64)?;
+        let edited = capture(&mut previous)?;
+        assert_eq!(
+            &backend.fetch(edited.blocks[0].as_ref().unwrap())?[..4],
+            b"edit"
+        );
+        assert!(edited.blocks[1].is_none());
+        assert_eq!(previous.unwrap().blocks, edited.blocks);
+        Ok(())
     }
 
     #[test]

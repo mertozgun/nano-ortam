@@ -435,6 +435,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
         && env::var_os("ORTAM_MEMFD").as_deref() == Some("1".as_ref()))
     .then(|| volatile_ram(dir))
     .transpose()?;
+    let mut previous = image.as_ref().map(|i| i.memory.clone());
     let restored = image.is_some();
     let mut memory = match image {
         Some(image) => image.stage(&ram, dir, live.config.memory)?,
@@ -600,7 +601,9 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                     checked(ssh(dir, &live.port).arg("sync").stdin(Stdio::null()))?;
                 }
                 freezing = true;
-                let prepare = |frame| portable::Image::prepare(&ram, dir, &live, frame, &machine);
+                let mut prepare = |frame| {
+                    portable::Image::prepare(&ram, dir, &live, frame, &machine, &mut previous)
+                };
                 let copy = resume::freeze(dir, !suspend, || {
                     let frame = portable::Image::capture(dir, memory.as_ref(), !suspend)?;
                     if !suspend {

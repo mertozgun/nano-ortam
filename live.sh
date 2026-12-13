@@ -55,7 +55,8 @@ folder='trailing
 "$bin" read dev "$folder/file" | cmp "$d/bytes" -
 if "$bin" read dev missing; then exit 1; fi
 if "$bin" exec dev -- sh -c 'exit 42'; then exit 1; else test "$?" = 42; fi
-"$bin" exec dev -- sudo systemd-run --quiet python3 -m http.server 8123 --protocol HTTP/1.1 --bind 127.0.0.1 --directory /home/debian
+test "$("$bin" exec dev -- loginctl show-user debian --property=Linger --value)" = yes
+"$bin" exec dev -- systemd-run --user --quiet python3 -m http.server 8123 --protocol HTTP/1.1 --bind 127.0.0.1 --directory /home/debian
 python3 - "$bin" "$d/bytes" <<'PYTHON'
 import http.client, subprocess, sys, urllib.request
 subprocess.run([sys.argv[1], 'exec', 'dev', '--', 'python3', '-c', """

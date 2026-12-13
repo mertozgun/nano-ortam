@@ -9,7 +9,7 @@ cleanup() {
   result=$?
   chmod 700 "$ORTAM_STORE/env-dev" 2>/dev/null || true
   ORTAM_STORE="$d/isolate" ORTAM_HOME="$d/recovery" "$bin" stop three >/dev/null 2>&1 || true
-  chmod 700 "$ORTAM_HOME/pending" 2>/dev/null || true
+  chmod 700 "$ORTAM_HOME" "$ORTAM_HOME/pending" 2>/dev/null || true
   chmod 700 "$ORTAM_STORE/blocks" 2>/dev/null || true
   for vm in broken copy nested afterwake online dev a b c one two three result history earlier; do "$bin" stop "$vm" >/dev/null 2>&1 || true; done
   if [ "$result" -ne 0 ]; then find "$d" -name '*.log' -exec tail -20 {} \; ; fi
@@ -106,6 +106,20 @@ test "$(recovery exec three -- cat inherited)" = start
 test "$(recovery exec three -- cat branch)" = three
 recovery stop three
 "$bin" suspend two
+mkdir "$d/status"
+cat >"$d/status/ssh" <<'SSH'
+#!/bin/sh
+case "$*" in *"sudo -n date -u -s @"*) chmod 500 "$ORTAM_HOME";; esac
+exec /usr/bin/ssh "$@"
+SSH
+chmod 700 "$d/status/ssh"
+if PATH="$d/status:$PATH" "$bin" up two 2>"$d/problem"; then exit 1;fi
+grep -q 'runner status unconfirmed' "$d/problem"
+chmod 700 "$ORTAM_HOME"
+for i in $(seq 1 10); do
+  if "$bin" ps | grep '^two[[:space:]].*running'; then break; fi
+  sleep 1
+done
 "$bin" up two
 test "$(ask two)" = "${first% *} 4"
 if ORTAM_HOME="$d/rival" "$bin" up two; then exit 1; fi

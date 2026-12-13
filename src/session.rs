@@ -489,8 +489,10 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
 
     disk.check()?;
     disk.ready();
-    record(&live)?;
-    let status = if live.state == "running" {
+    let status = if let Err(error) = record(&live) {
+        let _ = writeln!(std::io::stderr(), "publishing runner status: {error:#}");
+        "Guest active, runner status unconfirmed. Check ps for"
+    } else if live.state == "running" {
         "Ready"
     } else {
         "Resumed with login and clock unconfirmed, retry exec for"

@@ -211,7 +211,7 @@ fn run_once(name: &str, discard: bool, args: &[String], network: Option<bool>) -
                 shutdown(dir, &live, &mut vm)?;
                 io.join()
                     .map_err(|_| anyhow::anyhow!("disk worker failed"))??;
-                disk.commit(head, &home)?;
+                disk.commit(head)?;
                 let _ = writeln!(std::io::stderr(), "Committed {name}");
             }
             return Ok(ExitCode::from(status.code().unwrap_or(255) as u8));
@@ -627,14 +627,13 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                 }
             } else {
                 ensure!(!stopped, "use stop to retry checkpoint");
+                let child = disk::Head::vacant(&backend.store, &save)?;
                 checked(ssh(dir, &live.port).arg("sync").stdin(Stdio::null()))?;
+                return head.lock().unwrap().save(&mut disk, child, home);
             }
             let mut owner = head.lock().unwrap();
-            if !stop {
-                return owner.save(&mut disk, &save, home);
-            }
             owner.phase = Phase::Stopped;
-            let (count, target, failed) = owner.checkpoint(&mut disk, home).with_context(|| {
+            let (count, target, failed) = owner.checkpoint(&mut disk).with_context(|| {
                 format!("guest stopped, restore storage and retry ortam stop {name}")
             })?;
             checkpoint = target;

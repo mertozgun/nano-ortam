@@ -208,7 +208,7 @@ fn run_once(name: &str, discard: bool, args: &[String], network: Option<bool>) -
         if let Some(status) = child.0.try_wait()? {
             disk.check()?;
             if status.success() && !discard {
-                shutdown(dir, &live, &mut vm)?;
+                sync_guest(dir, &live, Some(&mut vm))?;
                 io.join()
                     .map_err(|_| anyhow::anyhow!("disk worker failed"))??;
                 disk.commit(head)?;
@@ -599,7 +599,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                 }
                 Control::Save(save) => {
                     let child = disk::Head::vacant(&backend.store, save)?;
-                    checked(ssh(dir, &live.port).arg("sync").stdin(Stdio::null()))?;
+                    sync_guest(dir, &live, None)?;
                     let n = disk.save_copy(child, dir)?;
                     Ok(format!("Saved {save} ({n} changed blocks)"))
                 }
@@ -618,7 +618,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                     ))?)
                 }
                 Control::Suspend => {
-                    checked(ssh(dir, &live.port).arg("sync").stdin(Stdio::null()))?;
+                    sync_guest(dir, &live, None)?;
                     after = After::CheckLogin;
                     let conflict = resume::freeze(dir, false, || {
                         let frame = portable::Image::capture(dir, false)?;
@@ -644,7 +644,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                 }
                 Control::Stop => {
                     if live.state != "unsaved" {
-                        shutdown(dir, &live, &mut vm)?;
+                        sync_guest(dir, &live, Some(&mut vm))?;
                         live.state = "unsaved".into();
                         let _ = record(&live);
                     }

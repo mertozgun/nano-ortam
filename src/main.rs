@@ -149,7 +149,7 @@ fn guest_ssh(dir: &Path, port: &str, options: &[&str]) -> Command {
 }
 fn ready(dir: &Path, live: &Live, reset_clock: bool) -> Result<bool> {
     let probe = format!(
-        r#"test -e /run/ortam-ready && (sudo -n resolvectl default-route "$(cat /sys/class/net/e*/ifindex)" {} || :)"#,
+        r#"test -e /run/ortam-ready && sudo -n resolvectl default-route "$(cat /sys/class/net/e*/ifindex)" {}"#,
         live.config.internet
     );
     let login = probe_login(dir, &live.port, &probe)?;
@@ -170,10 +170,13 @@ fn probe_login(dir: &Path, port: &str, command: &str) -> Result<bool> {
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;
-    confirmed(ChildGuard(probe), Instant::now() + Duration::from_secs(10))
+    confirmed(
+        &mut ChildGuard(probe),
+        Instant::now() + Duration::from_secs(10),
+    )
 }
 
-fn confirmed(mut child: ChildGuard, deadline: Instant) -> Result<bool> {
+fn confirmed(child: &mut ChildGuard, deadline: Instant) -> Result<bool> {
     loop {
         if let Some(status) = child.0.try_wait()? {
             return Ok(status.success());
@@ -333,23 +336,31 @@ open("/run/ortam-id", "w").write("{}\n")'"#,
     );
     child.0.stdin.take().unwrap().write_all(&seed)?;
     ensure!(
-        confirmed(child, deadline)?,
+        confirmed(&mut child, deadline)?,
         "guest did not confirm reseed, check Python 3 and Linux RNG support"
     );
     Ok(())
 }
 
-fn shutdown(dir: &Path, live: &Live, vm: &mut ChildGuard) -> Result<()> {
-    checked(ssh(dir,&live.port).arg("sync && sudo -n systemd-run --quiet --on-active=250ms --timer-property=AccuracySec=100ms systemctl poweroff").stdin(Stdio::null())).context("guest did not confirm sync and shutdown request")?;
+fn sync_guest(dir: &Path, live: &Live, shutdown: Option<&mut ChildGuard>) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(300);
-    loop {
-        if let Some(status) = vm.0.try_wait()? {
-            ensure!(status.success(), "VM failed");
-            return Ok(());
-        }
-        ensure!(Instant::now() < deadline, "shutdown timed out");
-        sleep(Duration::from_millis(100));
+    let command = if shutdown.is_some() {
+        "sync && sudo -n systemd-run --quiet --on-active=250ms --timer-property=AccuracySec=100ms systemctl poweroff"
+    } else {
+        "sync"
+    };
+    let request = ssh(dir, &live.port)
+        .arg(command)
+        .stdin(Stdio::null())
+        .spawn()?;
+    ensure!(
+        confirmed(&mut ChildGuard(request), deadline)?,
+        "guest did not confirm {command}"
+    );
+    if let Some(vm) = shutdown {
+        ensure!(confirmed(vm, deadline)?, "VM shutdown failed or timed out");
     }
+    Ok(())
 }
 
 fn main() -> Result<ExitCode> {

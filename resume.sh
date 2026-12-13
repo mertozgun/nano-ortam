@@ -278,7 +278,17 @@ for n in 2 3 4 5; do
     "$bin" fork dev --internet copy
     "$bin" exec copy -- cmp before /proc/sys/kernel/random/boot_id
     "$bin" exec copy -- resolvectl default-route | grep -q ' yes$'
+    "$bin" exec copy -- sh -es <<'GUEST'
+test ! -e /usr/local/bin/resolvectl
+cat >route <<'WRAPPER'
+#!/bin/sh
+if [ "$1" = default-route ] && [ -n "${3:-}" ] && mkdir /run/first-route 2>/dev/null; then exit 1;fi
+exec /usr/bin/resolvectl "$@"
+WRAPPER
+sudo install -m755 route /usr/local/bin/resolvectl
+GUEST
     "$bin" fork copy --offline nested
+    "$bin" exec nested -- sh -ec 'test -d /run/first-route && /usr/bin/resolvectl default-route | grep -q " no$"'
     "$bin" exec nested -- sh -c 'timeout 4 getent ahosts deb.debian.org; test "$?" = 2'
     test "$("$bin" exec nested -- cat sequence)" = 2
     test "$("$bin" exec copy -- cat /run/ortam-id)" != "$("$bin" exec nested -- cat /run/ortam-id)"

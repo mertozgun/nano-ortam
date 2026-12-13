@@ -12,7 +12,7 @@ jobs:
           persist-credentials: false
       - run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils genisoimage libcurl4-openssl-dev
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils genisoimage libcurl4-openssl-dev openssh-client curl libdigest-sha-perl util-linux
           sudo chown "$USER" /dev/kvm
           test -c /dev/kvm
       - run: |
@@ -36,3 +36,8 @@ jobs:
           wait "$fleet" || result=1
           wait "$local" || result=1
           exit "$result"
+      - name: Run the published install and README examples
+        working-directory: web
+        run: |
+          npm ci
+          npm test

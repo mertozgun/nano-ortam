@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="264" viewBox="0 0 480 264" role="img">
+  <title>Run locally, over SSH, or with a pool of runners</title>
+  <style>
+    svg { --paper:oklch(.978 .002 65); --ink:oklch(.185 .005 65); --soft:oklch(.43 .008 65); --rule:oklch(.84 .006 65); --accent:oklch(.453 .137 40); }
+    @media (prefers-color-scheme: dark) {
+      svg { --paper:oklch(.252 .008 65); --ink:oklch(.976 .004 65); --soft:oklch(.84 .006 65); --rule:oklch(.405 .008 65); --accent:oklch(.733 .15 40); }
+    }
+    text { font: 15px system-ui, sans-serif; fill:var(--ink); }
+    .code { font: 15px ui-monospace, monospace; }
+    @media (max-width: 430px) { text, .code { font-size: 18px; } }
+    .line { fill:none; stroke:var(--rule); }
+    .path { fill:none; stroke:var(--soft); stroke-width:1.5; }
+    .muted { fill:var(--soft); }
+    .change { fill:var(--accent); }
+  </style>
+  <rect x=".5" y=".5" width="479" height="263" fill="var(--paper)" stroke="var(--rule)"/>
+  <path class="line" d="M17 74h446M17 148h446"/>
+  <path class="path" d="M175 17h284v40H175zM175 91h284v40H175z"/>
+  <text x="18" y="43">On this host</text>
+  <text x="318" y="43" text-anchor="middle" class="code">CLI + VM + store</text>
+  <text x="18" y="117">Client</text>
+  <path d="M84 111h77l-6-6m6 6-6 6" class="path"/>
+  <text x="120" y="102" text-anchor="middle" class="muted">SSH</text>
+  <text x="318" y="117" text-anchor="middle" class="code">Remote VM + store</text>
+  <text x="18" y="184">Client</text>
+  <path class="path" d="M84 178h44l-6-6m6 6-6 6M242 178h26v-12h57m-57 12v23h57"/>
+  <text x="139" y="184">Controller</text>
+  <text x="342" y="172" class="code">Runner A</text>
+  <text x="342" y="207" class="code">Runner B</text>
+  <path d="M180 194v42h47M436 166h19v70h-98m98-35h-19" class="path"/>
+  <text x="292" y="242" class="change" text-anchor="middle">Shared store</text>
+</svg>

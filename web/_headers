@@ -1,0 +1,6 @@
+/*
+  Content-Security-Policy: script-src 'self'; connect-src 'self'; font-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'
+  Referrer-Policy: no-referrer
+  X-Content-Type-Options: nosniff
+/*.md
+  Content-Type: text/markdown; charset=utf-8

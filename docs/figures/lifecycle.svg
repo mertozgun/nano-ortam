@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="235" viewBox="0 0 480 235" role="img">
+  <title>Four operations on a running computer</title>
+  <style>
+    svg { --paper:oklch(.978 .002 65); --ink:oklch(.185 .005 65); --soft:oklch(.43 .008 65); --rule:oklch(.84 .006 65); --green:oklch(.416 .09 150); }
+    @media (prefers-color-scheme: dark) {
+      svg { --paper:oklch(.252 .008 65); --ink:oklch(.976 .004 65); --soft:oklch(.84 .006 65); --rule:oklch(.405 .008 65); --green:oklch(.80 .128 150); }
+    }
+    text { font: 15px system-ui, sans-serif; fill:var(--ink); }
+    .code { font: 15px ui-monospace, monospace; }
+    @media (max-width: 430px) { text, .code { font-size: 18px; } }
+    .line { fill:none; stroke:var(--rule); }
+    .path { fill:none; stroke:var(--soft); stroke-width:1.5; }
+    .muted { fill:var(--soft); }
+    .active { fill:var(--green); }
+  </style>
+  <rect x=".5" y=".5" width="479" height="234" fill="var(--paper)" stroke="var(--rule)"/>
+  <text x="18" y="30" class="muted">From running</text>
+  <text x="186" y="30" class="code">dev</text>
+  <text x="330" y="30" class="code">copy</text>
+  <path class="line" d="M17 46h446M17 136h446M166 15v204M307 15v204"/>
+  <text x="18" y="74" class="code">stop</text>
+  <text x="186" y="74">Disk</text>
+  <text x="330" y="74" class="muted">—</text>
+  <text x="18" y="116" class="code">suspend</text>
+  <text x="186" y="116">Disk + RAM</text>
+  <text x="330" y="116" class="muted">—</text>
+  <text x="18" y="168" class="code">save</text>
+  <text x="186" y="168" class="active">Still running</text>
+  <text x="330" y="168">Disk</text>
+  <text x="18" y="210" class="code">fork</text>
+  <text x="186" y="210" class="active">Still running</text>
+  <text x="330" y="210" class="active">Running</text>
+</svg>

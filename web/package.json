@@ -1,0 +1,17 @@
+{
+  "name": "ortam-docs",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "npm run build && node check.mjs",
+    "dev": "npm run build && wrangler dev --local"
+  },
+  "devDependencies": {
+    "@fontsource/ibm-plex-mono": "5.3.2",
+    "@fontsource/ibm-plex-sans": "5.3.1",
+    "github-slugger": "2.0.0",
+    "marked": "18.4.1"
+  }
+}

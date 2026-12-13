@@ -364,7 +364,9 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             }
             "--memory" => live.memory = opts.next().context("expected MiB")?.parse()?,
             "--cpus" => live.cpus = opts.next().context("expected CPU count")?.parse()?,
-            "--branch" | "--private-branch" | "--template-branch" if args.len() == 2 => {
+            "--branch" | "--private-branch" | "--template-branch"
+                if args.len() == 2 && args[0] == *opt =>
+            {
                 let saved = if opt == "--template-branch" {
                     let name = opts.next().context("missing template name")?;
                     valid(name)?;

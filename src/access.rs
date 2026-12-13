@@ -74,7 +74,10 @@ fn preview(name: &str, port: &str) -> Result<ExitCode> {
         String::from_utf8_lossy(&result.stderr).trim()
     );
     let id = String::from_utf8(result.stdout)?;
-    ensure!(id.starts_with(".vm-"), "invalid preview target");
+    ensure!(
+        id.trim().len() == 32 && id.trim().bytes().all(|c| c.is_ascii_hexdigit()),
+        "invalid preview target"
+    );
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     println!(
         "http://{}{}",

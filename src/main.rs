@@ -42,7 +42,7 @@ fn checked(cmd: &mut Command) -> Result<()> {
     Ok(())
 }
 
-fn seed(dir: &Path) -> Result<()> {
+fn seed(dir: &Path, session: &str) -> Result<()> {
     fs::create_dir(dir.join("seed"))?;
     for name in ["client", "host"] {
         checked(
@@ -83,7 +83,7 @@ runcmd:
             read("host")?.trim().replace('\n', "\n    "),
             host.trim(),
             client.trim(),
-            disk::id()
+            session
         ),
     )?;
     #[cfg(target_os = "macos")]
@@ -315,12 +315,13 @@ fn launch(
         sleep(Duration::from_millis(100));
     }
     if branch {
-        initialize_branch(dir, &port, deadline).context("initializing fork identity")?;
+        initialize_branch(dir, &port, deadline, &live.session)
+            .context("initializing fork identity")?;
     }
     Ok(vm)
 }
 
-fn initialize_branch(dir: &Path, port: &str, deadline: Instant) -> Result<()> {
+fn initialize_branch(dir: &Path, port: &str, deadline: Instant, session: &str) -> Result<()> {
     use aes_gcm::aead::{OsRng, rand_core::RngCore};
     let mut seed = [0; 32];
     OsRng
@@ -335,7 +336,7 @@ with open("/dev/urandom", "wb", buffering=0) as rng:
         sys.exit("incomplete seed")
     fcntl.ioctl(rng, RNDRESEEDCRNG)
 open("/run/ortam-id", "w").write("{}\n")'"#,
-        disk::id()
+        session
     );
     let mut child = ChildGuard(
         ssh(dir, port)

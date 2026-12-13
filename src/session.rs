@@ -20,7 +20,7 @@ pub const HELP: &str =
 ortam exec NAME [--tty] -- COMMAND ... | exec NAME
 ortam read NAME PATH | write NAME PATH < FILE
 ortam preview NAME PORT
-ortam ps | inspect NAME | delete NAME ...
+ortam ps | inspect NAME | delete NAME[@ID] ...
 ortam save NAME SAVE | stop NAME [SAVE]
 ortam suspend NAME | up NAME --recover
 ortam fork NAME [--ephemeral | --from-template] [--internet | --offline] CHILD ...
@@ -31,6 +31,8 @@ ortam import SAVE IMAGE.qcow2 | ls";
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Live {
+    pub session: String,
+    id: String,
     pub memory: u32,
     pub cpus: u32,
     pub balloon: bool,
@@ -68,6 +70,21 @@ pub(crate) fn valid(name: &str) -> Result<()> {
     );
     Ok(())
 }
+pub(crate) fn target(arg: &str) -> Result<(&str, Option<&str>)> {
+    let (name, id) = match arg.split_once('@') {
+        Some((name, id)) => {
+            ensure!(
+                id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit()),
+                "invalid computer id"
+            );
+            (name, Some(id))
+        }
+        None => (arg, None),
+    };
+    valid(name)?;
+    Ok((name, id))
+}
+
 pub(crate) fn lock(home: &Path, name: &str) -> Result<fs::File> {
     valid(name)?;
     Ok(fs::File::options()
@@ -137,6 +154,7 @@ fn start(home: &Path, name: &str, args: &[String]) -> Result<()> {
 impl Live {
     fn new(config: Config) -> Self {
         Self {
+            session: disk::id(),
             cpus: config.cpus,
             memory: config.memory,
             ..Self::default()
@@ -186,9 +204,9 @@ fn run_once(source: Run<'_>, args: &[String], network: Option<bool>) -> Result<E
         }
     };
     let io = serve_disk(dir, &disk)?;
-    seed(dir)?;
     let config = commit.as_ref().map(|(_, h)| h.config).unwrap_or_default();
     let mut live = Live::new(config);
+    seed(dir, &live.session)?;
     live.balloon = kvm();
     live.ephemeral = true;
     let mut vm = launch(
@@ -461,7 +479,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             "--stored-branch" | "--stored-private" if args[0] == *opt => {
                 live.ephemeral = opt == "--stored-private";
                 let key = opts.next().context("missing parent")?;
-                let (manifest, cfg, phase): (disk::Manifest, Config, Phase) =
+                let (manifest, cfg, phase, _): disk::Record =
                     serde_json::from_slice(&backend.store.get(key)?)?;
                 ensure!(
                     !matches!(phase, Phase::Running(_)),
@@ -515,9 +533,13 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         )
     };
     head.config = config;
+    live.id = head.id.clone();
     let image = if let Phase::Suspended(saved) = phase {
         ensure!(!resize, "stop the computer before resizing");
         live.balloon = saved.balloon;
+        if !copied {
+            live.session.clone_from(&saved.session);
+        }
         Some(saved)
     } else {
         if branch.is_none() {
@@ -560,7 +582,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
             disk.snapshot(home)?;
         }
     } else if memory.is_none() {
-        seed(dir)?;
+        seed(dir, &live.session)?;
     }
     let io = serve_disk(dir, &disk)?;
     let listener = UnixListener::bind(dir.join("control"))?;
@@ -940,17 +962,23 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
             let state = head.state().context("no such computer")?;
             println!(
                 "{}",
-                serde_json::json!({"name":name,"state":state,"config":head.config,"revision":head.current()})
+                serde_json::json!({"name":name,"state":state,"id":head.id,"config":head.config,"revision":head.current()})
             );
         }
         [cmd, names @ ..] if cmd == "delete" && !names.is_empty() => {
             let home = home()?;
             let store = Store::open(&home, false)?;
-            for name in names {
-                valid(name)?;
-            }
-            for name in names {
+            let targets = names
+                .iter()
+                .map(|arg| target(arg))
+                .collect::<Result<Vec<_>>>()?;
+            for (name, expected) in targets {
+                let check = |id: &str| -> Result<()> {
+                    ensure!(expected.is_none_or(|e| e == id), "{name} has been replaced");
+                    Ok(())
+                };
                 if let Some(vm) = local(&home, name)? {
+                    check(&vm.id)?;
                     if vm.ephemeral {
                         request(&vm, "discard", ".ephemeral", "Discarded ")?;
                     } else {
@@ -961,7 +989,11 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
                 let lock = lock(&home, name)?;
                 lock.try_lock()
                     .context("stop the computer before deleting")?;
-                disk::Head::read(&store, name)?.delete(&store)?;
+                let head = disk::Head::read(&store, name)?;
+                if head.state().is_some() {
+                    check(&head.id)?;
+                }
+                head.delete(&store)?;
             }
         }
         [cmd] if cmd == "ps" => {
@@ -1016,7 +1048,7 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
                 "{name} is {}",
                 vm.state
             );
-            let id = vm.dir.file_name().unwrap().to_string_lossy();
+            let id = vm.session;
             let mut guest = match (cmd.as_str(), opts) {
                 ("exec", [sep, _, ..]) if sep == "--" => {
                     guest_command(&vm.dir, &vm.port, &opts[1..], false)
@@ -1029,7 +1061,7 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
                     return Ok(ExitCode::SUCCESS);
                 }
                 ("__connect", [port, expected]) => {
-                    ensure!(&*id == expected, "computer restarted, reopen preview");
+                    ensure!(&id == expected, "session ended, reopen preview");
                     let port = port.parse::<u16>()?;
                     guest_ssh(&vm.dir, &vm.port, &["-W", &format!("127.0.0.1:{port}")])
                 }

@@ -176,9 +176,10 @@ pub fn route(args: &[String]) -> Result<ExitCode> {
             && !names.is_empty()
         {
             for name in names {
-                session::valid(name)?;
+                session::target(name)?;
             }
-            for name in names {
+            for arg in names {
+                let (name, _) = session::target(arg)?;
                 let guard = session::lock(root, name)?;
                 guard.lock()?;
                 let record = root.join("owners").join(name);
@@ -193,7 +194,7 @@ pub fn route(args: &[String]) -> Result<ExitCode> {
                 );
                 ensure!(
                     ssh(&host, false)
-                        .arg(format!("ortam delete '{name}'"))
+                        .arg(format!("ortam delete '{arg}'"))
                         .status()?
                         .success(),
                     "deletion of {name} unconfirmed"

@@ -26,7 +26,13 @@ if "$bin" up dev --memory 513; then exit 1; fi
 config() {
   "$@" inspect dev | python3 -c 'import json,sys; assert json.load(sys.stdin)["config"]=={"memory":768,"internet":True,"cpus":1}'
 }
+identity() {
+  "$bin" inspect "$1" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])'
+}
 config "$bin"
+original=$(identity dev)
+session=$("$bin" __connect dev)
+test "$session" = "$("$bin" exec dev -- cat /run/ortam-id)"
 mkdir "$d/unrelated"
 if ORTAM_STORE="$d/unrelated" "$bin" delete dev; then exit 1;fi
 if ORTAM_STORE="$d/unrelated" "$bin" up dev; then exit 1;fi
@@ -70,6 +76,10 @@ with subprocess.Popen([sys.argv[1], 'preview', 'dev', '8123'], stdout=subprocess
         for _ in range(3):
             with urllib.request.urlopen(url + "/-a%20user%27s%20file", timeout=15) as response:
                 assert response.read() == open(sys.argv[2], 'rb').read()
+        subprocess.run([sys.argv[1], 'suspend', 'dev'], check=True)
+        subprocess.run([sys.argv[1], 'up', 'dev'], check=True)
+        with urllib.request.urlopen(url + "/-a%20user%27s%20file", timeout=15) as response:
+            assert response.read() == open(sys.argv[2], 'rb').read()
         conn = http.client.HTTPConnection(url[7:], timeout=10)
         conn.request('GET', '/')
         assert conn.getresponse().read()
@@ -82,6 +92,7 @@ with subprocess.Popen([sys.argv[1], 'preview', 'dev', '8123'], stdout=subprocess
         if preview.poll() is None:
             preview.terminate()
 PYTHON
+test "$session" = "$("$bin" __connect dev)"
 "$bin" ps | grep -E '^dev[[:space:]]768[[:space:]]1[[:space:]]running$'
 if [ -c /dev/kvm ] && [ "$(uname -s)" = Linux ]; then
   "$bin" exec dev -- sh -ec 'test -d /sys/bus/virtio/drivers/virtio_balloon/virtio*'
@@ -169,6 +180,9 @@ GUEST
 "$bin" stop earlier fork
 "$bin" up dev
 config "$bin"
+test "$(identity dev)" = "$original"
+test "$session" != "$("$bin" __connect dev)"
+if "$bin" __connect dev 8123 "$session"; then exit 1;fi
 test "$("$bin" exec dev -- nproc)" = 1
 test "$("$bin" exec dev -- cat note)" = later
 "$bin" stop dev
@@ -213,4 +227,15 @@ for home in "$d/a" "$d/b"; do
   test -z "$(ORTAM_HOME="$home" "$bin" ps)"
   test -z "$(find "$home" -name '.vm-*' -print)"
 done
+"$bin" delete "dev@$original"
+"$bin" delete "dev@$original"
+"$bin" up dev
+replacement=$(identity dev)
+test "$replacement" != "$original"
+if "$bin" delete "dev@$original"; then exit 1; fi
+"$bin" exec dev -- true
+"$bin" stop dev
+if "$bin" delete "dev@$original"; then exit 1; fi
+test "$(identity dev)" = "$replacement"
+"$bin" delete "dev@$replacement"
 echo PASS

@@ -11,6 +11,7 @@ pub(crate) const FILES: [&str; 4] = ["client", "known", "seed.iso", "devices"];
 pub struct Image {
     version: u8,
     pub balloon: bool,
+    pub session: String,
     machine: String,
     memory: Manifest,
     files: [String; 4],
@@ -100,6 +101,7 @@ impl Image {
         Ok(Self {
             version: 1,
             balloon: live.balloon,
+            session: live.session.clone(),
             machine: machine.into(),
 
             memory,

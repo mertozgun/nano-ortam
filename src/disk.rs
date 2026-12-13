@@ -223,9 +223,10 @@ pub enum Phase {
     Suspended(Box<crate::portable::Image>),
 }
 
-type Record = (Manifest, Config, Phase);
+pub type Record = (Manifest, Config, Phase, String);
 
 pub struct Head {
+    pub id: String,
     initial: Option<Manifest>,
     pub config: Config,
     depth: u8,
@@ -266,6 +267,7 @@ impl Head {
             }
         };
         let mut head = Self {
+            id: id(),
             directory,
             depth: 0,
             revision,
@@ -291,6 +293,7 @@ impl Head {
             head.config = record.1;
             head.initial = Some(record.0);
             head.phase = record.2;
+            head.id = record.3;
         }
         Ok(head)
     }
@@ -359,7 +362,7 @@ impl Head {
             state = Phase::Stopped;
         } else if let Phase::Running(token) = state {
             let pending = format!("pending/{token}");
-            (manifest, self.config, state) =
+            (manifest, self.config, state, self.id) =
                 serde_json::from_slice(&store.pending(home).get(&pending)?)?;
         }
         let load = if matches!(state, Phase::Suspended(_)) {
@@ -429,7 +432,7 @@ impl Head {
     fn publish(&mut self, backend: &Backend, manifest: &Manifest) -> Result<()> {
         backend.store.put(
             &self.next()?,
-            &serde_json::to_vec(&(manifest, self.config, &self.phase))?,
+            &serde_json::to_vec(&(manifest, self.config, &self.phase, &self.id))?,
         )?;
         self.retire(&backend.store);
         self.revision -= 1;
@@ -480,8 +483,12 @@ impl Head {
         let key = format!("pending/{token}");
         let mut unconfirmed = None;
         disk.update(home, |backend, manifest| {
-            let data =
-                serde_json::to_vec(&(manifest, self.config, Phase::Suspended(Box::new(image))))?;
+            let data = serde_json::to_vec(&(
+                manifest,
+                self.config,
+                Phase::Suspended(Box::new(image)),
+                &self.id,
+            ))?;
             let local = backend.store.pending(home).put(&key, &data);
             if let Err(e) = &local
                 && !e.is::<crate::store::Linked>()

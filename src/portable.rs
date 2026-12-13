@@ -54,16 +54,16 @@ pub fn machine() -> Result<String> {
 }
 
 impl Image {
-    pub fn stage(self, backend: &Backend, dir: &Path, memory: u32) -> Result<Manifest> {
+    pub fn stage(&self, backend: &Backend, dir: &Path, memory: u32) -> Result<()> {
         ensure!(
             self.version == 1 && self.machine == machine()?,
             "incompatible QEMU or CPU, choose a matching runner or use up --recover for disk only"
         );
         FILES
             .into_par_iter()
-            .zip(self.files)
+            .zip(&self.files)
             .try_for_each(|(file, key)| -> Result<()> {
-                let data = backend.store.get(&key)?;
+                let data = backend.store.get(key)?;
                 let mut out = fs::File::create(dir.join(file))?;
                 out.set_permissions(fs::Permissions::from_mode(0o600))?;
                 let len = std::io::copy(
@@ -73,8 +73,7 @@ impl Image {
                 ensure!(len <= LIMIT, "oversized {file}");
                 Ok(out.sync_data()?)
             })?;
-        self.memory.restore(backend, &dir.join("memory"), memory)?;
-        Ok(self.memory)
+        self.memory.restore(backend, &dir.join("memory"), memory)
     }
 
     pub fn capture(dir: &Path, restart: bool) -> Result<disk::Frame> {

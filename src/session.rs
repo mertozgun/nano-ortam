@@ -395,13 +395,13 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
         (Disk::open(backend.clone(), "base", dir)?.0, Phase::Stopped)
     };
     live.id = head.id.clone();
-    let (image, source) = if let Phase::Suspended(mut saved) = phase {
+    let (image, source) = if let Phase::Suspended(saved) = phase {
         ensure!(
             config.memory == head.config.memory && config.cpus == head.config.cpus,
             "stop the computer before resizing"
         );
-        let source = if let Some(id) = saved.session.take() {
-            live.session = id;
+        let source = if let Some(id) = &saved.session {
+            live.session.clone_from(id);
             resume::Source::Wake
         } else {
             resume::Source::Branch
@@ -411,7 +411,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
         seed(dir, &live.session)?;
         (None, resume::Source::Boot)
     };
-    head.config = config;
+    let original = std::mem::replace(&mut head.config, config);
     let head = Arc::new(Mutex::new(head));
     disk.live = Some(head.clone());
     live.dir = dir.into();
@@ -431,9 +431,9 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
     let ram = backend.for_memory();
     #[cfg(target_os = "linux")]
     let mut backing = Some(volatile_ram(dir)?);
-    let mut previous = image
-        .map(|i| i.stage(&ram, dir, live.config.memory))
-        .transpose()?;
+    if let Some(saved) = &image {
+        saved.stage(&ram, dir, live.config.memory)?;
+    }
     let io = serve_disk(dir, &disk)?;
     let listener = UnixListener::bind(dir.join("control"))?;
     listener.set_nonblocking(true)?;
@@ -450,8 +450,23 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
         }
         Ok(())
     };
-    let mut vm =
-        launch(dir, &mut live, Some(source), claim).with_context(|| format!("starting {name}"))?;
+    let mut vm = match launch(dir, &mut live, Some(source), claim) {
+        Ok(vm) => vm,
+        Err(error) => {
+            if error.is::<resume::StillPaused>()
+                && let Some(saved) = image
+            {
+                let mut h = head.lock().unwrap();
+                h.config = original;
+                h.phase = Phase::Suspended(saved);
+                h.advance(&disk)
+                    .context("could not restore suspension after refused wake")?;
+                return Err(error.context("wake refused, suspension retained"));
+            }
+            return Err(error.context(format!("starting {name}")));
+        }
+    };
+    let mut previous = image.map(|saved| saved.memory);
 
     disk.check()?;
     disk.ready();

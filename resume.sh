@@ -288,6 +288,7 @@ WRAPPER
 sudo install -m755 route /usr/local/bin/resolvectl
 GUEST
     "$bin" fork copy --offline nested
+    "$bin" exec copy -- sh -ec 'test ! -e /run/first-route && /usr/bin/resolvectl default-route | grep -q " yes$"'
     "$bin" exec nested -- sh -ec 'test -d /run/first-route && /usr/bin/resolvectl default-route | grep -q " no$"'
     "$bin" exec nested -- sh -c 'timeout 4 getent ahosts deb.debian.org; test "$?" = 2'
     test "$("$bin" exec nested -- cat sequence)" = 2

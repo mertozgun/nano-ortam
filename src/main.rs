@@ -156,6 +156,9 @@ fn ready(dir: &Path, live: &Live, reset_clock: bool) -> Result<bool> {
     if !login || !reset_clock {
         return Ok(login);
     }
+    sync_clock(dir, live)
+}
+fn sync_clock(dir: &Path, live: &Live) -> Result<bool> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
     probe_login(
         dir,

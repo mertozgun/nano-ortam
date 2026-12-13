@@ -672,7 +672,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                 }
             }
         })();
-        if matches!(after, After::CheckLogin) && !matches!(ready(dir, &live, true), Ok(true)) {
+        if matches!(after, After::CheckLogin) && !matches!(sync_clock(dir, &live), Ok(true)) {
             let msg = "guest login and clock sync unconfirmed";
             result = match result {
                 Err(error) => Err(error.context(msg)),

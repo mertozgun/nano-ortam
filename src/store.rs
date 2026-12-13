@@ -79,15 +79,30 @@ impl Store {
     }
 
     pub fn identity(&self) -> Result<String> {
-        use std::os::unix::fs::MetadataExt;
         let location = match &*self.backend {
-            Backend::Local(path) => {
-                let meta = fs::metadata(path)?;
-                format!("local/{}/{}", meta.dev(), meta.ino())
-            }
+            Backend::Local(_) => String::from_utf8(self.get("identity")?)?,
             Backend::Remote(s3) => format!("{}{}", s3.bucket_url, s3.prefix),
         };
         Ok(self.block_id(location.as_bytes()))
+    }
+
+    pub fn check_destination(&self, parent: &std::path::Path) -> Result<()> {
+        if let Backend::Local(source) = &*self.backend {
+            ensure!(
+                !parent.canonicalize()?.starts_with(source.canonicalize()?),
+                "choose a destination outside the source store"
+            );
+        }
+        Ok(())
+    }
+
+    pub fn initialize(&self) -> Result<()> {
+        if let Backend::Local(path) = &*self.backend
+            && !path.join("identity").try_exists()?
+        {
+            self.put("identity", crate::disk::id().as_bytes())?;
+        }
+        Ok(())
     }
 
     pub fn block_id(&self, bytes: &[u8]) -> String {
@@ -135,6 +150,9 @@ impl Store {
         hex::decode_to_slice(key.trim(), &mut bytes)
             .context("expected 64 hex digits in ORTAM_KEY_FILE")?;
         let store = Self::new(root, &bytes);
+        if import {
+            store.initialize()?;
+        }
         if let Ok(expected) = env::var("ORTAM_FLEET_STORE") {
             ensure!(
                 expected == store.identity()?,

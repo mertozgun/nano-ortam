@@ -90,6 +90,7 @@ if "$bin" fork dev one 2>"$d/conflict"; then exit 1; fi
 grep -q 'computer already exists' "$d/conflict"
 if grep -q Captured "$d/conflict"; then exit 1; fi
 mkdir "$d/isolate"
+cp "$ORTAM_STORE/identity" "$d/isolate/"
 ln -s "$ORTAM_STORE/blocks" "$d/isolate/blocks"
 cp -R "$ORTAM_STORE/env-three" "$d/isolate/"
 recovery() {

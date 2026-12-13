@@ -594,11 +594,13 @@ pub fn pack(store: &Store, destination: &Path) -> Result<()> {
     let path = std::path::absolute(destination)?;
     ensure!(!path.try_exists()?, "choose a new destination");
     let parent = path.parent().context("missing parent directory")?;
+    store.check_destination(parent)?;
     let keys = retained(store)?;
     let temp = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(parent)?;
     let target = store.local_at(temp.path());
+    target.initialize()?;
     keys.par_iter().try_for_each(|key| {
         let bytes = store.get(key)?;
         if let Some(id) = key.strip_prefix("blocks/") {
@@ -1366,6 +1368,9 @@ mod tests {
         let store = &backend.store;
         let save = tempfile::tempdir()?;
         let path = save.path().join("packed");
+        std::os::unix::fs::symlink(root, save.path().join("link"))?;
+        assert!(pack(store, &save.path().join("link/inside")).is_err());
+        assert!(!root.join("inside").exists());
         disk.save("shared", root)?;
         Head::read(store, "base")?.delete(store)?;
         disk.write(0, b"temporary")?;
@@ -1382,6 +1387,8 @@ mod tests {
         pack(store, &path)?;
         assert!(pack(store, &path).is_err());
         let target = store.local_at(&path);
+        store.initialize()?;
+        assert_ne!(target.identity()?, store.identity()?);
         assert_eq!(target.computers()?, ["shared"]);
         assert_eq!(retained(&target)?, keys);
         assert_eq!(fs::read_dir(path.join("blocks"))?.count(), 1);

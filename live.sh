@@ -117,6 +117,7 @@ test "$("$bin" ls)" = "$(printf 'base\ndev')"
 status=0
 if ORTAM_HOME="$d/read" "$bin" run dev -- true; then exit 1; fi
 mkdir "$d/isolate"
+cp "$ORTAM_STORE/identity" "$d/isolate/"
 ln -s "$ORTAM_STORE/blocks" "$d/isolate/blocks"
 cp -R "$ORTAM_STORE/env-dev" "$d/isolate/"
 recovery() {

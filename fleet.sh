@@ -20,6 +20,7 @@ cleanup() {
 }
 trap cleanup EXIT
 "$bin" import base "$image"
+"$bin" pack "$d/other"
 mkdir "$d/bin"
 ln -s "$bin" "$d/bin/ortam"
 cat >"$d/bin/ssh" <<'SSH'
@@ -32,6 +33,7 @@ export ORTAM_HOME=$LAB/$host ORTAM_KEY_FILE=$LAB/key
 unset ORTAM_CONTROLLER
 if [ "$host" != controller ];then unset ORTAM_POOL;fi
 if [ "$host" = "${DOWN:-}" ];then exit 255;fi
+if [ "$host" = "${WRONG:-}" ];then export ORTAM_STORE=$LAB/other;fi
 case "$3" in
  *__probe*) if [ "$host" = "${INCOMPATIBLE:-}" ];then echo unknown;exit 0;fi ;;
 esac
@@ -48,6 +50,9 @@ if ORTAM_CONTROLLER=controller "$bin" --pool a,b up bypass; then exit 1;fi
 if ORTAM_CONTROLLER=controller "$bin" --host a up bypass; then exit 1;fi
 if (unset ORTAM_POOL; "$bin" --controller up missing);then exit 1;fi
 if "$bin" --controller __run dev;then exit 1;fi
+if WRONG=b "$bin" ps;then exit 1;fi
+if ORTAM_POOL=b WRONG=b "$bin" fork base misplaced;then exit 1;fi
+if "$bin" inspect misplaced;then exit 1;fi
 if ORTAM_POOL=a DOWN=a "$bin" up nohost;then exit 1;fi
 if "$bin" inspect nohost;then exit 1;fi
 ORTAM_POOL=a "$bin" up dev --memory 768 --internet

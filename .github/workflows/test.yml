@@ -28,6 +28,7 @@ jobs:
           chmod +x parent/ortam candidate/ortam
         env:
           GH_TOKEN: ${{ github.token }}
+      - run: bash pressure.sh
       - run: bash limits.sh candidate oom
       - run: |
           for version in parent candidate; do

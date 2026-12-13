@@ -1217,6 +1217,17 @@ mod tests {
             pool.install(|| {
                 let disk = Disk::mapped(ram.clone(), image, dir.path(), Load::Memory)?;
                 while rayon::yield_now() == Some(rayon::Yield::Executed) {}
+                if count == 192 {
+                    let memory = File::open(dir.path().join("memory"))?;
+                    let mut buf = [0; 4];
+                    for i in 0..=count {
+                        memory.read_exact_at(&mut buf, (i * BLOCK) as u64)?;
+                        assert_eq!(&buf, if i == 0 { b"\0\0\0\0" } else { b"page" });
+                    }
+                    fs::remove_file(dir.path().join("memory"))?;
+                } else {
+                    assert!(!dir.path().join("memory").exists());
+                }
                 Ok((0..=count)
                     .filter(|&i| disk.work.slots[i].lock().unwrap().loaded)
                     .collect())

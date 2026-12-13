@@ -3,6 +3,7 @@ use crate::{
     disk::{self, Backend, Config, Disk, Phase},
     store::Store,
 };
+use rayon::prelude::*;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -273,7 +274,6 @@ fn capture(home: &Path, name: &str) -> Result<String> {
 }
 
 fn fork(home: &Path, name: &str, args: &[String], pool: &[&str]) -> Result<()> {
-    use rayon::prelude::*;
     let (children, network) = branches(name, args)?;
     let backend = Backend::new(home, false)?;
     let targets = children
@@ -727,10 +727,12 @@ pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
         }
         [cmd] if cmd == "ls" => {
             let store = Store::open(&home()?, false)?;
-            for name in store.computers()? {
-                if disk::Head::read(&store, &name)?.state().is_none() {
-                    continue;
-                }
+            let names = store
+                .computers()?
+                .into_par_iter()
+                .map(|name| Ok(disk::Head::read(&store, &name)?.state().map(|_| name)))
+                .collect::<Result<Vec<_>>>()?;
+            for name in names.into_iter().flatten() {
                 writeln!(std::io::stdout(), "{name}")?;
             }
         }

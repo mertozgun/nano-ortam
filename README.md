@@ -67,7 +67,7 @@ Keep the exports. Back up the key separately. Matching compressed blocks share a
 | `run dev -- COMMAND` | Run on a stopped or new computer. Commit only on success. |
 | `run --from draft -- COMMAND` | Test a copy. Throw away all writes. |
 
-Use lowercase names with digits, dots, underscores or hyphens. Start with a letter, digit or underscore. Use `saves` to list named snapshots. Plain `stop` and autosaves advance the computer without creating snapshot names. If another writer wins, look for the recovery name in the error. Both `up` and named `run` accept `--from SAVE` only for a new name.
+Use lowercase names with digits, dots, underscores or hyphens. Start with a letter, digit or underscore. Use `saves` to list named snapshots. Disk flushes and plain `stop` advance the computer without creating snapshot names. If another writer wins, look for the recovery name in the error. Both `up` and named `run` accept `--from SAVE` only for a new name.
 
 **For repeated calls, use `exec dev -- COMMAND`.** Each command starts a new process. Bare `exec dev` joins the shared shell when tmux is installed. Timers, background work and connections continue while the VM runs. Ortam never infers that a quiet guest is safe to pause.
 
@@ -83,8 +83,11 @@ Concurrent writers starting from the same disk compete for one next revision. On
 
 - `up` defaults to `--memory 1024 --cpus 2` and restricted networking. `--internet` also exposes host-reachable services, potentially including metadata. Enable it only for trusted work.
 - On KVM, isolated jobs and internet-enabled guests report unused pages to the host. Offline live computers retain fork support. Private memory copies must keep their pages intact.
-- Live saves sync the guest and capture changed blocks. Expect power-loss consistency. Stop applications for a consistent backup. Autosaves run every 300 seconds by default. This is a target interval. A guest sync alone cannot guarantee a remote commit. Set `ORTAM_AUTOSAVE_SECS=0` to disable them. Check `$ORTAM_HOME/NAME.log` for failures. For `unsaved`, fix storage and follow the printed retry command.
-- After runner loss, rely only on confirmed commits. Disk reads fetch compressed 2 MiB blocks on demand. Keep storage reachable. A read failure can end a session. S3 reads can cache disk blocks locally. The store grows with unique compressed blocks and every revision. There is no garbage collector. Preserve all revisions, blocks and claims. Protect runner storage with encryption. Working files, keys and RAM can be plaintext.
+- A persistent VM waits for the store on every dirty disk flush. Use a durable filesystem on independent storage for databases. **S3 is expensive for frequent commits.** A single SQLite transaction can require several round trips and several small objects. A local directory on a disposable disk dies with that disk.
+- A successful `exec` can leave data buffered in Linux. Use application transactions with full synchronization or `fsync` files and their containing directories. `ortam write` syncs the destination filesystem. A failed command can leave durable edits. Stop applications for a consistent backup. Only `suspend` preserves processes.
+- A failed disk flush can end the session. Check `$ORTAM_HOME/NAME.log` and the recovered data before retrying. An unconfirmed write may have reached storage. For `unsaved`, fix storage and follow the printed retry command.
+- Each flush stores compressed changes in 4 KiB pages. More than 4,096 changed pages or a full chain of 128 records forces a synchronous checkpoint of dirty 2 MiB blocks. Sparse writes can make this slow. Directory stores reclaim superseded change records after publication. S3 retains them. Full revisions and unique blocks accumulate on both.
+- After runner loss, rely only on confirmed commits. Disk reads fetch compressed 2 MiB blocks on demand. Keep storage reachable. A read failure can end a session. S3 reads can cache disk blocks locally. Monitor space and object counts. There is no general garbage collector. Preserve all revisions, blocks and claims. Protect runner storage with encryption. Working files, keys and RAM can be plaintext.
 - Suspend needs scratch space for RAM and the working disk. Use even MiB sizes. Background work pauses and external connections can break. Reconnect clients after wake. To change resources or networking, stop and boot again.
 
 ## Branch a running computer
@@ -97,7 +100,7 @@ ortam exec right -- cat note
 
 The parent pauses once. Each child inherits the open processes and unsaved files. Writes stay independent. Use a running parent without internet. Forking after wake can read the entire memory image. Allow space for every copy and a temporary snapshot. Check `ps` after partial failure. Successful siblings keep running.
 
-For throwaway attempts use `fork dev --ephemeral a b`. Or capture once with `template dev` and reuse with `fork dev --from-template a b` even after stopping dev. Both paths share frozen memory. Temporary workers skip autosaves. Plain `stop a` or guest shutdown discards edits. Use `stop b winner` to keep a disk save.
+For throwaway attempts use `fork dev --ephemeral a b`. Or capture once with `template dev` and reuse with `fork dev --from-template a b` even after stopping dev. Both paths share frozen memory. Temporary workers keep writes on the runner. Plain `stop a` or guest shutdown discards edits. Use `stop b winner` to keep a disk save.
 
 Forks inherit credentials, application randomness, identities and connections. Linux reseeding requires Python 3 and happens after processes can run. Use fresh boots across identities. Protect `$ORTAM_HOME/dev.template` and any interrupted `.fork-*` copies. Keep templates unchanged during use and retire them before upgrades.
 

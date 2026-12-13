@@ -6,6 +6,7 @@ d=$(mktemp -d)
 export ORTAM_HOME="$d/a" ORTAM_STORE="$d/store" ORTAM_KEY_FILE="$d/key"
 cleanup() {
   result=$?
+  chmod 700 "$ORTAM_STORE/blocks" "$ORTAM_STORE/saves" 2>/dev/null || true
   ORTAM_STORE="$d/isolate" ORTAM_HOME="$d/recovery" "$bin" stop dev >/dev/null 2>&1 || true
   for home in "$d/a" "$d/b"; do
     ORTAM_HOME=$home "$bin" stop build >/dev/null 2>&1 || true
@@ -19,7 +20,7 @@ trap cleanup EXIT
 mkdir "$ORTAM_STORE"
 openssl rand -hex 32 >"$ORTAM_KEY_FILE"
 "$bin" import base "$image"
-ORTAM_AUTOSAVE_SECS=4 "$bin" up dev --internet
+"$bin" up dev --internet
 printf 'binary\000data\377' >"$d/bytes"
 path="-a user's file"
 "$bin" write dev "$path" <"$d/bytes"
@@ -27,6 +28,16 @@ path="-a user's file"
 "$bin" exec dev -- chmod 750 -- "$path"
 "$bin" write dev "$path" <"$d/bytes"
 test "$("$bin" exec dev -- stat -c %a -- "$path")" = 750
+"$bin" exec dev -- chmod 000 -- "$path"
+"$bin" write dev "$path" <"$d/bytes"
+test "$("$bin" exec dev -- stat -c %a -- "$path")" = 0
+"$bin" exec dev -- chmod 750 -- "$path"
+"$bin" read dev "$path" | cmp "$d/bytes" -
+folder='trailing
+'
+"$bin" exec dev -- mkdir "$folder"
+"$bin" write dev "$folder/file" <"$d/bytes"
+"$bin" read dev "$folder/file" | cmp "$d/bytes" -
 if "$bin" read dev missing; then exit 1; fi
 if "$bin" exec dev -- sh -c 'exit 42'; then exit 1; else test "$?" = 42; fi
 "$bin" exec dev -- sudo systemd-run --quiet python3 -m http.server 8123 --protocol HTTP/1.1 --bind 127.0.0.1 --directory /home/debian
@@ -77,14 +88,11 @@ job=$!
 wait "$job"
 test "$(cat "$d/live")" = changed
 revisions() {
-  find "$ORTAM_STORE" -type f -path '*/env-dev/[0-9]*' | wc -l
+  find "$ORTAM_STORE" -type f -path '*/env-dev/[0-9]*' | sort | head -1
 }
-target=$(($(revisions) + 2))
-for i in $(seq 1 30); do
-  if [ "$(revisions)" -ge "$target" ]; then break; fi
-  test "$i" -lt 30
-  sleep 1
-done
+before=$(revisions)
+"$bin" exec dev -- sh -ec 'echo committed > durable; sync'
+test "$(revisions)" != "$before"
 test "$("$bin" saves)" = base
 status=0
 if ORTAM_HOME="$d/read" "$bin" run dev -- true; then exit 1; fi
@@ -96,6 +104,7 @@ recovery() {
 }
 recovery up dev --recover
 test "$(recovery exec dev -- cat /opt/proof)" = original
+test "$(recovery exec dev -- cat durable)" = committed
 recovery stop dev
 "$bin" save dev point
 marker=$(ORTAM_HOME="$d/read" "$bin" run --from point -- sh -ec 'cat /opt/proof; exit 42') || status=$?
@@ -154,18 +163,12 @@ test "$("$bin" exec dev -- cat note)" = later
 "$bin" up earlier
 test "$("$bin" exec earlier -- cat note)" = divergent
 "$bin" exec earlier -- sh -ec 'echo proof > pending; sync'
-for path in env-earlier saves; do
-  mv "$ORTAM_STORE/$path" "$d/$path"
-  touch "$ORTAM_STORE/$path"
-done
+chmod 500 "$ORTAM_STORE/blocks" "$ORTAM_STORE/saves"
 if "$bin" stop earlier 2>"$d/problem"; then exit 1; fi
 grep -q 'retry ortam stop earlier' "$d/problem"
 "$bin" ps | grep '^earlier[[:space:]].*unsaved'
 test -z "$(find "$ORTAM_HOME" -name memory)"
-for path in env-earlier saves; do
-  unlink "$ORTAM_STORE/$path"
-  mv "$d/$path" "$ORTAM_STORE/$path"
-done
+chmod 700 "$ORTAM_STORE/blocks" "$ORTAM_STORE/saves"
 "$bin" stop earlier 2>"$d/receipt"
 grep -q '^Committed earlier ' "$d/receipt"
 "$bin" run earlier -- sh -ec 'test "$(cat pending)" = proof'
@@ -188,10 +191,10 @@ os.close(slave)
 os.close(master)
 PYTHON
 code=0
-"$bin" exec build -- sh -ec 'echo partial > note; exit 42' || code=$?
+"$bin" exec build -- sh -ec 'echo partial > note; sync; exit 42' || code=$?
 test "$code" = 42
 test "$("$bin" exec build -- cat note)" = partial
-test "$(find "$ORTAM_STORE/env-build" -type f | wc -l)" -eq 3
+test "$(find "$ORTAM_STORE/env-build" -type f | wc -l)" -gt 3
 "$bin" stop build
 ORTAM_HOME="$d/a" "$bin" run build -- sh -ec 'test "$(cat note)" = partial'
 for home in "$d/a" "$d/b"; do

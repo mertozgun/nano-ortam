@@ -126,6 +126,12 @@ impl Store {
         Ok(Self::new(root, &bytes))
     }
 
+    pub fn discard_delta(&self, key: &str) {
+        if let Backend::Local(dir) = &*self.backend {
+            let _ = fs::remove_file(dir.join(key));
+        }
+    }
+
     pub fn put(&self, key: &str, bytes: &[u8]) -> Result<()> {
         ensure!(
             valid(key) && bytes.len() <= MAX_OBJECT,
@@ -229,7 +235,12 @@ impl Store {
                     if !f.file_name().as_encoded_bytes().starts_with(b".")
                         && f.file_type()?.is_file()
                     {
-                        keys.push(f.file_name().to_string_lossy().into_owned());
+                        let key = f.file_name().to_string_lossy().into_owned();
+                        if !first || keys.is_empty() {
+                            keys.push(key);
+                        } else if key < keys[0] {
+                            keys[0] = key;
+                        }
                     }
                 }
                 keys

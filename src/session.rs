@@ -596,30 +596,28 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                     checked(ssh(dir, &live.port).arg("sync").stdin(Stdio::null()))?;
                 }
                 freezing = true;
-                return resume::freeze(dir, |restart| {
+                let prepare = |frame| portable::Image::prepare(&ram, dir, &live, frame, &machine);
+                let copy = resume::freeze(dir, !suspend, || {
                     let frame = portable::Image::capture(dir, memory.as_ref(), !suspend)?;
-                    let branch = if suspend {
-                        None
-                    } else {
-                        let branch = disk.frozen(dir)?;
-                        restart()?;
-                        Some(branch)
-                    };
-                    let img = portable::Image::prepare(&ram, dir, &live, frame, &machine)?;
-                    if let Some(branch) = branch {
-                        captured = Some(serde_json::to_string(&(
-                            branch.store(&backend)?,
-                            config,
-                            Phase::Suspended(Box::new(img)),
-                            &live.id,
-                        ))?);
-                    } else {
-                        let mut h = head.lock().unwrap();
-                        conflict = h.suspend(&mut disk, home, img)?;
-                        h.phase = Phase::Stopped;
+                    if !suspend {
+                        return Ok(Some((frame, disk.frozen(dir)?)));
                     }
-                    Ok(0)
-                });
+                    let image = prepare(frame)?;
+                    let mut h = head.lock().unwrap();
+                    conflict = h.suspend(&mut disk, home, image)?;
+                    h.phase = Phase::Stopped;
+                    Ok(None)
+                })?;
+                if let Some((frame, branch)) = copy {
+                    let image = prepare(frame)?;
+                    captured = Some(serde_json::to_string(&(
+                        branch.store(&backend)?,
+                        config,
+                        Phase::Suspended(Box::new(image)),
+                        &live.id,
+                    ))?);
+                }
+                return Ok(0);
             }
             if stop {
                 if !stopped {

@@ -154,18 +154,25 @@ fn configure_dns(dir: &Path, live: &Live) -> bool {
     );
     matches!(probe_login(dir, &live.port, &probe), Ok(true))
 }
-fn ready(dir: &Path, live: &Live, reset_clock: bool) -> Result<bool> {
-    Ok(probe_login(dir, &live.port, "test -e /run/ortam-ready")?
-        && (!reset_clock || sync_clock(dir, live)?))
-}
 fn sync_clock(dir: &Path, live: &Live) -> Result<bool> {
+    let start = Instant::now();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
-    probe_login(
-        dir,
-        &live.port,
-        &format!("sudo -n date -u -s @{} >/dev/null", now.as_secs_f64()),
-    )
+    let command = format!("sudo -n date -u -s @{} >/dev/null", now.as_secs_f64());
+    Ok(probe_login(dir, &live.port, &command)? && start.elapsed() < Duration::from_secs(2))
 }
+
+fn confirm(dir: &Path, live: &mut Live) {
+    if let Status::Checking { clock, dns } = live.state {
+        let clock = clock && !matches!(sync_clock(dir, live), Ok(true));
+        let dns = dns && !configure_dns(dir, live);
+        live.state = if clock || dns {
+            Status::Checking { clock, dns }
+        } else {
+            Status::Running
+        };
+    }
+}
+
 fn probe_login(dir: &Path, port: &str, command: &str) -> Result<bool> {
     let probe = ssh(dir, port)
         .arg(command)
@@ -291,9 +298,12 @@ fn launch(
     let deadline = Instant::now() + Duration::from_secs(if accel == "tcg" { 420 } else { 120 });
     loop {
         ensure!(vm.0.try_wait()?.is_none(), "VM exited before login");
-        match ready(dir, live, resuming) {
+        match probe_login(dir, &live.port, "test -e /run/ortam-ready") {
             Ok(true) => {
-                live.state = Status::Dns;
+                live.state = Status::Checking {
+                    clock: resuming,
+                    dns: true,
+                };
                 break;
             }
             Ok(false) if Instant::now() <= deadline => {}
@@ -310,8 +320,8 @@ fn launch(
         initialize_branch(dir, &port, deadline, &live.session)
             .context("initializing fork identity")?;
     }
-    if live.state == Status::Dns && (0..2).any(|_| configure_dns(dir, live)) {
-        live.state = Status::Running;
+    for _ in 0..2 {
+        confirm(dir, live);
     }
     Ok(vm)
 }

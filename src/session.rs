@@ -32,7 +32,10 @@ pub enum Status {
     #[default]
     Starting,
     Login,
-    Dns,
+    Checking {
+        clock: bool,
+        dns: bool,
+    },
     Running,
     Unsaved,
 }
@@ -41,7 +44,7 @@ impl std::fmt::Display for Status {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Starting => "starting",
-            Self::Login | Self::Dns => "unconfirmed",
+            Self::Login | Self::Checking { .. } => "unconfirmed",
             Self::Running => "running",
             Self::Unsaved => "unsaved",
         })
@@ -109,20 +112,27 @@ pub(crate) fn lock(home: &Path, name: &str) -> Result<fs::File> {
         .append(true)
         .open(home.join(format!("{name}.lock")))?)
 }
+fn runner_holds(file: &fs::File) -> Result<bool> {
+    match file.try_lock_shared() {
+        Err(fs::TryLockError::WouldBlock) => Ok(true),
+        Ok(()) => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
 fn current(home: &Path, name: &str) -> Result<Live> {
     local(home, name)?.with_context(|| format!("{name} is not running"))
 }
 fn local(home: &Path, key: &str) -> Result<Option<Live>> {
     let (name, expected) = target(key)?;
-    let f = lock(home, name)?;
-    match f.try_lock_shared() {
-        Err(fs::TryLockError::WouldBlock) => {}
-        Ok(()) => return Ok(None),
-        Err(e) => return Err(e.into()),
+    if !runner_holds(&lock(home, name)?)? {
+        return Ok(None);
     }
-    let vm: Live = serde_json::from_slice(
-        &fs::read(home.join(format!("{name}.live"))).context("runner is starting")?,
-    )?;
+    let registry =
+        fs::File::open(home.join(format!("{name}.live"))).context("runner is starting")?;
+    let mut vm: Live = serde_json::from_reader(BufReader::new(&registry))?;
+    if vm.state == Status::Running && !runner_holds(&registry)? {
+        vm.state = Status::Login;
+    }
     ensure!(
         vm.store == Store::open(home, false)?.identity()?,
         "runner is using a different store"
@@ -223,7 +233,7 @@ fn run_once(name: &str, discard: bool, args: &[String], network: Option<bool>) -
     let mut vm = launch(dir, &mut live, None, || Ok(()))?;
     disk.check()?;
     disk.ready();
-    if live.state == Status::Dns {
+    if live.state != Status::Running {
         let _ = writeln!(std::io::stderr(), "Guest DNS route unconfirmed");
     }
     let mut child = ChildGuard(guest_command(dir, &live.port, args, false).spawn()?);
@@ -300,9 +310,7 @@ fn branches<'a>(name: &str, children: &'a [String]) -> Result<(&'a [String], Opt
 }
 
 fn capture(home: &Path, name: &str) -> Result<String> {
-    let vm = current(home, name)?;
-    ensure!(vm.state == Status::Running, "{name} is {}", vm.state);
-    request(&vm, Control::Fork)
+    request(&current(home, name)?, Control::Fork)
 }
 
 fn fork(home: &Path, name: &str, args: &[String], pool: &[&str]) -> Result<()> {
@@ -447,18 +455,19 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
     disk.live = Some(head.clone());
     live.dir = dir.into();
     live.store = backend.store.identity()?;
-    let mut recorded = None;
-    let mut record = |live: &Live| -> Result<()> {
-        if Some(live.state) == recorded {
+    let mut published = None;
+    let record = |live: &Live, published: &mut Option<(Status, fs::File)>| -> Result<()> {
+        if matches!(published, Some((state, _)) if *state == live.state) {
             return Ok(());
         }
+        *published = None;
         let mut temp = tempfile::NamedTempFile::new_in(home)?;
+        temp.as_file().try_lock()?;
         serde_json::to_writer(temp.as_file_mut(), live)?;
-        temp.persist(&registry)?;
-        recorded = Some(live.state);
+        *published = Some((live.state, temp.persist(&registry)?));
         Ok(())
     };
-    record(&live)?;
+    record(&live, &mut published)?;
     ensure!(
         env::var_os("AWS_SESSION_TOKEN").is_none() || !backend.store.remote(),
         "live sessions require long-lived S3 credentials"
@@ -505,7 +514,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
 
     disk.check()?;
     disk.ready();
-    let status = if let Err(error) = record(&live) {
+    let status = if let Err(error) = record(&live, &mut published) {
         let _ = writeln!(std::io::stderr(), "publishing runner status: {error:#}");
         "Guest active, runner status unconfirmed. Check ps for"
     } else if live.state == Status::Running {
@@ -549,8 +558,14 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
         }
         if login.elapsed() >= Duration::from_secs(5) {
             if live.state == Status::Login {
-                if matches!(ready(dir, &live, true), Ok(true)) {
-                    live.state = Status::Dns;
+                if matches!(
+                    probe_login(dir, &live.port, "test -e /run/ortam-ready"),
+                    Ok(true)
+                ) {
+                    live.state = Status::Checking {
+                        clock: true,
+                        dns: true,
+                    };
                 } else if let Err(err) = resume::recover(dir) {
                     let _ = writeln!(
                         std::io::stderr(),
@@ -558,12 +573,10 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                     );
                 }
             }
-            if live.state == Status::Dns && configure_dns(dir, &live) {
-                live.state = Status::Running;
-            }
+            confirm(dir, &mut live);
             login = Instant::now();
         }
-        let _ = record(&live);
+        let _ = record(&live, &mut published);
         let mut client = if exited {
             None
         } else {
@@ -635,10 +648,13 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                     Ok(format!("Saved {save} ({n} changed blocks)"))
                 }
                 Control::Fork => {
+                    ensure!(live.state == Status::Running, "{name} is {}", live.state);
+                    published = None;
                     let capture = resume::freeze(dir, true, || {
                         Ok((portable::Image::capture(dir, true)?, disk.frozen(dir)?))
                     });
                     let (frame, branch) = rejoin(&mut live, capture)?;
+                    let _ = record(&live, &mut published);
                     let image =
                         portable::Image::prepare(&ram, dir, &live, frame, &machine, &mut previous)?;
                     Ok(serde_json::to_string(&(
@@ -650,6 +666,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                 }
                 Control::Suspend => {
                     sync_guest(dir, &live, None)?;
+                    published = None;
                     let publication = resume::freeze(dir, false, || {
                         let frame = portable::Image::capture(dir, false)?;
                         let image = portable::Image::prepare(
@@ -680,7 +697,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                     if live.state != Status::Unsaved {
                         sync_guest(dir, &live, Some(&mut vm))?;
                         live.state = Status::Unsaved;
-                        let _ = record(&live);
+                        let _ = record(&live, &mut published);
                     }
                     ensure!(vm.0.wait()?.success(), "guest failed");
                     #[cfg(target_os = "linux")]
@@ -707,9 +724,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                 }
             }
         })();
-        if matches!(live.state, Status::Login | Status::Dns) {
-            let _ = record(&live);
-        }
+        let _ = record(&live, &mut published);
         let response = result.map_err(|e| format!("{e:#}"));
         let reply = || {
             if !matches!(action, Control::Fork) {
@@ -893,7 +908,10 @@ pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
         [cmd, name, opts @ ..] if cmd == "exec" || cmd == "__connect" => {
             let vm = current(&home()?, name)?;
             ensure!(
-                matches!(vm.state, Status::Running | Status::Login | Status::Dns),
+                matches!(
+                    vm.state,
+                    Status::Running | Status::Login | Status::Checking { .. }
+                ),
                 "{name} is {}",
                 vm.state
             );

@@ -741,8 +741,11 @@ pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
         }
         [cmd] if cmd == "ls" => {
             let store = Store::open(&home()?, false)?;
-            let names = store
-                .computers()?
+            let names = store.computers()?;
+            if names.is_empty() {
+                store.confirm_store()?;
+            }
+            let names = names
                 .into_par_iter()
                 .map(|name| Ok(disk::Entry::read(&store, &name)?.state().map(|_| name)))
                 .collect::<Result<Vec<_>>>()?;
@@ -774,6 +777,11 @@ pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
                 .iter()
                 .map(|arg| target(arg))
                 .collect::<Result<Vec<_>>>()?;
+            let mut seen = std::collections::BTreeSet::new();
+            ensure!(
+                targets.iter().all(|(name, _)| seen.insert(name)),
+                "expected distinct delete targets"
+            );
             for ((name, expected), key) in targets.into_iter().zip(names) {
                 let _guard = if pool.is_empty() {
                     if let Some(vm) = local(&home, key)? {
@@ -791,6 +799,9 @@ pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
                 let entry = disk::Entry::read(&store, name)?;
                 let head = entry.head();
                 if entry.state().is_none() {
+                    if head.current().is_none() {
+                        store.confirm_store()?;
+                    }
                     continue;
                 }
                 ensure!(

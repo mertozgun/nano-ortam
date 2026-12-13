@@ -305,6 +305,12 @@ impl Store {
         Ok(wire)
     }
 
+    pub fn confirm_store(&self) -> Result<()> {
+        self.get("identity")
+            .context("store unavailable or not initialized")?;
+        Ok(())
+    }
+
     pub fn computers(&self) -> Result<Vec<String>> {
         let mut names = self
             .list("", false)?

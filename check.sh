@@ -82,8 +82,20 @@ PYTHON
 test "$(find "$ORTAM_STORE/env-project" -type f | wc -l)" -eq 3
 test "$("$bin" run project -- cat work)" = "$winner"
 test "$("$bin" ls)" = "$(printf 'base\nproject')"
+id=$("$bin" inspect project | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+mkdir "$d/unmounted"
+if ORTAM_STORE="$d/unmounted" "$bin" ls; then exit 1; fi
+if ORTAM_STORE="$d/unmounted" "$bin" delete "project@$id"; then exit 1; fi
+if "$bin" delete "project@$id" base project; then exit 1; fi
+"$bin" inspect "project@$id" >/dev/null
+test "$("$bin" ls)" = "$(printf 'base\nproject')"
+
 if "$bin" up project --ephemeral; then exit 1; fi
 test -z "$(find "$ORTAM_HOME" -name '.vm-*')"
+"$bin" delete "project@$id" base
+"$bin" delete "project@$id" missing
+"$bin" ls >"$d/empty"
+test ! -s "$d/empty"
 unset ORTAM_STORE ORTAM_KEY_FILE
 export ORTAM_HOME="$d/default" AWS_SESSION_TOKEN=dummy
 "$bin" import base "$image"

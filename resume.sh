@@ -304,6 +304,11 @@ GUEST
     test "$("$bin" exec copy -- cat /run/ortam-id)" != "$("$bin" exec nested -- cat /run/ortam-id)"
     "$bin" inspect copy | python3 -c 'import json,sys; assert json.load(sys.stdin)["config"]["internet"]'
     "$bin" inspect nested | python3 -c 'import json,sys; assert not json.load(sys.stdin)["config"]["internet"]'
+    "$bin" exec nested -- sudo install -m755 /usr/bin/false /usr/local/bin/resolvectl
+    "$bin" stop nested
+    if "$bin" up nested 2>"$d/dns"; then exit 1;fi
+    grep -q 'DNS unconfirmed' "$d/dns"
+    "$bin" exec nested -- sudo rm /usr/local/bin/resolvectl
     "$bin" delete nested copy
     sessions=$("$bin" ps)
     test -z "$sessions"

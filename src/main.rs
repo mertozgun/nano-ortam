@@ -147,16 +147,16 @@ fn guest_ssh(dir: &Path, port: &str, options: &[&str]) -> Command {
     clean(&mut c);
     c
 }
-fn ready(dir: &Path, live: &Live, reset_clock: bool) -> Result<bool> {
+fn configure_dns(dir: &Path, live: &Live) -> bool {
     let probe = format!(
-        r#"test -e /run/ortam-ready && sudo -n resolvectl default-route "$(cat /sys/class/net/e*/ifindex)" {}"#,
+        r#"if systemctl is-active --quiet systemd-resolved; then sudo -n resolvectl default-route "$(cat /sys/class/net/e*/ifindex)" {}; fi"#,
         live.config.internet
     );
-    let login = probe_login(dir, &live.port, &probe)?;
-    if !login || !reset_clock {
-        return Ok(login);
-    }
-    sync_clock(dir, live)
+    matches!(probe_login(dir, &live.port, &probe), Ok(true))
+}
+fn ready(dir: &Path, live: &Live, reset_clock: bool) -> Result<bool> {
+    Ok(probe_login(dir, &live.port, "test -e /run/ortam-ready")?
+        && (!reset_clock || sync_clock(dir, live)?))
 }
 fn sync_clock(dir: &Path, live: &Live) -> Result<bool> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
@@ -309,6 +309,9 @@ fn launch(
     if branch {
         initialize_branch(dir, &port, deadline, &live.session)
             .context("initializing fork identity")?;
+    }
+    if live.state == "running" && !(0..2).any(|_| configure_dns(dir, live)) {
+        live.state = "unconfirmed".into();
     }
     Ok(vm)
 }

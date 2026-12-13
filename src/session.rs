@@ -202,6 +202,9 @@ fn run_once(name: &str, discard: bool, args: &[String], network: Option<bool>) -
     let mut vm = launch(dir, &mut live, None, || Ok(()))?;
     disk.check()?;
     disk.ready();
+    if live.state == "unconfirmed" {
+        let _ = writeln!(std::io::stderr(), "Guest DNS route unconfirmed");
+    }
     let mut child = ChildGuard(guest_command(dir, &live.port, args, false).spawn()?);
     loop {
         disk.check()?;
@@ -488,7 +491,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
     } else if live.state == "running" {
         "Ready"
     } else {
-        "Resumed with login and clock unconfirmed, retry exec for"
+        "Guest active, login, clock or DNS unconfirmed. Try exec on"
     };
     let _ = writeln!(
         std::io::stdout(),
@@ -525,7 +528,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
             live.state = "unsaved".into();
         }
         if live.state == "unconfirmed" && login.elapsed() >= Duration::from_secs(5) {
-            if matches!(ready(dir, &live, true), Ok(true)) {
+            if configure_dns(dir, &live) && matches!(ready(dir, &live, true), Ok(true)) {
                 live.state = "running".into();
             } else if let Err(err) = resume::recover(dir) {
                 let _ = writeln!(

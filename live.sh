@@ -33,6 +33,11 @@ test "$("$bin" exec dev -- stat -c %a -- "$path")" = 750
 test "$("$bin" exec dev -- stat -c %a -- "$path")" = 0
 "$bin" exec dev -- chmod 750 -- "$path"
 "$bin" read dev "$path" | cmp "$d/bytes" -
+folder='trailing
+'
+"$bin" exec dev -- mkdir "$folder"
+"$bin" write dev "$folder/file" <"$d/bytes"
+"$bin" read dev "$folder/file" | cmp "$d/bytes" -
 if "$bin" read dev missing; then exit 1; fi
 if "$bin" exec dev -- sh -c 'exit 42'; then exit 1; else test "$?" = 42; fi
 "$bin" exec dev -- sudo systemd-run --quiet python3 -m http.server 8123 --protocol HTTP/1.1 --bind 127.0.0.1 --directory /home/debian

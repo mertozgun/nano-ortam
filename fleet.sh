@@ -1,12 +1,13 @@
 #!/bin/sh
 set -eu
-bin=${BIN:-target/release/ortam}
+bin=$(command -v "${BIN:-target/release/ortam}")
 image=${1:?pass a Debian genericcloud qcow2}
 d=$(mktemp -d)
 case "$bin" in /*) ;; *) bin=$PWD/$bin;; esac
 export LAB=$d ORTAM_HOME=$d/controller ORTAM_STORE=$d/store ORTAM_KEY_FILE=$d/key
 unset ORTAM_CONTROLLER ORTAM_POOL ORTAM_RUNNER ORTAM_FLEET_STORE
 export TRACE=$d/trace
+: >"$TRACE"
 chmod 700 "$d"
 openssl rand -hex 32 >"$d/key"
 cleanup() {

@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+unset ORTAM_CONTROLLER ORTAM_POOL ORTAM_RUNNER ORTAM_FLEET_STORE
 bin=${BIN:-target/release/ortam}
 image=${1:?pass a Debian genericcloud qcow2}
 d=$(mktemp -d)

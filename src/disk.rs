@@ -107,20 +107,33 @@ impl Backend {
             let _ = fs::write(path, wire);
         }
     }
-    fn fetch(&self, block: &str) -> Result<Vec<u8>> {
-        let cached = self
-            .slot(block)
-            .and_then(|path| fs::read(path).ok())
-            .and_then(|bytes| self.store.unseal(block, bytes).ok());
-        let bytes = if let Some(data) = cached {
-            data
-        } else {
-            let data = self.store.get(&format!("blocks/{block}"))?;
-            self.fetched.fetch_add(data.len() as u64, Ordering::Relaxed);
-            ensure!(self.store.block_id(&data) == block, "wrong block contents");
-            self.cache(block, &data);
-            data
+    fn compressed(&self, block: &str) -> Result<Vec<u8>> {
+        let slot = self.slot(block);
+        let cached = || {
+            self.store
+                .unseal(block, fs::read(slot.as_ref()?).ok()?)
+                .ok()
         };
+        if let Some(data) = cached() {
+            return Ok(data);
+        }
+        let lock = slot
+            .as_ref()
+            .and_then(|path| File::options().create(true).append(true).open(path).ok())
+            .filter(|f| f.lock().is_ok());
+        if lock.is_some()
+            && let Some(data) = cached()
+        {
+            return Ok(data);
+        }
+        let data = self.store.get(&format!("blocks/{block}"))?;
+        self.fetched.fetch_add(data.len() as u64, Ordering::Relaxed);
+        ensure!(self.store.block_id(&data) == block, "wrong block contents");
+        self.cache(block, &data);
+        Ok(data)
+    }
+    fn fetch(&self, block: &str) -> Result<Vec<u8>> {
+        let bytes = self.compressed(block)?;
         let data = zstd::bulk::decompress(&bytes, BLOCK)?;
         ensure!(data.len() == BLOCK, "short disk block");
         Ok(data)
@@ -1259,6 +1272,15 @@ mod tests {
         let packed = zstd::bulk::compress(&data, 1)?;
         let block = backend.store.block_id(&packed);
         backend.store.put(&format!("blocks/{block}"), &packed)?;
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    start.wait();
+                    assert_eq!(ram.fetch(&block).unwrap(), data);
+                });
+            }
+        });
         assert_eq!(ram.fetch(&block)?, data);
         assert_eq!(ram.bytes(), packed.len() as u64);
         assert_eq!(backend.fetch(&block)?, data);

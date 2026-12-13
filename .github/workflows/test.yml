@@ -1,33 +1,41 @@
-name: Linux VM
-on: [push, workflow_dispatch]
+name: Persistent workload
+on:
+  push:
+    branches: [persistent-bench]
 permissions:
   contents: read
 jobs:
-  kvm:
+  compare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
       - run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils genisoimage libnbd-bin fuse3 libcurl4-openssl-dev
-          sudo chown "$USER" /dev/kvm
           test -c /dev/kvm
-      - run: |
-          cargo fmt --check
-          cargo clippy --locked --release --all-targets -- -D warnings
-          cargo test --locked --release
-          cargo build --locked --release
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: linux-x86_64
-          path: target/release/ortam
-          if-no-files-found: error
-      - run: |
-          BIN=target/release/ortam sh fleet.sh
+          sudo chown "$USER" /dev/kvm
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils libnbd-bin python3-cryptography genisoimage fuse3 libcurl4-openssl-dev
           sh image.sh
-          BIN=target/release/ortam sh check.sh debian.qcow2
-          BIN=target/release/ortam sh live.sh debian.qcow2
-          BIN=target/release/ortam sh resume.sh debian.qcow2
+          curl -fsSL https://github.com/mertozgun/nano-ortam/releases/download/v0.15.0/ortam-linux-x86_64 -o old
+          echo "fd86fae9bd9576f4182dd4f89395ed84392cb0fff66804e39fd82f3c4cd529ae  old" | sha256sum -c
+          chmod +x old
+          git clone -q --single-branch -b v1.3.1 https://github.com/madler/zlib src-z
+          git -C src-z bundle create ../code.bundle HEAD refs/tags/v1.3.1
+          mkdir kit
+          mv code.bundle kit/
+          python3 -m pip download --only-binary=:all: --dest kit click==8.1.8
+          cp dev.py kit/
+          tar -cf kit.tar -C kit .
+          lscpu | head -23
+          free -m
+          df -h .
+          python3 -u persistent.py ./old
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: measurements
+          path: |
+            results*
+

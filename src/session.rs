@@ -231,15 +231,24 @@ fn volatile_ram(dir: &Path) -> Result<fs::File> {
     Ok(ram)
 }
 
-fn request(vm: &Live, action: &str, target: &str, expected: &str) -> Result<String> {
-    let mut socket = UnixStream::connect(vm.dir.join("control"))?;
-    write!(socket, "{action} {target}")?;
+#[derive(Debug, Serialize, Deserialize)]
+enum Control {
+    Delete,
+    Save(String),
+    Fork,
+    Suspend,
+    Stop,
+}
+
+fn request(vm: &Live, action: Control) -> Result<String> {
+    let socket = UnixStream::connect(vm.dir.join("control"))?;
+    serde_json::to_writer(&socket, &action)?;
     socket.shutdown(std::net::Shutdown::Write)?;
-    let mut msg = String::new();
-    socket.read_to_string(&mut msg)?;
-    ensure!(msg.starts_with(expected), "{action} unconfirmed: {msg}");
-    if action != "fork" {
-        let _ = write!(std::io::stderr(), "{msg}");
+    let result: Result<String, String> = serde_json::from_reader(BufReader::new(socket))
+        .with_context(|| format!("{action:?} unconfirmed"))?;
+    let msg = result.map_err(anyhow::Error::msg)?;
+    if !matches!(action, Control::Fork) {
+        let _ = writeln!(std::io::stderr(), "{msg}");
     }
     Ok(msg)
 }
@@ -269,8 +278,7 @@ fn branches<'a>(name: &str, children: &'a [String]) -> Result<(&'a [String], Opt
 fn capture(home: &Path, name: &str) -> Result<String> {
     let vm = current(home, name)?;
     ensure!(vm.state == "running", "{name} is {}", vm.state);
-    let reply = request(&vm, "fork", target(name)?.0, "Captured ")?;
-    Ok(reply["Captured ".len()..].to_owned())
+    request(&vm, Control::Fork)
 }
 
 fn fork(home: &Path, name: &str, args: &[String], pool: &[&str]) -> Result<()> {
@@ -552,23 +560,21 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                 }
             }
         };
-        let (action, save) = if let Some(s) = client.as_mut() {
-            let mut line = String::new();
+        let action = if let Some(s) = client.as_mut() {
+            let mut input = Vec::new();
             if s.set_nonblocking(false).is_err()
                 || s.set_read_timeout(Some(Duration::from_secs(3))).is_err()
-                || s.take(256).read_to_string(&mut line).is_err()
+                || s.take(257).read_to_end(&mut input).is_err()
+                || input.len() > 256
             {
                 continue;
             }
-            let Some((action, target)) = line.split_once(' ') else {
+            let Ok(action) = serde_json::from_slice(&input) else {
                 continue;
             };
-            if valid(target).is_err() {
-                continue;
-            }
-            (action.to_owned(), target.to_owned())
+            action
         } else if exited {
-            ("stop".to_owned(), name.to_owned())
+            Control::Stop
         } else {
             let mut control = [PollFd::new(&listener, PollFlags::IN)];
             let timeout = Timespec {
@@ -585,11 +591,11 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
         let mut after = After::Listen;
         let mut result = (|| -> Result<String> {
             disk.check()?;
-            if live.state == "unsaved" && !matches!(action.as_str(), "stop" | "delete") {
+            if live.state == "unsaved" && !matches!(action, Control::Stop | Control::Delete) {
                 bail!("use stop to retry checkpoint")
             }
-            match action.as_str() {
-                "delete" => {
+            match &action {
+                Control::Delete => {
                     if live.state != "unsaved" {
                         vm.0.kill()?;
                         vm.0.wait()?;
@@ -601,28 +607,27 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                         .with_context(|| format!("guest gone, deletion of {name}@{} unconfirmed, check inspect for a remaining claim", live.id))?;
                     Ok(format!("Deleted {name}"))
                 }
-                "save" => {
-                    let child = disk::Head::vacant(&backend.store, &save)?;
+                Control::Save(save) => {
+                    let child = disk::Head::vacant(&backend.store, save)?;
                     checked(ssh(dir, &live.port).arg("sync").stdin(Stdio::null()))?;
                     let n = disk.save_copy(child, dir)?;
                     Ok(format!("Saved {save} ({n} changed blocks)"))
                 }
-                "fork" => {
+                Control::Fork => {
                     after = After::CheckLogin;
                     let (frame, branch) = resume::freeze(dir, true, || {
                         Ok((portable::Image::capture(dir, true)?, disk.frozen(dir)?))
                     })?;
                     let image =
                         portable::Image::prepare(&ram, dir, &live, frame, &machine, &mut previous)?;
-                    let saved = serde_json::to_string(&(
+                    Ok(serde_json::to_string(&(
                         branch.store(&backend)?,
                         config,
                         Phase::Suspended(Box::new(image)),
                         &live.id,
-                    ))?;
-                    Ok(format!("Captured {saved}"))
+                    ))?)
                 }
-                "suspend" => {
+                Control::Suspend => {
                     checked(ssh(dir, &live.port).arg("sync").stdin(Stdio::null()))?;
                     after = After::CheckLogin;
                     let conflict = resume::freeze(dir, false, || {
@@ -647,7 +652,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                     }
                     Ok(format!("Suspended {name}"))
                 }
-                "stop" => {
+                Control::Stop => {
                     if live.state != "unsaved" {
                         shutdown(dir, &live, &mut vm)?;
                         live.state = "unsaved".into();
@@ -675,7 +680,6 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                     }
                     Ok(format!("Committed {name} ({n} touched blocks)"))
                 }
-                _ => bail!("unknown control request"),
             }
         })();
         if matches!(after, After::CheckLogin) && !matches!(ready(dir, &live, true), Ok(true)) {
@@ -688,13 +692,14 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
             live.state = "unconfirmed".into();
             let _ = record(&live);
         }
-        let response = result.unwrap_or_else(|e| format!("Error: {e:#}"));
+        let response = result.map_err(|e| format!("{e:#}"));
         let reply = || {
-            if action != "fork" {
-                let _ = writeln!(std::io::stderr(), "{response}");
+            if !matches!(action, Control::Fork) {
+                let msg = response.as_ref().unwrap_or_else(|e| e);
+                let _ = writeln!(std::io::stderr(), "{msg}");
             }
-            if let Some(mut s) = client {
-                let _ = writeln!(s, "{response}");
+            if let Some(s) = client {
+                let _ = serde_json::to_writer(std::io::BufWriter::new(s), &response);
             }
         };
         if matches!(after, After::Release) {
@@ -775,7 +780,7 @@ pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
             for ((name, expected), key) in targets.into_iter().zip(names) {
                 let _guard = if pool.is_empty() {
                     if let Some(vm) = local(&home, key)? {
-                        request(&vm, "delete", name, "Deleted ")?;
+                        request(&vm, Control::Delete)?;
                         continue;
                     }
                     let guard = lock(&home, name)?;
@@ -879,7 +884,7 @@ pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
             valid(copy)?;
             let home = home()?;
             if let Some(vm) = local(&home, name)? {
-                request(&vm, "save", copy, "Saved ")?;
+                request(&vm, Control::Save(copy.clone()))?;
             } else {
                 let backend = Backend::new(&home, false)?;
                 let (disk, config, _, _) = disk::Head::read(&backend.store, name)?.snapshot()?;
@@ -890,11 +895,14 @@ pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
             let home = home()?;
             let name = target(key)?.0;
             if let Some(vm) = local(&home, key)? {
-                if cmd == "stop" {
-                    request(&vm, "stop", name, "Committed ")?;
-                } else {
-                    request(&vm, "suspend", name, "Suspended ")?;
-                }
+                request(
+                    &vm,
+                    if cmd == "stop" {
+                        Control::Stop
+                    } else {
+                        Control::Suspend
+                    },
+                )?;
             } else {
                 let state = disk::Head::read(&Store::open(&home, false)?, key)?.state();
                 ensure!(

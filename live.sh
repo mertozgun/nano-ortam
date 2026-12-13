@@ -36,13 +36,17 @@ python3 - <<'PY'
 import os, json, socket
 from pathlib import Path
 directory = json.loads((Path(os.environ["ORTAM_HOME"]) / "dev.live").read_text())["dir"]
-with socket.socket(socket.AF_UNIX) as control:
-    control.connect(directory + "/control")
-    control.sendall(b"unknown dev")
-    control.shutdown(socket.SHUT_WR)
-    reply = control.recv(4096)
-    if reply:
-        raise RuntimeError(f"unknown request acted on live session: {reply}")
+for request in [
+    b"unknown dev", b'"Unknown"', b'{"Save":', b'"Stop" trailing',
+    b'{"Save":"copy"}'.ljust(256) + b"trailing",
+]:
+    with socket.socket(socket.AF_UNIX) as control:
+        control.connect(directory + "/control")
+        control.sendall(request)
+        control.shutdown(socket.SHUT_WR)
+        reply = control.recv(4096)
+        if reply:
+            raise RuntimeError(f"unknown request acted on live session: {reply}")
 PY
 session=$("$bin" __connect dev)
 test "$session" = "$("$bin" exec dev -- cat /run/ortam-id)"

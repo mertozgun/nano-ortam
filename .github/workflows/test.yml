@@ -1,4 +1,4 @@
-name: Ordinary durable forks
+name: Materialize restored RAM in memfd
 on:
   push:
     branches: [compare17]
@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        order: [old-first, new-first]
+        order: [old-first, eager-first]
     env:
       ORTAM_MEMFD: 1
     steps:
@@ -25,13 +25,21 @@ jobs:
           sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils libnbd-bin python3-cryptography genisoimage fuse3 libcurl4-openssl-dev
           sh image.sh
           rustc --version
-          for pair in old:41a6ab986963314862471f3a1b22e4edb6ae8ebf new:c822189537b1d7d3759a4098a39dae085b8107bf; do
+          for pair in old:41a6ab986963314862471f3a1b22e4edb6ae8ebf eager:c822189537b1d7d3759a4098a39dae085b8107bf; do
             name=${pair%:*}
             sha=${pair#*:}
             git fetch --no-tags --depth=1 https://github.com/mertozgun/nano-ortam.git "$sha"
             test "$(git rev-parse FETCH_HEAD)" = "$sha"
             mkdir "$RUNNER_TEMP/$name"
             git archive "$sha" | tar -xf - -C "$RUNNER_TEMP/$name"
+            if test "$name" = eager; then
+              git -C "$RUNNER_TEMP/$name" init -q
+              git -C "$RUNNER_TEMP/$name" apply "$PWD/eager.patch"
+              git -C "$RUNNER_TEMP/$name" add -f -A
+              tree=$(git -C "$RUNNER_TEMP/$name" write-tree)
+              test "$tree" = 398f57ab4b8610fea206b2eae37b3a0eaf6d9125
+              echo "e70f9d3046e08deee2705973a2940dc1c527770d verified tree $tree"
+            fi
             cmp Cargo.lock "$RUNNER_TEMP/$name/Cargo.lock"
             cargo build --locked --release --manifest-path "$RUNNER_TEMP/$name/Cargo.toml"
             cp "$RUNNER_TEMP/$name/target/release/ortam" "ramvm-$name"

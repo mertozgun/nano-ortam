@@ -7,8 +7,8 @@ import monitor
 
 clock = time.monotonic
 order = sys.argv[1]
-reverse = order == 'new-first'
-assert order in ('old-first','new-first') and os.environ['ORTAM_MEMFD'] == '1'
+reverse = order == 'eager-first'
+assert order in ('old-first','eager-first') and os.environ['ORTAM_MEMFD'] == '1'
 root = P(tempfile.mkdtemp(dir='/tmp'))
 assert sp.check_output(['findmnt','-n','-o','FSTYPE','-T',root]).strip() in (b'ext4',b'xfs',b'btrfs')
 key = root/'key'
@@ -55,7 +55,7 @@ def backing(names,online,source):
         args=nodes[info['dir']]
         assert b'kvm' in args and any((b'restrict=off,' if online else b'restrict=on,') in arg for arg in args)
         path=P(info['dir'])/'memory'
-        if source=='asleep' or (source!='cold' and version=='new'):
+        if source=='asleep' and version!='eager':
             assert os.readlink(path)=='pages/memory'
             kind='demand-paged'
         else:
@@ -168,6 +168,10 @@ def launch(parent,flags,names):
         proc.check_returncode()
     rows=re.findall(rb'Ready (\S+) in ([\d.]+)s, (\d+) compressed block bytes fetched(?:, (\d+) compressed RAM bytes fetched)?',proc.stderr)
     assert sorted(n.decode() for n,*_ in rows)==sorted(names),(len(rows),len(names))
+    restored=parent!='tools' and (version=='eager' or names[0].startswith('asleep'))
+    assert all((int(m or 0)>0)==restored for n,w,d,m in rows),rows
+    if version=='eager' and restored:
+        assert len({m for n,w,d,m in rows})==1,rows
     return dict(ready=elapsed,reads={n.decode():[float(w),int(d),int(m or 0)] for n,w,d,m in rows})
 
 def ping_loop(port,done,events,errors):
@@ -246,9 +250,9 @@ def wave(source,parent='project'):
         result['through_test']=parallel(names,first)
         return result
     if sleeping:
-        phase('forktest',fork_test)
+        start_data=phase('forktest',fork_test)
     else:
-        with_probe(parent,fork_test)
+        start_data=with_probe(parent,fork_test)
     backing(names,online,'asleep' if sleeping else 'live')
     if nested:
         def inherited(n):
@@ -279,6 +283,7 @@ def wave(source,parent='project'):
         healthy(parent,expected,nested)
     phase('after',os.sync)
     print('durable children checked',case)
+    return [v[2] for v in start_data['reads'].values()]
 
 def trial():
     global parent_boot,sleep_revision,case
@@ -309,10 +314,19 @@ def trial():
     phase('suspend',lambda:cli('suspend','project'))
     clean(set())
     sleep_revision=state('project','suspended')
-    wave('asleep1')
-    wave('asleep2')
+    first_ram=wave('asleep1')
+    second_ram=wave('asleep2')
     case=f'{version}-{net}-wake'
-    phase('wake',lambda:cli('up','project'))
+    def wake():
+        status=sp.run([binary,'up','project'],capture_output=True,timeout=330)
+        if status.returncode: print(status.stderr.decode()[-1500:])
+        status.check_returncode()
+        ram=int(re.search(rb'(\d+) compressed RAM bytes fetched',status.stderr).group(1))
+        assert ram>0
+        if version=='eager':
+            assert first_ram==second_ram==[ram]*4
+        return ram
+    phase('wake',wake)
     backing(['project'],online,'asleep')
     healthy('project','root',False)
     phase('stopparent',lambda:cli('stop','project'))
@@ -328,9 +342,29 @@ def trial():
     clean(set())
     print('parent and persistence verified',version,net)
 
+def process_samples():
+    start=clock()
+    hz=os.sysconf('SC_CLK_TCK')
+    with open('results-pss.jsonl','a') as f:
+        while True:
+            procs={}
+            before=clock()
+            for proc in P('/proc').glob('[0-9]*'):
+                try:
+                    name=(proc/'comm').read_text().strip()
+                    if not name.startswith(('qemu-system','ramvm','nbdfuse')): continue
+                    pss=int((proc/'smaps_rollup').read_text().split('Pss:')[1].split()[0])
+                    cpu=list(map(int,(proc/'stat').read_text().split()[13:15]))
+                    procs[proc.name]=[name,pss,sum(cpu)/hz]
+                except (OSError,ValueError,IndexError): pass
+            print(json.dumps([before,clock(),time.thread_time(),procs]),file=f,flush=True)
+            start+=0.30
+            time.sleep(max(0,start-clock()))
+
+threading.Thread(target=process_samples,daemon=True).start()
 try:
     packages=None
-    for version in (['new','old'] if reverse else ['old','new']):
+    for version in (['eager','old'] if reverse else ['old','eager']):
         binary='./ramvm-'+version
         case=version+'-seed'
         use(case)

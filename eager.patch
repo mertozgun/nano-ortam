@@ -1,0 +1,82 @@
+diff --git a/src/disk.rs b/src/disk.rs
+index 6a71970..1001593 100644
+--- a/src/disk.rs
++++ b/src/disk.rs
+@@ -634,7 +634,6 @@ impl Disk {
+             saved: Arc::new(Mutex::new(m)),
+         })
+     }
+-    #[cfg(target_os = "macos")]
+     pub fn materialize(&self, file: &File) -> Result<()> {
+         file.set_len(self.size())?;
+         let work = &self.work;
+diff --git a/src/portable.rs b/src/portable.rs
+index 4f7e06d..730ab03 100644
+--- a/src/portable.rs
++++ b/src/portable.rs
+@@ -54,7 +54,7 @@ pub fn machine() -> Result<String> {
+ }
+
+ impl Image {
+-    pub fn stage(self, backend: &Backend, dir: &Path, memory: u32) -> Result<Memory> {
++    pub fn stage(self, backend: &Backend, dir: &Path, memory: u32) -> Result<Option<Memory>> {
+         ensure!(
+             self.version == 1 && self.machine == machine()?,
+             "incompatible snapshot, QEMU or CPU"
+@@ -73,9 +73,19 @@ impl Image {
+                 ensure!(len <= LIMIT, "oversized {file}");
+                 Ok(())
+             })?;
+-        let ram = Disk::mapped(backend.clone(), self.memory, dir, disk::Load::Memory)?;
++        let eager = dir.join("memory").exists();
++        let load = if eager {
++            disk::Load::Resume
++        } else {
++            disk::Load::Memory
++        };
++        let ram = Disk::mapped(backend.clone(), self.memory, dir, load)?;
+         ensure!(ram.size() == u64::from(memory) << 20, "wrong RAM size");
+-        Memory::open(dir, ram)
++        if eager {
++            ram.materialize(&fs::File::create(dir.join("memory"))?)?;
++            return Ok(None);
++        }
++        Ok(Some(Memory::open(dir, ram)?))
+     }
+     pub fn prepare(
+         backend: &Backend,
+diff --git a/src/session.rs b/src/session.rs
+index 3521ec0..a0ec8fe 100644
+--- a/src/session.rs
++++ b/src/session.rs
+@@ -408,14 +408,15 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
+         "live sessions require long-lived S3 credentials"
+     );
+     let ram = backend.for_memory();
++    #[cfg(target_os = "linux")]
++    let mut backing = (env::var_os("ORTAM_MEMFD").as_deref() == Some("1".as_ref()))
++        .then(|| volatile_ram(dir))
++        .transpose()?;
++    let restored = image.is_some();
+     let mut memory = image
+         .map(|img| img.stage(&ram, dir, live.memory))
+-        .transpose()?;
+-    #[cfg(target_os = "linux")]
+-    let mut backing = (memory.is_none()
+-        && env::var_os("ORTAM_MEMFD").as_deref() == Some("1".as_ref()))
+-    .then(|| volatile_ram(dir))
+-    .transpose()?;
++        .transpose()?
++        .flatten();
+     let io = serve_disk(dir, &disk)?;
+     let listener = UnixListener::bind(dir.join("control"))?;
+     listener.set_nonblocking(true)?;
+@@ -445,7 +446,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
+         "{status} {name} in {:.2}s, {} compressed block bytes fetched{}",
+         started.elapsed().as_secs_f64(),
+         backend.bytes(),
+-        if memory.is_some() {
++        if restored {
+             format!(", {} compressed RAM bytes fetched", ram.bytes())
+         } else {
+             String::new()

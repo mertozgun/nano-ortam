@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="138" viewBox="0 0 480 138" role="img">
+  <title>Compare candidate fixes in separate computers</title>
+  <style>
+    svg { --paper:oklch(.978 .002 65); --ink:oklch(.185 .005 65); --soft:oklch(.43 .008 65); --rule:oklch(.84 .006 65); --green:oklch(.416 .09 150); }
+    @media (prefers-color-scheme: dark) {
+      svg { --paper:oklch(.252 .008 65); --ink:oklch(.976 .004 65); --soft:oklch(.84 .006 65); --rule:oklch(.405 .008 65); --green:oklch(.80 .128 150); }
+    }
+    text { font: 15px system-ui, sans-serif; fill:var(--ink); }
+    .code { font: 15px ui-monospace, monospace; }
+    @media (max-width: 430px) { text, .code { font-size: 18px; } }
+    .line { fill:none; stroke:var(--rule); }
+    .path { fill:none; stroke:var(--soft); stroke-width:1.5; }
+    .muted { fill:var(--soft); }
+    .active { fill:var(--green); }
+  </style>
+  <rect x=".5" y=".5" width="479" height="137" fill="var(--paper)" stroke="var(--rule)"/>
+  <text x="18" y="64" class="code">project</text>
+  <text x="18" y="86" class="muted">Suspended</text>
+  <path class="path" d="M124 69h28V37h32m-32 32v32h32M177 30l7 7-7 7m0 50 7 7-7 7"/>
+  <path class="line" d="M201 69h259"/>
+  <text x="202" y="32" class="code">spaces</text>
+  <text x="202" y="54" class="muted">Fails on extra spaces</text>
+  <text x="459" y="43" text-anchor="end">Delete</text>
+  <text x="202" y="96" class="code">words</text>
+  <text x="202" y="118" class="active">All tests pass</text>
+  <text x="459" y="107" text-anchor="end" class="active">Review</text>
+</svg>

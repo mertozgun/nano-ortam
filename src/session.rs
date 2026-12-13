@@ -115,14 +115,14 @@ fn start(home: &Path, key: &str, args: &[String]) -> Result<()> {
     let (name, _) = target(key)?;
     let log = home.join(format!("{name}.log"));
     let mut runner = Command::new(env::current_exe()?);
-    if env::var("ORTAM_STORE").is_ok_and(|s| s.starts_with("s3://")) {
-        if env::var_os("RAYON_NUM_THREADS").is_none() {
-            runner.env("RAYON_NUM_THREADS", "16");
-        }
-        #[cfg(all(target_os = "linux", target_env = "gnu"))]
-        if env::var_os("MALLOC_MMAP_THRESHOLD_").is_none() {
-            runner.env("MALLOC_MMAP_THRESHOLD_", "131072");
-        }
+    if env::var("ORTAM_STORE").is_ok_and(|s| s.starts_with("s3://"))
+        && env::var_os("RAYON_NUM_THREADS").is_none()
+    {
+        runner.env("RAYON_NUM_THREADS", "16");
+    }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if env::var_os("MALLOC_MMAP_THRESHOLD_").is_none() {
+        runner.env("MALLOC_MMAP_THRESHOLD_", "131072");
     }
     let mut child = runner
         .args(["__run", key])

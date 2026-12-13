@@ -42,8 +42,8 @@ jobs:
           df -h .
           cargo build --release --locked --manifest-path candidate/Cargo.toml
           cp candidate/target/release/ortam new
-          cargo build --release --locked --manifest-path ram/Cargo.toml --target-dir candidate/target
-          cp candidate/target/release/ortam ramvm
+          cargo build --release --locked --manifest-path ram/Cargo.toml
+          cp ram/target/release/ortam ramvm
           sha256sum new ramvm
           test "$(sha256sum new | cut -d' ' -f1)" != "$(sha256sum ramvm | cut -d' ' -f1)"
           df -hT /tmp /mnt

@@ -100,6 +100,7 @@ for mode in '' --ephemeral; do
   grep -q 'computer already exists' "$d/conflict"
 done
 "$bin" stop one
+"$bin" save dev before-workers
 before=$("$bin" ls)
 find "$ORTAM_STORE" -type f ! -path "$ORTAM_STORE/env-dev/*" | sort >"$d/files"
 mkdir "$d/inject"

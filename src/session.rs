@@ -755,7 +755,7 @@ fn serve(home: &Path, name: &str, args: &[String]) -> Result<()> {
         let mut result = (|| -> Result<usize> {
             disk.check()?;
             if !automatic && stop && !suspend {
-                backend.store.available(&save)?;
+                disk::Head::vacant(&backend.store, &save)?;
             }
             if action == "fork" {
                 ensure!(
@@ -931,7 +931,7 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
             valid(name)?;
             let home = home()?;
             let backend = Backend::new(&home, true)?;
-            backend.store.available(name)?;
+            disk::Head::vacant(&backend.store, name)?;
             let dir = tempfile::Builder::new()
                 .permissions(fs::Permissions::from_mode(0o700))
                 .tempdir()?;
@@ -950,10 +950,7 @@ pub fn dispatch(args: &[String]) -> Result<ExitCode> {
                 if disk::Head::read(&store, &name)?.state().is_none() {
                     continue;
                 }
-                println!("computer\t{name}");
-            }
-            for name in store.list_saves()? {
-                println!("save\t{name}");
+                println!("{name}");
             }
         }
         [cmd, name] if cmd == "inspect" => {

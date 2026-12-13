@@ -76,7 +76,7 @@ if [ "$(uname)" = Linux ]; then
   done
 fi
 unset ORTAM_MEMFD
-test "$("$bin" ls)" = "$(printf 'computer\tdev\ncomputer\tone\ncomputer\tthree\ncomputer\ttwo\nsave\tbase')"
+test "$("$bin" ls)" = "$(printf 'base\ndev\none\nthree\ntwo')"
 for vm in one two three; do
   test "$(ask "$vm")" = "${first% *} 2"
   test "$(ask "$vm")" = "${first% *} 3"
@@ -216,7 +216,7 @@ chmod 700 "$ORTAM_STORE/blocks"
 cat "$d/rejection"
 grep -qi 'permission denied' "$d/rejection"
 test "$("$bin" exec dev -- cat recoverable)" = pending
-test ! -e "$ORTAM_STORE/saves/failed"
+test ! -e "$ORTAM_STORE/env-failed"
 check_clock
 "$bin" exec dev -- cmp before /proc/sys/kernel/random/boot_id
 for n in 2 3 4 5; do

@@ -6,7 +6,7 @@ d=$(mktemp -d)
 export ORTAM_HOME="$d/a" ORTAM_STORE="$d/store" ORTAM_KEY_FILE="$d/key"
 cleanup() {
   result=$?
-  chmod 700 "$ORTAM_STORE/blocks" "$ORTAM_STORE/saves" 2>/dev/null || true
+  chmod 700 "$ORTAM_STORE/blocks" 2>/dev/null || true
   ORTAM_STORE="$d/isolate" ORTAM_HOME="$d/recovery" "$bin" stop dev >/dev/null 2>&1 || true
   for home in "$d/a" "$d/b"; do
     ORTAM_HOME=$home "$bin" stop build >/dev/null 2>&1 || true
@@ -113,7 +113,7 @@ revisions() {
 before=$(revisions)
 "$bin" exec dev -- sh -ec 'echo committed > durable; sync'
 test "$(revisions)" != "$before"
-test "$("$bin" ls)" = "$(printf 'computer\tdev\nsave\tbase')"
+test "$("$bin" ls)" = "$(printf 'base\ndev')"
 status=0
 if ORTAM_HOME="$d/read" "$bin" run dev -- true; then exit 1; fi
 mkdir "$d/isolate"
@@ -131,7 +131,7 @@ recovery stop dev
 marker=$(ORTAM_HOME="$d/read" "$bin" run --from point -- sh -ec 'cat /opt/proof; exit 42') || status=$?
 test "$status" = 42
 test "$marker" = original
-"$bin" ls | grep -Fx "$(printf 'save\tpoint')"
+"$bin" ls | grep -Fx "$(printf 'point')"
 if "$bin" save dev point; then exit 1; fi
 if "$bin" stop dev point; then exit 1; fi
 "$bin" exec dev -- sh -c 'echo later > note'
@@ -189,12 +189,12 @@ test "$("$bin" exec dev -- cat note)" = later
 "$bin" up earlier
 test "$("$bin" exec earlier -- cat note)" = divergent
 "$bin" exec earlier -- sh -ec 'echo proof > pending; sync'
-chmod 500 "$ORTAM_STORE/blocks" "$ORTAM_STORE/saves"
+chmod 500 "$ORTAM_STORE/blocks"
 if "$bin" stop earlier 2>"$d/problem"; then exit 1; fi
 grep -q 'retry ortam stop earlier' "$d/problem"
 "$bin" ps | grep '^earlier[[:space:]].*unsaved'
 test -z "$(find "$ORTAM_HOME" -name memory)"
-chmod 700 "$ORTAM_STORE/blocks" "$ORTAM_STORE/saves"
+chmod 700 "$ORTAM_STORE/blocks"
 "$bin" stop earlier 2>"$d/receipt"
 grep -q '^Committed earlier ' "$d/receipt"
 "$bin" run earlier -- sh -ec 'test "$(cat pending)" = proof'

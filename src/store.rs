@@ -102,22 +102,6 @@ impl Store {
             ..self.clone()
         }
     }
-    pub fn available(&self, name: &str) -> Result<()> {
-        self.absent(&format!("saves/{name}"))
-    }
-    pub fn absent(&self, key: &str) -> Result<()> {
-        let exists = match &*self.backend {
-            Backend::Local(dir) => dir.join(key).try_exists()?,
-            Backend::Remote(s3) => match s3.transfer(key, None)?.0 {
-                404 => false,
-                200 => true,
-                status => anyhow::bail!("checking {key}: HTTP {status}"),
-            },
-        };
-        ensure!(!exists, "{key} already exists");
-        Ok(())
-    }
-
     pub fn open(home: &std::path::Path, import: bool) -> Result<Self> {
         let (root, key) =
             if env::var_os("ORTAM_STORE").is_none() && env::var_os("ORTAM_KEY_FILE").is_none() {
@@ -249,12 +233,6 @@ impl Store {
                 Some(name.to_owned())
             })
             .collect::<Vec<_>>();
-        names.sort_unstable();
-        Ok(names)
-    }
-    pub fn list_saves(&self) -> Result<Vec<String>> {
-        let mut names = self.list("saves", false)?;
-        names.retain(|name| crate::session::valid(name).is_ok());
         names.sort_unstable();
         Ok(names)
     }

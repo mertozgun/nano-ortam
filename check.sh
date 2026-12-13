@@ -72,7 +72,7 @@ PYTHON
 )
 test "$(find "$ORTAM_STORE/env-project" -type f | wc -l)" -eq 2
 test "$("$bin" run project -- cat work)" = "$winner"
-test "$("$bin" ls)" = "$(printf 'computer\tproject\nsave\tbase')"
+test "$("$bin" ls)" = "$(printf 'base\nproject')"
 if "$bin" up project --ephemeral; then exit 1; fi
 test -z "$(find "$ORTAM_HOME" -name '.vm-*')"
 unset ORTAM_STORE ORTAM_KEY_FILE

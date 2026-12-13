@@ -112,8 +112,7 @@ impl Backend {
         Ok(Some(block))
     }
     fn publish(&self, name: &str, m: &Manifest) -> Result<()> {
-        self.store
-            .put(&format!("saves/{name}"), &serde_json::to_vec(m)?)
+        Head::vacant(&self.store, name)?.publish(self, m)
     }
     pub fn import(&self, name: &str, file: &File) -> Result<()> {
         self.publish(name, &self.image(file)?)
@@ -295,6 +294,14 @@ impl Head {
             head.phase = record.2;
             head.id = record.3;
         }
+        Ok(head)
+    }
+    pub fn vacant(store: &Store, name: &str) -> Result<Self> {
+        let head = Self::read(store, name)?;
+        ensure!(
+            head.initial.is_none(),
+            "computer already exists, choose a new name"
+        );
         Ok(head)
     }
     pub fn state(&self) -> Option<&'static str> {
@@ -543,14 +550,14 @@ impl Disk {
             );
             name.to_owned()
         } else {
-            format!("saves/{name}")
+            let source = Head::read(&backend.store, name)?;
+            ensure!(
+                matches!(source.phase, Phase::Stopped),
+                "use fork to copy a live or suspended computer"
+            );
+            source.current().context("missing computer")?
         };
-        let bytes = backend.store.get(&key)?;
-        let m = if name.contains('/') {
-            serde_json::from_slice::<Record>(&bytes)?.0
-        } else {
-            serde_json::from_slice(&bytes)?
-        };
+        let m = serde_json::from_slice::<Record>(&backend.store.get(&key)?)?.0;
         Self::mapped(
             backend,
             m,
@@ -1045,7 +1052,7 @@ mod tests {
         let (_, key, error) = winner.checkpoint(&mut disk, root)?;
         assert!(error.is_none());
         assert_eq!(winner.current().as_deref(), Some(key.as_str()));
-        assert_eq!(backend.store.list_saves()?, ["base"]);
+        assert_eq!(backend.store.computers()?, ["base", "vm"]);
         disk.write(0, b"second")?;
         let (_, recovery, error) = stale.checkpoint(&mut disk, root)?;
         assert!(error.is_some());
@@ -1096,7 +1103,7 @@ mod tests {
             fs::write(f?.path(), b"broken")?;
         }
         assert!(backend.import("broken", &file).is_err());
-        assert!(!root.join("saves/broken").exists());
+        assert!(!root.join("env-broken").exists());
         Ok(())
     }
 
@@ -1110,7 +1117,7 @@ mod tests {
         parent.write(BLOCK as u64, b"b")?;
         let mut branch = Disk::open(backend.clone(), "base", root, true)?;
         branch.inherit(root)?;
-        assert_eq!(backend.store.list_saves()?, ["base"]);
+        assert_eq!(backend.store.computers()?, ["base"]);
         assert_eq!(branch.save("child", root)?, 2);
         assert_eq!(parent.save("parent", root)?, 2);
         assert_eq!(branch.saved.lock().unwrap().hot, vec![0, 1]);
@@ -1247,7 +1254,7 @@ mod tests {
             assert!(result.is_err());
             assert!(disk.check().is_err());
             assert!(disk.save("broken", dir.path()).is_err());
-            assert_eq!(backend.store.list_saves()?, ["base"]);
+            assert_eq!(backend.store.computers()?, ["base"]);
         }
         Ok(())
     }

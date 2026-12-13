@@ -406,7 +406,7 @@ impl S3 {
             }
             client.http_headers(headers)?;
             let mut body = Vec::new();
-            {
+            let sent = {
                 let mut src = put.unwrap_or_default();
                 let mut req = client.transfer();
                 req.read_function(|buf| src.read(buf).map_err(|_| curl::easy::ReadError::Abort))?;
@@ -417,7 +417,11 @@ impl S3 {
                     body.extend_from_slice(chunk);
                     Ok(chunk.len())
                 })?;
-                req.perform().context("S3 transfer")?;
+                req.perform()
+            };
+            if let Err(e) = sent {
+                *client = Easy::new();
+                return Err(e).context("S3 transfer");
             }
             let status = client.response_code()?;
             Ok((status, body))

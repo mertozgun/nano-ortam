@@ -67,6 +67,13 @@ def probe(name):
 with concurrent.futures.ThreadPoolExecutor(4) as pool:
     assert len(set(pool.map(probe, ["one", "two", "three", "dev"]))) == 4
 PYTHON
+if [ "$(uname)" = Linux ]; then
+  set -- "$ORTAM_HOME"/.vm-*/memory
+  test "$#" -eq 4
+  for ram do
+    test "$(readlink "$(readlink "$ram")")" = '/memfd:ortam-ram (deleted)'
+  done
+fi
 test "$("$bin" ls)" = "$(printf 'computer\tdev\ncomputer\tone\ncomputer\tthree\ncomputer\ttwo\nsave\tbase')"
 for vm in one two three; do
   test "$(ask "$vm")" = "${first% *} 2"

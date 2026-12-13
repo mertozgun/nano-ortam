@@ -705,6 +705,9 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                 }
                 Control::Stop => {
                     if live.state != Status::Unsaved {
+                        if live.state == Status::Login {
+                            resume::recover(dir)?;
+                        }
                         live.state = Status::Stopping;
                         sync_guest(dir, &live, Some(&mut vm))?;
                         live.state = Status::Unsaved;

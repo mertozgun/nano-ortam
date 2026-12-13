@@ -105,7 +105,7 @@ recovery stop three
 mkdir "$d/status"
 cat >"$d/status/ssh" <<'SSH'
 #!/bin/sh
-case "$*" in *"sudo -n date -u -s @"*) chmod 500 "$ORTAM_HOME";; esac
+case "$*" in *"date -u -s @"*) chmod 500 "$ORTAM_HOME";; esac
 exec /usr/bin/ssh "$@"
 SSH
 chmod 700 "$d/status/ssh"
@@ -134,7 +134,10 @@ mkdir "$d/inject"
 cat >"$d/inject/ssh" <<'SSH'
 #!/bin/sh
 case "$*" in
-  *systemd-run*poweroff*) /usr/bin/ssh "$@" || exit 1; exit 255 ;;
+  *systemd-run*poweroff*)
+    if [ -f "$ORTAM_HOME/reject" ]; then exit 255; fi
+    /usr/bin/ssh "$@" || exit 1
+    exit 255 ;;
   *RNDRESEEDCRNG*) echo "guest greeting" ;;
 esac
 exec /usr/bin/ssh "$@"
@@ -180,6 +183,13 @@ if grep '^[ab][[:space:]]' "$d/ps-out" >/dev/null; then exit 1; fi
 test "$("$bin" run b --discard -- cat branch)" = b
 "$bin" delete b
 test "$("$bin" exec dev -- cat branch)" = dev
+test "$("$bin" exec c -- cat branch)" = c
+touch "$ORTAM_HOME/reject"
+if "$bin" stop c; then exit 1; fi
+rm "$ORTAM_HOME/reject"
+"$bin" ps >"$d/ps-out"
+grep '^c[[:space:]].*stopping' "$d/ps-out"
+if "$bin" up c; then exit 1; fi
 test "$("$bin" exec c -- cat branch)" = c
 if "$bin" stop c; then exit 1; fi
 "$bin" ps >"$d/ps-out"
@@ -350,6 +360,20 @@ SSH
     if PATH="$d/slow:$PATH" "$bin" up copy --offline; then exit 1; fi
     rm "$ORTAM_HOME/delay"
     wait_ready copy
+    check_clock copy
+    "$bin" exec copy -- sh -es <<'GUEST'
+test ! -e /usr/local/bin/date
+cat >late <<'WRAPPER'
+#!/bin/sh
+if [ "$2" = -s ] && mkdir /run/late-clock 2>/dev/null; then sleep 13; fi
+exec /usr/bin/date "$@"
+WRAPPER
+sudo install -m755 late /usr/local/bin/date
+GUEST
+    "$bin" suspend copy
+    "$bin" up copy
+    "$bin" exec copy -- test -d /run/late-clock
+    sleep 9
     check_clock copy
     "$bin" delete nested copy
     sessions=$("$bin" ps)

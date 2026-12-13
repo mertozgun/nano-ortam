@@ -157,7 +157,10 @@ fn configure_dns(dir: &Path, live: &Live) -> bool {
 fn sync_clock(dir: &Path, live: &Live) -> Result<bool> {
     let start = Instant::now();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
-    let command = format!("sudo -n date -u -s @{} >/dev/null", now.as_secs_f64());
+    let command = format!(
+        "sudo -n timeout -s KILL 5 date -u -s @{} >/dev/null",
+        now.as_secs_f64()
+    );
     let done = probe_login(dir, &live.port, &command)?;
     if !done || start.elapsed() < Duration::from_secs(2) {
         return Ok(done);

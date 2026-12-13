@@ -190,12 +190,6 @@ fn kvm() -> bool {
     cfg!(target_os = "linux") && Path::new("/dev/kvm").exists()
 }
 
-impl Live {
-    fn private_memory(&self) -> bool {
-        self.ephemeral && !self.balloon
-    }
-}
-
 fn launch(
     dir: &Path,
     live: &mut Live,
@@ -231,16 +225,11 @@ fn launch(
     qemu.args(["-bios", "edk2-aarch64-code.fd"]);
     let resuming = matches!(source, Some(resume::Source::Branch | resume::Source::Wake));
     let branch = matches!(source, Some(resume::Source::Branch));
-    if !live.ephemeral || branch {
-        let mapping = if live.private_memory() {
-            "share=off,readonly=on,rom=off"
-        } else {
-            "share=on"
-        };
+    if source.is_some() {
         qemu.args([
             "-object",
             &format!(
-                "memory-backend-file,id=mem,size={}M,mem-path=memory,{mapping}",
+                "memory-backend-file,id=mem,size={}M,mem-path=memory,share=on",
                 live.memory
             ),
             "-machine",

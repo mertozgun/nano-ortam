@@ -3,9 +3,9 @@ use aes_gcm::aead::{OsRng, rand_core::RngCore};
 use anyhow::{Context, Result, ensure};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     fs::{self, File},
     io::Write,
     os::unix::fs::FileExt,
@@ -34,10 +34,6 @@ pub struct Manifest {
     arch: String,
     blocks: Vec<Option<String>>,
     hot: Vec<usize>,
-}
-
-pub fn hash(data: &[u8]) -> String {
-    hex::encode(Sha256::digest(data))
 }
 
 #[derive(Clone)]
@@ -182,15 +178,9 @@ impl Working {
 #[derive(Default)]
 struct State {
     pending: BTreeSet<usize>,
-    inherited: BTreeMap<usize, Arc<File>>,
     dirty: BTreeSet<usize>,
     hot: BTreeSet<usize>,
     ready: bool,
-}
-impl State {
-    fn source<'a>(&'a self, local: &'a File, i: usize) -> &'a File {
-        self.inherited.get(&i).map_or(local, Arc::as_ref)
-    }
 }
 #[derive(Clone)]
 pub struct Disk {
@@ -215,7 +205,7 @@ impl Default for Config {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub enum Phase {
     Stopped,
     Running(String),
@@ -311,6 +301,18 @@ impl Head {
             Phase::Suspended(_) => "suspended",
         })
     }
+    pub fn snapshot(self) -> Result<Record> {
+        ensure!(
+            !matches!(self.phase, Phase::Running(_)),
+            "computer claimed, contact the active runner"
+        );
+        Ok((
+            self.initial.context("no such computer")?,
+            self.config,
+            self.phase,
+            self.id,
+        ))
+    }
     pub fn delete(&self, store: &Store) -> Result<()> {
         match self.initial.as_ref().map(|_| &self.phase) {
             None => Ok(()),
@@ -326,13 +328,6 @@ impl Head {
     pub fn current(&self) -> Option<String> {
         (self.revision != u64::MAX).then(|| format!("{}/{:020}", self.directory, self.revision))
     }
-    pub fn base(&self, from: Option<&str>) -> Result<String> {
-        match (from, self.initial.as_ref().map(|_| self.key(0))) {
-            (Some(_), Some(_)) => anyhow::bail!("computer already exists, choose a new name"),
-            (None, Some(key)) => Ok(key),
-            (save, None) => Ok(save.unwrap_or("base").to_owned()),
-        }
-    }
     fn next(&self) -> Result<String> {
         let next = self
             .revision
@@ -340,7 +335,7 @@ impl Head {
             .context("revision limit reached")?;
         Ok(format!("{}/{next:020}", self.directory))
     }
-    pub fn basis(&self) -> String {
+    fn basis(&self) -> String {
         self.key(self.depth)
     }
     fn key(&self, back: u8) -> String {
@@ -436,7 +431,7 @@ impl Head {
         self.depth += 1;
         Ok(())
     }
-    fn publish(&mut self, backend: &Backend, manifest: &Manifest) -> Result<()> {
+    pub fn publish(&mut self, backend: &Backend, manifest: &Manifest) -> Result<()> {
         backend.store.put(
             &self.next()?,
             &serde_json::to_vec(&(manifest, self.config, &self.phase, &self.id))?,
@@ -472,7 +467,9 @@ impl Head {
     }
     pub fn save(&mut self, disk: &mut Disk, name: &str, dir: &Path) -> Result<usize> {
         disk.update(dir, |backend, manifest| {
-            backend.publish(name, manifest)?;
+            let mut child = Self::vacant(&backend.store, name)?;
+            child.config = self.config;
+            child.publish(backend, manifest)?;
             self.publish(backend, manifest)
                 .with_context(|| format!("saved as {name}, computer revision unconfirmed"))
         })
@@ -538,50 +535,34 @@ pub enum Load {
 }
 
 impl Disk {
-    pub fn open(backend: Backend, name: &str, dir: &Path, resuming: bool) -> Result<Self> {
-        let key = if let Some((directory, revision)) = name.split_once('/') {
-            let env = directory
-                .strip_prefix("env-")
-                .context("invalid branch base")?;
-            crate::session::valid(env)?;
-            ensure!(
-                revision.len() == 20 && revision.bytes().all(|c| c.is_ascii_digit()),
-                "invalid branch revision"
-            );
-            name.to_owned()
-        } else {
-            let source = Head::read(&backend.store, name)?;
-            ensure!(
-                matches!(source.phase, Phase::Stopped),
-                "use fork to copy a live or suspended computer"
-            );
-            source.current().context("missing computer")?
-        };
-        let m = serde_json::from_slice::<Record>(&backend.store.get(&key)?)?.0;
+    pub fn open(backend: Backend, name: &str, dir: &Path) -> Result<Self> {
+        let source = Head::read(&backend.store, name)?;
+        ensure!(
+            matches!(source.phase, Phase::Stopped),
+            "use fork to copy a live or suspended computer"
+        );
         Self::mapped(
             backend,
-            m,
+            source.initial.context("missing computer")?,
             dir,
-            if resuming { Load::Resume } else { Load::Boot },
+            Load::Boot,
         )
     }
     pub fn environment(
         backend: Backend,
         name: &str,
-        from: Option<&str>,
+        discard: bool,
         dir: &Path,
     ) -> Result<(Self, Head)> {
-        let mut head = Head::read(&backend.store, name)?;
-        let base = head.base(from)?;
-        let disk = if head.initial.is_some() {
-            let (disk, state) = head.load(&backend, dir, dir, false)?;
-            ensure!(
-                matches!(state, Phase::Stopped),
-                "computer suspended; use up"
-            );
-            disk
-        } else {
-            Self::open(backend, &base, dir, false)?
+        let head = Head::read(&backend.store, name)?;
+        ensure!(
+            matches!(head.phase, Phase::Stopped),
+            "computer active or suspended, use up and exec"
+        );
+        let disk = match &head.initial {
+            Some(m) => Self::mapped(backend, m.clone(), dir, Load::Boot)?,
+            None if discard => anyhow::bail!("no such computer"),
+            None => Self::open(backend, "base", dir)?,
         };
         Ok((disk, head))
     }
@@ -670,9 +651,7 @@ impl Disk {
                 Ok(())
             })
     }
-    pub fn fingerprint(&self) -> Result<String> {
-        Ok(hash(&serde_json::to_vec(&*self.saved.lock().unwrap())?))
-    }
+
     pub fn size(&self) -> u64 {
         (self.work.slots.len() * BLOCK) as u64
     }
@@ -686,43 +665,7 @@ impl Disk {
         Ok(())
     }
 
-    pub fn capture(&self, dir: &Path) -> Result<()> {
-        let overlay = File::create_new(dir.join("overlay"))?;
-        overlay.set_len(self.size())?;
-        let state = self.state.lock().unwrap();
-        let mut data = vec![0; BLOCK];
-        for &i in &state.dirty {
-            copy_block(state.source(&self.work.file, i), &overlay, i, &mut data)?;
-        }
-        fs::write(
-            dir.join("changes"),
-            serde_json::to_vec(&(&state.dirty, &state.hot))?,
-        )?;
-        self.check()
-    }
-
-    pub fn inherit(&mut self, dir: &Path) -> Result<()> {
-        let (dirty, hot): (BTreeSet<usize>, BTreeSet<usize>) =
-            serde_json::from_slice(&fs::read(dir.join("changes"))?)?;
-        ensure!(
-            dirty.iter().chain(&hot).all(|&i| i < self.work.slots.len()),
-            "invalid overlay"
-        );
-        let overlay = Arc::new(File::open(dir.join("overlay"))?);
-        ensure!(
-            overlay.metadata()?.len() == self.size(),
-            "invalid overlay size"
-        );
-        for &i in &dirty {
-            self.work.slots[i].lock().unwrap().loaded = true;
-        }
-        let mut state = self.state.lock().unwrap();
-        state.inherited = dirty.iter().map(|&i| (i, overlay.clone())).collect();
-        state.dirty = dirty;
-        state.hot = hot;
-        Ok(())
-    }
-
+    #[cfg(test)]
     pub fn save(&mut self, name: &str, dir: &Path) -> Result<usize> {
         self.update(dir, |backend, next| backend.publish(name, next))
     }
@@ -739,27 +682,23 @@ impl Disk {
         self.check()?;
         let mut next = saved.clone();
         let exclusive = Arc::get_mut(&mut self.state).is_some();
-        let copy = Arc::new(if exclusive {
+        let copy = if exclusive {
             self.work.file.try_clone()?
         } else {
             let scratch = tempfile::tempfile_in(dir)?;
             scratch.set_len(self.size())?;
             scratch
-        });
+        };
         let mut frozen = Vec::new();
         {
             let mut state = self.state.lock().unwrap();
             self.check()?;
             let mut data = Vec::new();
             for &i in &state.dirty {
-                if let Some(source) = state.inherited.get(&i) {
-                    frozen.push((i, source.clone()));
-                } else {
-                    if !exclusive {
-                        copy_block(&self.work.file, &copy, i, &mut data)?;
-                    }
-                    frozen.push((i, copy.clone()));
+                if !exclusive {
+                    copy_block(&self.work.file, &copy, i, &mut data)?;
                 }
+                frozen.push(i);
             }
             next.hot = state.hot.iter().copied().collect();
             state.dirty.clear();
@@ -768,12 +707,12 @@ impl Disk {
         let publish = || -> Result<()> {
             let updates = frozen
                 .par_iter()
-                .map(|(i, file)| {
-                    let slot = &self.work.slots[*i];
+                .map(|&i| {
+                    let slot = &self.work.slots[i];
                     let known = slot.lock().unwrap().stored.clone();
-                    let block = backend.upload(file, *i, known.as_deref())?;
+                    let block = backend.upload(&copy, i, known.as_deref())?;
                     slot.lock().unwrap().stored = block.clone();
-                    Ok((*i, block))
+                    Ok((i, block))
                 })
                 .collect::<Result<Vec<_>>>()?;
             for (i, b) in updates {
@@ -788,11 +727,7 @@ impl Disk {
                 Ok(frozen.len())
             }
             Err(e) => {
-                self.state
-                    .lock()
-                    .unwrap()
-                    .dirty
-                    .extend(frozen.into_iter().map(|(i, _)| i));
+                self.state.lock().unwrap().dirty.extend(frozen);
                 Err(e)
             }
         }
@@ -802,7 +737,7 @@ impl Disk {
         offset: u64,
         len: usize,
         write: bool,
-        operation: impl FnOnce(&File, &State) -> Result<()>,
+        operation: impl FnOnce(&File) -> Result<()>,
     ) -> Result<()> {
         self.check()?;
         let start = offset as usize;
@@ -825,16 +760,12 @@ impl Disk {
         }
         if write {
             for i in low..high {
-                let source = state.inherited.remove(&i);
                 if replaces(i) {
                     self.work.slots[i].lock().unwrap().loaded = true;
-                } else if let Some(source) = source {
-                    copy_block(&source, &self.work.file, i, &mut Vec::new())
-                        .inspect_err(|error| self.fault(error))?;
                 }
             }
         }
-        operation(&self.work.file, &state).inspect_err(|error| self.fault(error))?;
+        operation(&self.work.file).inspect_err(|error| self.fault(error))?;
         if write {
             state.dirty.extend(low..high);
             if self.live.is_some() && state.pending.len() <= MAX_PAGES && len != 0 {
@@ -851,33 +782,23 @@ impl Device for Disk {
         self.work.fault.get_or_init(|| format!("{error:#}"));
     }
     fn read(&mut self, offset: u64, buf: &mut [u8]) -> Result<()> {
-        self.transfer(offset, buf.len(), false, |f, state| {
-            if state.inherited.is_empty() {
-                return Ok(f.read_exact_at(buf, offset)?);
-            }
-            let mut pos = offset as usize;
-            let mut rest = buf;
-            while !rest.is_empty() {
-                let (part, tail) = rest.split_at_mut(rest.len().min(BLOCK - pos % BLOCK));
-                state
-                    .source(f, pos / BLOCK)
-                    .read_exact_at(part, pos as u64)?;
-                pos += part.len();
-                rest = tail;
-            }
-            Ok(())
+        self.transfer(offset, buf.len(), false, |f| {
+            Ok(f.read_exact_at(buf, offset)?)
         })
     }
     fn write(&mut self, offset: u64, buf: &[u8]) -> Result<()> {
-        self.transfer(offset, buf.len(), true, |f, _| {
-            Ok(f.write_all_at(buf, offset)?)
-        })
+        self.transfer(
+            offset,
+            buf.len(),
+            true,
+            |f| Ok(f.write_all_at(buf, offset)?),
+        )
     }
     #[cfg(target_os = "linux")]
     fn trim(&mut self, offset: u64, len: usize) -> Result<()> {
         use rustix::fs::{FallocateFlags, fallocate};
         use rustix::io::Errno;
-        self.transfer(offset, len, true, |f, _| {
+        self.transfer(offset, len, true, |f| {
             let flags = FallocateFlags::PUNCH_HOLE | FallocateFlags::KEEP_SIZE;
             match fallocate(f, flags, offset, len as u64) {
                 Ok(()) => Ok(()),
@@ -893,7 +814,7 @@ impl Device for Disk {
         })
     }
     fn flush(&mut self) -> Result<()> {
-        self.transfer(0, 0, false, |f, _| Ok(f.sync_data()?))?;
+        self.transfer(0, 0, false, |f| Ok(f.sync_data()?))?;
         if let Some(head) = self.live.clone() {
             head.lock()
                 .unwrap()
@@ -920,7 +841,7 @@ mod tests {
         file.set_len((2 * BLOCK) as u64)?;
         file.write_all_at(b"original", 0)?;
         backend.import("base", &file)?;
-        let disk = Disk::open(backend.clone(), "base", root, false)?;
+        let disk = Disk::open(backend.clone(), "base", root)?;
         Ok((dir, backend, disk))
     }
 
@@ -980,7 +901,7 @@ mod tests {
         disk.live = Some(Arc::new(Mutex::new(head)));
         disk.write(1, b"late")?;
         rival.advance(&disk)?;
-        let basis = disk.fingerprint()?;
+        let basis = serde_json::to_vec(&*disk.saved.lock().unwrap())?;
         let owner = disk.live.clone().unwrap();
         assert!(
             owner
@@ -989,7 +910,7 @@ mod tests {
                 .save(&mut disk, "rescue", root)
                 .is_err()
         );
-        assert_eq!(basis, disk.fingerprint()?);
+        assert_eq!(basis, serde_json::to_vec(&*disk.saved.lock().unwrap())?);
         assert!(disk.flush().is_err());
         assert!(disk.check().is_err());
         assert_eq!(
@@ -1006,13 +927,11 @@ mod tests {
         let (dir, backend, mut disk) = fixture()?;
         let root = dir.path();
         disk.write(BLOCK as u64, b"remove")?;
-        disk.capture(root)?;
-        let mut branch = Disk::open(backend.clone(), "base", root, true)?;
-        branch.inherit(root)?;
+        let mut branch = Disk::mapped(backend.clone(), disk.snapshot(root)?, root, Load::Resume)?;
         branch.trim(1, 6)?;
         branch.trim(BLOCK as u64, BLOCK)?;
         branch.save("trimmed", root)?;
-        let mut reopened = Disk::open(backend, "trimmed", root, false)?;
+        let mut reopened = Disk::open(backend, "trimmed", root)?;
         let mut bytes = [1; 8];
         for copy in [&mut branch, &mut reopened] {
             copy.read(0, &mut bytes)?;
@@ -1035,7 +954,7 @@ mod tests {
         assert!(disk.save("busy", &unavailable).is_err());
         drop(writer);
         disk.save("done", &unavailable)?;
-        let mut reader = Disk::open(backend, "done", root, false)?;
+        let mut reader = Disk::open(backend, "done", root)?;
         let mut buf = [0; 6];
         reader.read(0, &mut buf)?;
         assert_eq!(&buf, b"edited");
@@ -1061,8 +980,8 @@ mod tests {
             Head::read(&backend.store, "vm")?.current(),
             Some(key.clone())
         );
-        for (name, expected) in [(&key, b"winner"), (&recovery, b"second")] {
-            let mut reader = Disk::open(backend.clone(), name, root, false)?;
+        for (name, expected) in [("vm", b"winner"), (recovery.as_str(), b"second")] {
+            let mut reader = Disk::open(backend.clone(), name, root)?;
             let mut data = [0; 6];
             reader.read(0, &mut data)?;
             assert_eq!(&data, expected);
@@ -1094,7 +1013,7 @@ mod tests {
             ("b", b"changed"),
             ("retry", b"edited"),
         ] {
-            let mut reopened = Disk::open(backend.clone(), name, root, false)?;
+            let mut reopened = Disk::open(backend.clone(), name, root)?;
             let mut data = vec![0; expected.len()];
             reopened.read(0, &mut data)?;
             assert_eq!(data, expected);
@@ -1113,16 +1032,15 @@ mod tests {
         let root = dir.path();
         parent.write(0, &[0; 8])?;
         parent.write(BLOCK as u64, b"a")?;
-        parent.capture(root)?;
+        let image = parent.snapshot(root)?;
         parent.write(BLOCK as u64, b"b")?;
-        let mut branch = Disk::open(backend.clone(), "base", root, true)?;
-        branch.inherit(root)?;
+        let mut branch = Disk::mapped(backend.clone(), image, root, Load::Resume)?;
         assert_eq!(backend.store.computers()?, ["base"]);
-        assert_eq!(branch.save("child", root)?, 2);
-        assert_eq!(parent.save("parent", root)?, 2);
+        assert_eq!(branch.save("child", root)?, 0);
+        assert_eq!(parent.save("parent", root)?, 1);
         assert_eq!(branch.saved.lock().unwrap().hot, vec![0, 1]);
         for (name, value) in [("child", b'a'), ("parent", b'b')] {
-            let mut disk = Disk::open(backend.clone(), name, root, false)?;
+            let mut disk = Disk::open(backend.clone(), name, root)?;
             let mut data = [1; 8];
             disk.read(0, &mut data)?;
             assert_eq!(data, [0; 8]);
@@ -1134,15 +1052,13 @@ mod tests {
 
     #[test]
     fn rejects_out_of_range_fork_blocks_before_saving() -> Result<()> {
-        let (dir, _, mut disk) = fixture()?;
-        disk.capture(dir.path())?;
-        for changes in ["[[],[2]]", "[[2],[]]"] {
-            fs::write(dir.path().join("changes"), changes)?;
-            assert_eq!(
-                disk.inherit(dir.path()).unwrap_err().to_string(),
-                "invalid overlay"
-            );
-        }
+        let (dir, backend, mut disk) = fixture()?;
+        let mut image = disk.snapshot(dir.path())?;
+        image.hot.push(2);
+        assert!(Disk::mapped(backend.clone(), image.clone(), dir.path(), Load::Resume).is_err());
+        image.hot.clear();
+        image.blocks.clear();
+        assert!(Disk::mapped(backend, image, dir.path(), Load::Resume).is_err());
         Ok(())
     }
 
@@ -1180,12 +1096,12 @@ mod tests {
         let (dir, backend, _) = fixture()?;
         let root = dir.path();
         let cold = backend.for_memory();
-        let mut disk = Disk::open(cold.clone(), "base", root, false)?;
+        let mut disk = Disk::open(cold.clone(), "base", root)?;
         disk.write(0, &vec![7; BLOCK])?;
         disk.work.load(0)?;
         assert_eq!(cold.bytes(), 0);
         disk.save("replacement", root)?;
-        let mut reopened = Disk::open(backend, "replacement", root, false)?;
+        let mut reopened = Disk::open(backend, "replacement", root)?;
         let mut data = vec![0; BLOCK];
         reopened.read(0, &mut data)?;
         assert_eq!(data, vec![7; BLOCK]);
@@ -1220,7 +1136,7 @@ mod tests {
         assert!(disk.save("first", root).is_err());
         assert_eq!(disk.save("next", root)?, 2);
         for (name, expected) in [("first", b"aaaa"), ("next", b"bbbb")] {
-            let mut reopened = Disk::open(backend.clone(), name, root, false)?;
+            let mut reopened = Disk::open(backend.clone(), name, root)?;
             let mut bytes = [0; 4];
             reopened.read(offset, &mut bytes)?;
             assert_eq!(&bytes, expected);
@@ -1260,46 +1176,44 @@ mod tests {
     }
 
     #[test]
-    fn fork_shares_reads_and_preserves_partial_edits_after_unlink() -> Result<()> {
+    fn fork_shares_blocks_and_preserves_partial_edits_after_parent_deletion() -> Result<()> {
         use std::os::unix::fs::MetadataExt;
         let (dir, backend, mut parent) = fixture()?;
         let root = dir.path();
         let at = BLOCK as u64 - 2;
         parent.write(at, b"abcd")?;
-        parent.capture(root)?;
-        let fork = || -> Result<Disk> {
-            let mut child = Disk::open(backend.clone(), "base", root, true)?;
-            child.inherit(root)?;
-            Ok(child)
-        };
-        let mut child = fork()?;
-        let mut other = fork()?;
-        fs::remove_file(root.join("overlay"))?;
+        parent.save("parent", root)?;
+        let image = parent.snapshot(root)?;
+        let fork = |image| Disk::mapped(backend.clone(), image, root, Load::Resume);
+        let mut child = fork(image.clone())?;
+        let mut other = fork(image)?;
+        Head::read(&backend.store, "parent")?.delete(&backend.store)?;
+        drop(parent);
+        assert_eq!(child.work.file.metadata()?.blocks(), 0);
+        assert_eq!(other.work.file.metadata()?.blocks(), 0);
         let mut data = [0; 4];
         child.read(at, &mut data)?;
         assert_eq!(&data, b"abcd");
-        assert_eq!(child.work.file.metadata()?.blocks(), 0);
+        let loaded = child.work.file.metadata()?.blocks();
         child.write(512, &[])?;
-        assert_eq!(child.work.file.metadata()?.blocks(), 0);
+        assert_eq!(child.work.file.metadata()?.blocks(), loaded);
         child.write(at, b"z")?;
         child.read(at, &mut data)?;
         assert_eq!(&data, b"zbcd");
-        child.capture(root)?;
-        let mut mixed = fork()?;
+        let mut mixed = fork(child.snapshot(root)?)?;
         mixed.read(at, &mut data)?;
         assert_eq!(&data, b"zbcd");
-        fs::remove_file(root.join("overlay"))?;
         child.write(at, b"a")?;
         child.write(at + 1, b"XY")?;
         child.read(at, &mut data)?;
         assert_eq!(&data, b"aXYd");
-        other.capture(root)?;
+        let image = other.snapshot(root)?;
         other.save("still-shared", root)?;
         other.write(512, &[])?;
         assert_eq!(other.save("unchanged", root)?, 0);
         other.read(at, &mut data)?;
         assert_eq!(&data, b"abcd");
-        let mut nested = fork()?;
+        let mut nested = fork(image)?;
         nested.read(at, &mut data)?;
         assert_eq!(&data, b"abcd");
         Ok(())
@@ -1311,9 +1225,7 @@ mod tests {
         let root = dir.path();
         let at = BLOCK as u64 - 2;
         parent.write(at, b"abcd")?;
-        parent.capture(root)?;
-        let mut child = Disk::open(backend.clone(), "base", root, true)?;
-        child.inherit(root)?;
+        let mut child = Disk::mapped(backend.clone(), parent.snapshot(root)?, root, Load::Resume)?;
         child.write(at, b"x")?;
         let mut writer = child.clone();
         let rejected = child.update(root, |_, _| {
@@ -1328,11 +1240,11 @@ mod tests {
                     .unwrap()?;
                 store.publish("before", next)
             })?,
-            2
+            1
         );
         assert_eq!(child.save("after", root)?, 1);
         for (name, expected) in [("before", b"xycd"), ("after", b"xyzd")] {
-            let mut reopened = Disk::open(backend.clone(), name, root, false)?;
+            let mut reopened = Disk::open(backend.clone(), name, root)?;
             let mut bytes = [0; 4];
             reopened.read(at, &mut bytes)?;
             assert_eq!(&bytes, expected);
@@ -1344,7 +1256,7 @@ mod tests {
     fn deleted_names_do_not_accept_stale_writers() -> Result<()> {
         let (dir, backend, _) = fixture()?;
         let root = dir.path();
-        let open = || Disk::environment(backend.clone(), "job", None, root);
+        let open = || Disk::environment(backend.clone(), "job", false, root);
         let read = || Head::read(&backend.store, "job");
         let (mut disk, mut first) = open()?;
         first.config.memory = 768;
@@ -1367,11 +1279,12 @@ mod tests {
     fn environment_only_accepts_one_successor() -> Result<()> {
         let (dir, backend, _) = fixture()?;
         let root = dir.path();
-        let open = |base| Disk::environment(backend.clone(), "job", base, root);
-        let (mut stale, first) = open(None)?;
+        let open = |discard| Disk::environment(backend.clone(), "job", discard, root);
+        assert!(open(true).is_err());
+        let (mut stale, first) = open(false)?;
         stale.write(0, b"stale")?;
         for i in 1..=33u8 {
-            let (mut disk, key) = open((i == 1).then_some("base"))?;
+            let (mut disk, key) = open(false)?;
             assert_eq!(
                 key.next()?,
                 format!("env-job/{:020}", u64::MAX - u64::from(i))
@@ -1385,15 +1298,15 @@ mod tests {
             disk.commit(key, root)?;
         }
         assert!(stale.commit(first, root).is_err());
-        assert!(open(Some("base")).is_err());
+        assert!(Head::vacant(&backend.store, "job").is_err());
         let mut byte = [0];
-        open(None)?.0.read(0, &mut byte)?;
+        open(false)?.0.read(0, &mut byte)?;
         assert_eq!(byte, [33]);
         fs::write(
             root.join(format!("env-job/{:020}", u64::MAX - 33)),
             b"broken",
         )?;
-        assert!(open(None).is_err());
+        assert!(open(false).is_err());
         Ok(())
     }
 }

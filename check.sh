@@ -6,7 +6,7 @@ d=$(mktemp -d)
 export ORTAM_HOME="$d/home" ORTAM_STORE="$d/store A" ORTAM_KEY_FILE="$d/key"
 cleanup() {
   result=$?
-  "$bin" stop prep >/dev/null 2>&1 || true
+  "$bin" delete prep >/dev/null 2>&1 || true
   if [ "$result" -ne 0 ]; then find "$d" -name '*.log' -exec tail -20 {} \; ; fi
   rm -rf "$d"
 }
@@ -79,14 +79,18 @@ unset ORTAM_STORE ORTAM_KEY_FILE
 export ORTAM_HOME="$d/default" AWS_SESSION_TOKEN=dummy
 "$bin" import base "$image"
 test -f "$ORTAM_HOME/key"
-"$bin" up prep --ephemeral
-"$bin" exec prep -- sh -ec 'echo prepared > task; sync'
-test ! -d "$ORTAM_HOME/store/env-prep"
-"$bin" stop prep tools
-"$bin" up prep --ephemeral --from tools
+if "$bin" up prep --ephemeral; then exit 1; fi
+"$bin" run prep -- sh -ec 'echo prepared > task; sync'
+"$bin" save prep tools
+"$bin" delete prep
+if "$bin" inspect prep; then exit 1; fi
+find "$ORTAM_HOME/store" -type f | sort >"$d/files"
+"$bin" run tools --discard -- sh -ec 'test "$(cat task)" = prepared;echo discarded > task;sync'
+find "$ORTAM_HOME/store" -type f | sort | cmp "$d/files" -
+"$bin" fork tools prep
 test "$("$bin" read prep task)" = prepared
-"$bin" stop prep
-test ! -d "$ORTAM_HOME/store/env-prep"
+"$bin" delete prep
+if "$bin" inspect prep; then exit 1; fi
 test -z "$(find "$ORTAM_HOME" -name '.vm-*')"
 mv "$ORTAM_HOME/key" "$d/missing"
 if "$bin" import second "$image"; then exit 1; fi

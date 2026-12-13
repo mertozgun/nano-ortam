@@ -69,11 +69,14 @@ with concurrent.futures.ThreadPoolExecutor(4) as pool:
     assert len(set(pool.map(probe, ["one", "two", "three", "dev"]))) == 4
 PYTHON
 if [ "$(uname)" = Linux ]; then
-  set -- "$ORTAM_HOME"/.vm-*/memory
-  test "$#" -eq 4
-  for ram do
-    test "$(readlink "$(readlink "$ram")")" = '/memfd:ortam-ram (deleted)'
-  done
+  python3 - "$ORTAM_HOME" <<'PYTHON'
+import json, os, pathlib, sys
+home = pathlib.Path(sys.argv[1])
+def ram(name):
+    return pathlib.Path(json.loads((home / (name + ".live")).read_text())["dir"]) / "memory"
+assert os.readlink(os.readlink(ram("dev"))) == "/memfd:ortam-ram (deleted)"
+assert all(os.readlink(ram(n)) == "pages/memory" for n in ("one","two","three"))
+PYTHON
 fi
 unset ORTAM_MEMFD
 test "$("$bin" ls)" = "$(printf 'base\ndev\none\nthree\ntwo')"
@@ -84,7 +87,7 @@ for vm in one two three; do
   "$bin" exec "$vm" -- cmp before /proc/sys/kernel/random/boot_id
 done
 if "$bin" fork dev one 2>"$d/conflict"; then exit 1; fi
-grep -q 'already in use' "$d/conflict"
+grep -q 'computer already exists' "$d/conflict"
 if grep -q Captured "$d/conflict"; then exit 1; fi
 mkdir "$d/isolate"
 ln -s "$ORTAM_STORE/blocks" "$d/isolate/blocks"
@@ -101,17 +104,15 @@ recovery stop three
 test "$(ask two)" = "${first% *} 4"
 if ORTAM_HOME="$d/rival" "$bin" up two; then exit 1; fi
 test "$("$bin" exec dev -- cat branch)" = dev
-for vm in one two three; do "$bin" stop "$vm" "branch-$vm"; done
+for vm in one two three; do "$bin" save "$vm" "branch-$vm"; "$bin" stop "$vm"; done
 "$bin" up one
 test "$("$bin" exec one -- cat branch)" = one
-for mode in '' --ephemeral; do
-  if "$bin" fork one $mode two 2>"$d/conflict"; then exit 1; fi
-  grep -q 'computer already exists' "$d/conflict"
-done
+if "$bin" fork one two 2>"$d/conflict"; then exit 1; fi
+grep -q 'computer already exists' "$d/conflict"
+if "$bin" fork one --ephemeral a; then exit 1; fi
 "$bin" stop one
 "$bin" save dev before-workers
 before=$("$bin" ls)
-find "$ORTAM_STORE" -type f ! -path "$ORTAM_STORE/env-dev/*" | sort >"$d/files"
 mkdir "$d/inject"
 cat >"$d/inject/ssh" <<'SSH'
 #!/bin/sh
@@ -128,75 +129,71 @@ home = pathlib.Path(os.environ["ORTAM_HOME"])
 def run(*args):
     return subprocess.check_output([sys.argv[1], *args])
 start = time.monotonic()
-run("fork", "dev", "--ephemeral", "a", "b", "c")
+run("fork", "dev", "a", "b", "c")
 def probe(name):
     value = run("exec", name, "--", "cat", "/run/ortam-id").strip()
-    print(f"{name} private first command completed in {time.monotonic()-start:.3f}s")
+    print(f"{name} first command completed in {time.monotonic()-start:.3f}s")
     return value
 with concurrent.futures.ThreadPoolExecutor(4) as pool:
     ids = list(pool.map(probe, ["a", "b", "c", "dev"]))
 assert len(set(ids)) == 4 and all(len(i) == 32 for i in ids)
-def ram(name):
-    return (pathlib.Path(json.loads((home / (name + ".live")).read_text())["dir"]) / "memory").stat().st_ino
-assert ram("a") == ram("b") == ram("c") != ram("dev")
+entries = [json.loads(run("inspect", name)) for name in ("a", "b", "c", "dev")]
+assert len(set(r["id"] for r in entries)) == 4
+assert all(r["config"] == entries[0]["config"] for r in entries)
 PYTHON
 for vm in a b c; do
   test "$(ask "$vm")" = "${first% *} 2"
   "$bin" exec "$vm" -- sh -c "echo $vm > branch"
   test "$(ask "$vm")" = "${first% *} 3"
 done
-if "$bin" suspend a; then exit 1; fi
-if "$bin" fork a invalid; then exit 1; fi
-"$bin" stop a
+"$bin" suspend a
+"$bin" fork a nested
+test "$(ask nested)" = "${first% *} 4"
+test "$("$bin" exec nested -- cat branch)" = a
+"$bin" delete nested a
 "$bin" exec b -- sudo systemd-run --quiet --on-active=1s --timer-property=AccuracySec=100ms systemctl poweroff
 for i in $(seq 1 30); do
   if ! "$bin" ps | grep '^b[[:space:]]' >/dev/null; then break; fi
   sleep 1
 done
 if "$bin" ps | grep '^[ab][[:space:]]' >/dev/null; then exit 1; fi
-test "$("$bin" ls)" = "$before"
-find "$ORTAM_STORE" -type f ! -path "$ORTAM_STORE/env-dev/*" | sort | cmp "$d/files" -
+"$bin" inspect b | python3 -c 'import json,sys; assert json.load(sys.stdin)["state"]=="stopped"'
+test "$("$bin" run b --discard -- cat branch)" = b
+"$bin" delete b
 test "$("$bin" exec dev -- cat branch)" = dev
 test "$("$bin" exec c -- cat branch)" = c
-"$bin" ls >"$d/files-before-stop"
-if "$bin" stop c winner; then exit 1; fi
+if "$bin" stop c; then exit 1; fi
 for i in $(seq 1 30); do
-  if "$bin" ps | grep '^c[[:space:]].*unsaved'; then break; fi
+  if ! "$bin" ps | grep '^c[[:space:]]' >/dev/null; then break; fi
   sleep 1
 done
-"$bin" ps | grep '^c[[:space:]].*unsaved'
-"$bin" ls | cmp "$d/files-before-stop" -
-"$bin" stop c winner
-"$bin" up result --from winner
+"$bin" inspect c | python3 -c 'import json,sys; assert json.load(sys.stdin)["state"]=="stopped"'
+"$bin" fork c result
 test "$("$bin" exec result -- cat branch)" = c
-"$bin" stop result
+"$bin" delete result c
+test "$("$bin" ls)" = "$before"
 if "$bin" up a --ephemeral --template-branch 2>"$d/error"; then exit 1; fi
 grep -q "unknown option" "$d/error"
 if "$bin" fork dev --from-template a; then exit 1; fi
-"$bin" template dev
 if "$bin" template dev; then exit 1; fi
 "$bin" exec dev -- sh -c 'echo changed > branch'
 "$bin" suspend dev
 test -z "$("$bin" ps)"
-find "$ORTAM_STORE" -type f | sort >"$d/files"
-if "$bin" fork dev --from-template two 2>"$d/conflict"; then exit 1; fi
+"$bin" inspect dev >"$d/suspended"
+find "$ORTAM_STORE/pages" -type f | sort >"$d/files"
+if "$bin" fork dev two 2>"$d/conflict"; then exit 1; fi
 grep -q 'computer already exists' "$d/conflict"
-"$bin" fork dev --from-template a
+"$bin" fork dev a
 "$bin" exec a -- sh -c 'echo private > branch'
-"$bin" fork dev --from-template b
+"$bin" fork dev b
 test "$("$bin" exec a -- cat branch)" = private
-test "$("$bin" exec b -- cat branch)" = dev
+test "$("$bin" exec b -- cat branch)" = changed
 test "$("$bin" exec a -- cat /run/ortam-id)" != "$("$bin" exec b -- cat /run/ortam-id)"
 test "$(ask a)" = "$(ask b)"
-python3 - "$ORTAM_HOME" <<'PYTHON'
-import pathlib, sys
-home = pathlib.Path(sys.argv[1])
-memory = home / "dev.template/memory"
-assert sum(p.samefile(memory) for p in home.glob("*/memory")) == 3
-PYTHON
-"$bin" stop a
-"$bin" stop b
-find "$ORTAM_STORE" -type f | sort | cmp "$d/files" -
+"$bin" delete a b
+find "$ORTAM_STORE/pages" -type f | sort | cmp "$d/files" -
+"$bin" inspect dev | cmp "$d/suspended" -
+test "$("$bin" ls)" = "$before"
 "$bin" up dev
 test "$("$bin" exec dev -- cat branch)" = changed
 if "$bin" stop dev --portable; then exit 1; fi
@@ -222,7 +219,7 @@ check_clock
 for n in 2 3 4 5; do
   "$bin" exec dev -- sh -c "echo $n > sequence"
   if [ "$n" = 5 ]; then
-    "$bin" fork dev --ephemeral afterwake
+    "$bin" fork dev afterwake
     test "$("$bin" exec afterwake -- cat sequence)" = 5
     test "$(ask afterwake)" = "${first% *} 5"
     "$bin" stop afterwake
@@ -237,7 +234,7 @@ for n in 2 3 4 5; do
   if "$bin" exec dev -- true; then exit 1; fi
   if [ "$n" = 2 ]; then
     "$bin" inspect dev >"$d/suspended"
-    "$bin" fork dev --ephemeral copy
+    "$bin" fork dev copy
     test "$("$bin" exec copy -- cat sequence)" = 2
     "$bin" delete copy
     test -z "$(find "$ORTAM_HOME" -name '.vm-*')"
@@ -317,26 +314,27 @@ reject_publication
 test ! -w "$ORTAM_STORE/env-dev"
 chmod 700 "$ORTAM_STORE/env-dev"
 test -z "$("$bin" ps)"
-"$bin" ls | grep -Fx "$(printf 'computer\tdev')"
+"$bin" ls | grep -Fx dev
 record=$(find "$ORTAM_HOME/pending" -type f)
 test -f "$record"
 if ORTAM_HOME="$d/rival" "$bin" up dev; then exit 1; fi
 "$bin" up dev
 test "$(ask)" = "${first% *} 6"
-"$bin" stop dev final
+"$bin" save dev final
+"$bin" stop dev
 if "$bin" up dev --resume recover; then exit 1; fi
 if "$bin" up dev --resume point4; then exit 1; fi
 export ORTAM_HOME="$d/h"
 if "$bin" up dev --resume point2; then exit 1; fi
 if "$bin" up dev --from point2; then exit 1; fi
-"$bin" up history --from point2
+"$bin" fork point2 history
 test "$("$bin" exec history -- cat sequence)" = 2
 if "$bin" exec history -- cmp before /proc/sys/kernel/random/boot_id; then exit 1; fi
 "$bin" save history untouched
 boot=$("$bin" exec history -- cat /proc/sys/kernel/random/boot_id)
 "$bin" suspend history
 if "$bin" run history -- sh -c 'echo changed >sequence'; then exit 1; fi
-"$bin" up earlier --from untouched
+"$bin" fork untouched earlier
 test "$("$bin" exec earlier -- cat sequence)" = 2
 "$bin" stop earlier
 "$bin" up history --recover

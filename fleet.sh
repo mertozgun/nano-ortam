@@ -19,7 +19,7 @@ exit "${RESULT:-0}"
 SSH
 chmod +x "$d/ssh"
 "$bin" up dev
-"$bin" fork dev --ephemeral left right
+"$bin" fork dev left right
 "$bin" exec left -- echo "a'b"
 "$bin" stop right
 test "$(grep -c "^a ortam '" "$TRACE")" = 4
@@ -36,17 +36,14 @@ DOWN=a "$bin" exec lost -- true && exit 1 || test "$?" = 255
 DOWN=a "$bin" up fresh
 if "$bin" fork dev fresh; then exit 1; fi
 grep -q "^b ortam 'up' 'fresh'" "$TRACE"
-if RESULT=1 "$bin" template dev; then exit 1; fi
-test ! -e "$d/owners/.template-dev"
-"$bin" template dev
+if "$bin" template dev; then exit 1; fi
 if RESULT=255 "$bin" suspend dev; then exit 1; fi
 test "$(cat "$d/owners/dev")" = a
 "$bin" suspend dev
 test ! -e "$d/owners/dev"
 ORTAM_POOL=b "$bin" up dev
 test "$(cat "$d/owners/dev")" = b
-"$bin" fork dev --from-template attempt
-test "$(cat "$d/owners/attempt")" = a
+if "$bin" fork dev --from-template attempt; then exit 1; fi
 "$bin" stop dev
 test ! -e "$d/owners/dev"
 if RESULT=255 "$bin" delete left; then exit 1; fi

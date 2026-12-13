@@ -87,7 +87,7 @@ fn owner(hosts: &[&str], args: &[String]) -> Result<String> {
     ensure!(
         matches!(
             cmd,
-            "up" | "exec" | "__connect" | "fork" | "template" | "save" | "stop" | "suspend"
+            "up" | "exec" | "__connect" | "fork" | "save" | "stop" | "suspend"
         ),
         "{}",
         session::HELP
@@ -96,13 +96,9 @@ fn owner(hosts: &[&str], args: &[String]) -> Result<String> {
     session::valid(name)?;
     let path = session::home()?.join("owners");
     let start = cmd == "up";
-    let template = format!(".template-{name}");
-    let from_template = cmd == "fork" && args.get(2).is_some_and(|s| s == "--from-template");
-    let host = match fs::read_to_string(path.join(if from_template { &template } else { name })) {
+    let host = match fs::read_to_string(path.join(name)) {
         Ok(host) => host,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && cmd == "fork" && !from_template => {
-            choose(hosts)?
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && cmd == "fork" => choose(hosts)?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && start => {
             bind(&path, name, &choose(hosts)?)?
         }
@@ -113,7 +109,7 @@ fn owner(hosts: &[&str], args: &[String]) -> Result<String> {
         "owner of {name} is outside this pool"
     );
     if cmd == "fork" {
-        let (_, children, _) = session::branches(name, &args[2..])?;
+        let (children, _) = session::branches(name, &args[2..])?;
         for child in children {
             if let Ok(owner) = fs::read_to_string(path.join(child)) {
                 ensure!(owner == host, "{child} belongs to another runner");
@@ -125,11 +121,6 @@ fn owner(hosts: &[&str], args: &[String]) -> Result<String> {
                 "{child} belongs to another runner"
             );
         }
-    }
-    if cmd == "template"
-        && let Ok(owner) = fs::read_to_string(path.join(&template))
-    {
-        ensure!(owner == host, "template belongs to another runner");
     }
     if start || cmd == "fork" {
         fs::File::open(path)?.sync_all()?;
@@ -218,14 +209,11 @@ pub fn route(args: &[String]) -> Result<ExitCode> {
             return Ok(ExitCode::SUCCESS);
         }
         if let [cmd, name, rest @ ..] = remote
-            && matches!(
-                cmd.as_str(),
-                "up" | "suspend" | "fork" | "template" | "stop"
-            )
+            && matches!(cmd.as_str(), "up" | "suspend" | "fork" | "stop")
         {
             let mut names = vec![name];
             if cmd == "fork" {
-                names.extend(session::branches(name, rest)?.1);
+                names.extend(session::branches(name, rest)?.0);
                 names.sort_unstable();
             }
             let mut guards = Vec::new();
@@ -238,16 +226,9 @@ pub fn route(args: &[String]) -> Result<ExitCode> {
             let status = ssh(&host, false)
                 .arg(format!("ortam {}", shell_words(remote)))
                 .status()?;
-            if status.success() && matches!(cmd.as_str(), "suspend" | "stop" | "template") {
+            if status.success() && matches!(cmd.as_str(), "suspend" | "stop") {
                 let path = root.join("owners");
-                if cmd == "template" {
-                    ensure!(
-                        bind(&path, &format!(".template-{name}"), &host)? == host,
-                        "template placement conflict"
-                    );
-                } else {
-                    fs::remove_file(path.join(name))?;
-                }
+                fs::remove_file(path.join(name))?;
                 fs::File::open(path)?.sync_all()?;
             }
             return Ok(ExitCode::from(status.code().unwrap_or(255) as u8));

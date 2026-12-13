@@ -7,11 +7,11 @@ use std::io::Read;
 const LIMIT: u64 = 128 << 20;
 pub(crate) const FILES: [&str; 4] = ["client", "known", "seed.iso", "devices"];
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Image {
     version: u8,
     pub balloon: bool,
-    pub session: String,
+    pub session: Option<String>,
     machine: String,
     memory: Manifest,
     files: [String; 4],
@@ -101,9 +101,8 @@ impl Image {
         Ok(Self {
             version: 1,
             balloon: live.balloon,
-            session: live.session.clone(),
+            session: Some(live.session.clone()),
             machine: machine.into(),
-
             memory,
             files,
         })

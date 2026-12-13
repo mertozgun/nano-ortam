@@ -128,18 +128,20 @@ test "$(recovery exec dev -- cat /opt/proof)" = original
 test "$(recovery exec dev -- cat durable)" = committed
 recovery stop dev
 "$bin" save dev point
-marker=$(ORTAM_HOME="$d/read" "$bin" run --from point -- sh -ec 'cat /opt/proof; exit 42') || status=$?
+"$bin" inspect point | python3 -c 'import json,sys; assert json.load(sys.stdin)["config"]=={"memory":768,"internet":True,"cpus":1}'
+marker=$(ORTAM_HOME="$d/read" "$bin" run point --discard -- sh -ec 'cat /opt/proof; exit 42') || status=$?
 test "$status" = 42
 test "$marker" = original
 "$bin" ls | grep -Fx "$(printf 'point')"
 if "$bin" save dev point; then exit 1; fi
 if "$bin" stop dev point; then exit 1; fi
 "$bin" exec dev -- sh -c 'echo later > note'
-"$bin" stop dev final
+"$bin" save dev final
+"$bin" stop dev
 export ORTAM_HOME="$d/b"
 find "$ORTAM_STORE" -type f | sort >"$d/before"
 printf 'agent\000input\n' >"$d/input"
-"$bin" run --from point -- python3 -c '
+"$bin" run point --discard -- python3 -c '
 import pathlib, sys
 note = pathlib.Path("note")
 assert note.read_text().strip() == "changed"
@@ -147,7 +149,7 @@ note.write_text("left")
 sys.stdout.buffer.write(sys.stdin.buffer.read())
 ' <"$d/input" >"$d/output" &
 left=$!
-"$bin" run --from point -- sh -es -- "agent's result" 2>"$d/error" <<'GUEST' &
+"$bin" run point --discard -- sh -es -- "agent's result" 2>"$d/error" <<'GUEST' &
 test "$(cat note)" = changed
 echo right > note
 printf "%s\n" "$1" >&2
@@ -164,20 +166,21 @@ cmp "$d/input" "$d/output"
 grep -Fq "agent's result" "$d/error"
 test -z "$("$bin" ps)"
 code=0
-"$bin" run --from missing -- true || code=$?
+"$bin" run missing --discard -- true || code=$?
 test "$code" = 125
 test -z "$(find "$ORTAM_HOME" -maxdepth 1 -name '.vm-*' -print)"
 find "$ORTAM_STORE" -type f | sort | cmp "$d/before" -
 if "$bin" up dev --from point; then exit 1; fi
 if "$bin" up dev --from final; then exit 1; fi
-"$bin" up earlier --from point
+"$bin" fork point earlier
 "$bin" exec earlier -- sh -es <<'GUEST'
 test "$(cat note)" = changed
 test "$(cat /opt/proof)" = original
 test "$(cat boot)" != "$(cat /proc/sys/kernel/random/boot_id)"
 echo divergent > note
 GUEST
-"$bin" stop earlier fork
+"$bin" save earlier fork
+"$bin" stop earlier
 "$bin" up dev
 config "$bin"
 test "$(identity dev)" = "$original"
@@ -198,13 +201,14 @@ chmod 700 "$ORTAM_STORE/blocks"
 "$bin" stop earlier 2>"$d/receipt"
 grep -q '^Committed earlier ' "$d/receipt"
 "$bin" run earlier -- sh -ec 'test "$(cat pending)" = proof'
-"$bin" run build --from point -- sh -ec 'test "$(cat note)" = changed; echo one > note'
-if "$bin" run build --from point -- true; then exit 1; fi
+"$bin" save point build
+"$bin" run build -- sh -ec 'test "$(cat note)" = changed; echo one > note'
+if "$bin" save point build; then exit 1; fi
 code=0
 ORTAM_HOME="$d/a" "$bin" run build -- sh -ec 'test "$(cat note)" = one; echo bad > note; exit 42' || code=$?
 test "$code" = 42
 ORTAM_HOME="$d/a" "$bin" run build -- sh -ec 'test "$(cat note)" = one; echo two > note'
-test "$(find "$ORTAM_STORE/env-build" -type f | wc -l)" -eq 2
+test "$(find "$ORTAM_STORE/env-build" -type f | wc -l)" -eq 3
 "$bin" up build
 test "$("$bin" exec build -- cat note)" = two
 python3 - "$bin" <<'PYTHON'

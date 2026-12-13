@@ -242,15 +242,10 @@ impl Frame {
     }
 }
 
-struct Slot {
-    stored: Option<String>,
-    loaded: bool,
-}
-
 struct Working {
     dir: PathBuf,
     file: File,
-    slots: Vec<Mutex<Slot>>,
+    slots: Vec<Mutex<Option<String>>>,
     fault: OnceLock<String>,
     backend: Backend,
 }
@@ -275,9 +270,9 @@ fn copy_block(from: &File, to: &File, i: usize, data: &mut Vec<u8>) -> Result<()
 impl Working {
     fn load(&self, i: usize) -> Result<()> {
         let mut slot = self.slots[i].lock().unwrap();
-        if !slot.loaded {
-            self.backend.load(&self.file, i, &slot.stored)?;
-            slot.loaded = true;
+        if slot.is_some() {
+            self.backend.load(&self.file, i, &slot)?;
+            *slot = None;
         }
         Ok(())
     }
@@ -751,16 +746,7 @@ impl Disk {
         let work = Arc::new(Working {
             dir: dir.into(),
             file,
-            slots: m
-                .blocks
-                .iter()
-                .map(|b| {
-                    Mutex::new(Slot {
-                        stored: b.clone(),
-                        loaded: false,
-                    })
-                })
-                .collect(),
+            slots: m.blocks.iter().cloned().map(Mutex::new).collect(),
             fault: OnceLock::new(),
             backend,
         });
@@ -888,7 +874,7 @@ impl Disk {
         }
         if write && len >= BLOCK {
             for slot in &self.work.slots[start.div_ceil(BLOCK)..end / BLOCK] {
-                slot.lock().unwrap().loaded = true;
+                *slot.lock().unwrap() = None;
             }
         }
         operation(&self.work.file).inspect_err(|error| self.fault(error))?;

@@ -567,8 +567,11 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
             if s.set_nonblocking(false).is_err()
                 || s.set_read_timeout(Some(Duration::from_secs(3))).is_err()
                 || s.take(257).read_to_end(&mut input).is_err()
-                || input.len() > 256
             {
+                continue;
+            }
+            if input.len() > 256 {
+                let _ = std::io::copy(s, &mut std::io::sink());
                 continue;
             }
             let Ok(action) = serde_json::from_slice(&input) else {

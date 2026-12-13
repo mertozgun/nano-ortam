@@ -5,13 +5,15 @@ use aes_gcm::{
 use anyhow::{Context, Result, anyhow, ensure};
 use curl::easy::{Easy, List};
 use hmac::{Hmac, Mac};
+use rustix::fs::{AtFlags, Mode, OFlags, linkat, mkdirat, openat, unlinkat};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
     cell::RefCell,
     env, fs,
     io::{Read, Write},
-    path::PathBuf,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
@@ -37,8 +39,40 @@ pub struct Store {
 }
 
 enum Backend {
-    Local(PathBuf),
+    Local(Directory),
     Remote(S3),
+}
+
+struct Directory {
+    path: PathBuf,
+    root: fs::File,
+}
+
+impl Directory {
+    fn open(path: &Path, create: bool) -> Result<Self> {
+        if create {
+            fs::create_dir_all(path)?;
+        }
+        Ok(Self {
+            path: path.into(),
+            root: fs::File::open(path)?,
+        })
+    }
+
+    fn read(&self, key: &str) -> std::io::Result<fs::File> {
+        let flags = OFlags::RDONLY | OFlags::CLOEXEC;
+        Ok(openat(&self.root, key, flags, Mode::empty())?.into())
+    }
+
+    fn path(&self) -> Result<&Path> {
+        let expected = self.root.metadata()?;
+        let current = self.path.metadata()?;
+        ensure!(
+            (expected.dev(), expected.ino()) == (current.dev(), current.ino()),
+            "store directory changed"
+        );
+        Ok(&self.path)
+    }
 }
 
 fn valid(path: &str) -> bool {
@@ -60,7 +94,10 @@ fn setting(name: &str) -> Result<String> {
 impl Store {
     #[cfg(test)]
     pub fn local_test(path: &std::path::Path) -> Self {
-        Self::new(Backend::Local(path.into()), &[1; 32])
+        Self::new(
+            Backend::Local(Directory::open(path, false).unwrap()),
+            &[1; 32],
+        )
     }
 
     fn new(backend: Backend, key: &[u8; 32]) -> Self {
@@ -89,7 +126,9 @@ impl Store {
     pub fn check_destination(&self, parent: &std::path::Path) -> Result<()> {
         if let Backend::Local(source) = &*self.backend {
             ensure!(
-                !parent.canonicalize()?.starts_with(source.canonicalize()?),
+                !parent
+                    .canonicalize()?
+                    .starts_with(source.path()?.canonicalize()?),
                 "choose a destination outside the source store"
             );
         }
@@ -97,8 +136,8 @@ impl Store {
     }
 
     pub fn initialize(&self) -> Result<()> {
-        if let Backend::Local(path) = &*self.backend
-            && !path.join("identity").try_exists()?
+        if let Backend::Local(dir) = &*self.backend
+            && !dir.path()?.join("identity").try_exists()?
         {
             self.put("identity", crate::disk::id().as_bytes())?;
         }
@@ -111,11 +150,11 @@ impl Store {
         hex::encode(mac.finalize().into_bytes())
     }
 
-    pub fn local_at(&self, home: &std::path::Path) -> Self {
-        Self {
-            backend: Arc::new(Backend::Local(home.to_owned())),
+    pub fn local_at(&self, home: &Path) -> Result<Self> {
+        Ok(Self {
+            backend: Arc::new(Backend::Local(Directory::open(home, false)?)),
             ..self.clone()
-        }
+        })
     }
     pub fn open(home: &std::path::Path, import: bool) -> Result<Self> {
         let (root, key) =
@@ -129,7 +168,7 @@ impl Store {
                     temp.persist_noclobber(&key)?;
                     fs::File::open(home)?.sync_all()?;
                 }
-                (Backend::Local(path), key)
+                (Backend::Local(Directory::open(&path, import)?), key)
             } else {
                 let path = setting("ORTAM_STORE")?;
                 let root = match path.strip_prefix("s3://") {
@@ -139,7 +178,7 @@ impl Store {
                             !path.contains("://"),
                             "expected a local directory or s3://bucket/prefix"
                         );
-                        Backend::Local(path.into())
+                        Backend::Local(Directory::open(Path::new(&path), import)?)
                     }
                 };
                 (root, PathBuf::from(setting("ORTAM_KEY_FILE")?))
@@ -164,7 +203,7 @@ impl Store {
 
     pub fn discard_delta(&self, key: &str) {
         if let Backend::Local(dir) = &*self.backend {
-            let _ = fs::remove_file(dir.join(key));
+            let _ = unlinkat(&dir.root, key, AtFlags::empty());
         }
     }
 
@@ -188,16 +227,25 @@ impl Store {
         };
         match &*self.backend {
             Backend::Local(dir) => {
-                let path = dir.join(key);
-                let parent = path.parent().context("missing parent")?;
-                fs::create_dir_all(parent)?;
-                let existed = if reusable && path.try_exists()? {
+                let (folder, name) = key.rsplit_once('/').unwrap_or((".", key));
+                let parent = dir.path()?.join(folder);
+                if folder != "."
+                    && let Err(err) = mkdirat(&dir.root, folder, Mode::RWXU)
+                    && err != rustix::io::Errno::EXIST
+                {
+                    return Err(std::io::Error::from(err).into());
+                }
+                let fd = dir.read(folder)?;
+                let existed = if reusable && parent.join(name).try_exists()? {
                     true
                 } else {
-                    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+                    let mut temp = tempfile::NamedTempFile::new_in(&parent)?;
                     temp.write_all(&seal()?)?;
                     temp.as_file().sync_all()?;
-                    match fs::hard_link(temp.path(), &path) {
+                    let staged = temp.path().file_name().context("missing staged name")?;
+                    match linkat(&fd, staged, &fd, name, AtFlags::empty())
+                        .map_err(std::io::Error::from)
+                    {
                         Ok(()) => false,
                         Err(e) if reusable && e.kind() == std::io::ErrorKind::AlreadyExists => true,
                         Err(e) => return Err(e).with_context(|| format!("publishing {key}")),
@@ -206,11 +254,10 @@ impl Store {
                 if existed {
                     ensure!(self.get(key)? == bytes, "conflicting block {key}");
                 }
-                for directory in [parent, dir] {
-                    fs::File::open(directory)
-                        .and_then(|f| f.sync_all())
-                        .context(Linked)?;
-                }
+                fd.sync_all()
+                    .and_then(|_| dir.root.sync_all())
+                    .context(Linked)?;
+                dir.path().context(Linked)?;
             }
             Backend::Remote(s3) => {
                 if let Err(e) = s3.request(key, Some(&seal()?))
@@ -228,7 +275,7 @@ impl Store {
         let mut wire = match &*self.backend {
             Backend::Local(dir) => {
                 let mut buf = Vec::new();
-                fs::File::open(dir.join(key))
+                dir.read(key)
                     .with_context(|| format!("opening {key}"))?
                     .take(MAX_WIRE as u64 + 1)
                     .read_to_end(&mut buf)?;
@@ -268,7 +315,7 @@ impl Store {
         Ok(match &*self.backend {
             Backend::Remote(s3) => s3.list(directory, first)?,
             Backend::Local(dir) => {
-                let path = dir.join(directory);
+                let path = dir.path()?.join(directory);
                 if !path.try_exists()? {
                     return Ok(Vec::new());
                 }
@@ -504,6 +551,26 @@ impl S3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dirty_writes_cannot_follow_a_replaced_store() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("store");
+        fs::create_dir(&root)?;
+        let store = Store::local_test(&root);
+        store.put("env-dev/3", b"first")?;
+        fs::rename(&root, dir.path().join("retained"))?;
+        assert!(store.put("env-dev/2", b"lost").is_err());
+        assert!(!root.exists());
+        fs::create_dir(&root)?;
+        let other = Store::local_test(&root);
+        other.put("env-dev/3", b"other")?;
+        assert!(store.put("env-dev/2", b"lost").is_err());
+        assert!(other.get("env-dev/2").is_err());
+        store.discard_delta("env-dev/3");
+        assert_eq!(other.get("env-dev/3")?, b"other");
+        Ok(())
+    }
+
     #[test]
     fn published_objects_are_immutable_and_bound_to_key_and_name() -> Result<()> {
         let dir = tempfile::tempdir()?;

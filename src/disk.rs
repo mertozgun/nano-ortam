@@ -466,7 +466,7 @@ impl Head {
         } else if let Phase::Running { token, .. } = state {
             let pending = format!("pending/{token}");
             (manifest, self.config, state, self.id) =
-                serde_json::from_slice(&store.local_at(home).get(&pending)?)?;
+                serde_json::from_slice(&store.local_at(home)?.get(&pending)?)?;
         }
         let load = if matches!(state, Phase::Suspended(_)) {
             Load::Resume
@@ -592,7 +592,7 @@ impl Head {
                 Phase::Suspended(Box::new(image)),
                 &self.id,
             ))?;
-            let local = backend.store.local_at(home).put(&key, &data);
+            let local = backend.store.local_at(home)?.put(&key, &data);
             if let Err(e) = &local
                 && !e.is::<crate::store::Linked>()
             {
@@ -670,7 +670,7 @@ pub fn pack(store: &Store, destination: &Path) -> Result<()> {
     let temp = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(parent)?;
-    let target = store.local_at(temp.path());
+    let target = store.local_at(temp.path())?;
     target.initialize()?;
     keys.par_iter().try_for_each(|key| {
         let bytes = store.get(key)?;
@@ -1490,7 +1490,7 @@ mod tests {
         fs::write(root.join(block), data)?;
         pack(store, &path)?;
         assert!(pack(store, &path).is_err());
-        let target = store.local_at(&path);
+        let target = store.local_at(&path)?;
         store.initialize()?;
         assert_ne!(target.identity()?, store.identity()?);
         assert_eq!(target.computers()?, ["shared"]);

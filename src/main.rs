@@ -158,7 +158,20 @@ fn sync_clock(dir: &Path, live: &Live) -> Result<bool> {
     let start = Instant::now();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
     let command = format!("sudo -n date -u -s @{} >/dev/null", now.as_secs_f64());
-    Ok(probe_login(dir, &live.port, &command)? && start.elapsed() < Duration::from_secs(2))
+    let done = probe_login(dir, &live.port, &command)?;
+    if !done || start.elapsed() < Duration::from_secs(2) {
+        return Ok(done);
+    }
+    let reference = (now + start.elapsed()).as_secs();
+    probe_login(
+        dir,
+        &live.port,
+        &format!(
+            r#"n=$(/usr/bin/date +%s) && test "$n" -ge {} && test "$n" -le {}"#,
+            reference.saturating_sub(2),
+            reference + 2
+        ),
+    )
 }
 
 fn confirm(dir: &Path, live: &mut Live) {

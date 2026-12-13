@@ -401,6 +401,13 @@ fn configure(mut config: Config, args: &[String]) -> Result<Config> {
 
 fn rejoin<T>(live: &mut Live, captured: Result<T>) -> Result<T> {
     if matches!(sync_clock(&live.dir, live), Ok(true)) {
+        if let Status::Checking { dns, .. } = live.state {
+            live.state = if dns {
+                Status::Checking { clock: false, dns }
+            } else {
+                Status::Running
+            };
+        }
         return captured;
     }
     live.state = Status::Login;
@@ -626,6 +633,9 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
             if live.state == Status::Unsaved && !matches!(action, Control::Stop | Control::Delete) {
                 bail!("use stop to retry checkpoint")
             }
+            if !matches!(action, Control::Save(_)) {
+                published = None;
+            }
             match &action {
                 Control::Delete => {
                     if live.state != Status::Unsaved {
@@ -647,7 +657,6 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                 }
                 Control::Fork => {
                     ensure!(live.state == Status::Running, "{name} is {}", live.state);
-                    published = None;
                     let capture = resume::freeze(dir, true, || {
                         Ok((portable::Image::capture(dir, true)?, disk.frozen(dir)?))
                     });
@@ -664,7 +673,6 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                 }
                 Control::Suspend => {
                     sync_guest(dir, &live, None)?;
-                    published = None;
                     let publication = resume::freeze(dir, false, || {
                         let frame = portable::Image::capture(dir, false)?;
                         let image = portable::Image::prepare(
@@ -722,7 +730,9 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                 }
             }
         })();
-        let _ = record(&live, &mut published);
+        if !release {
+            let _ = record(&live, &mut published);
+        }
         let response = result.map_err(|e| format!("{e:#}"));
         let reply = || {
             if !matches!(action, Control::Fork) {

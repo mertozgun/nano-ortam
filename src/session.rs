@@ -369,6 +369,15 @@ fn configure(mut config: Config, args: &[String]) -> Result<Config> {
     Ok(config)
 }
 
+fn rejoin<T>(live: &mut Live, captured: Result<T>) -> Result<T> {
+    if matches!(sync_clock(&live.dir, live), Ok(true)) {
+        return captured;
+    }
+    live.state = "unconfirmed".into();
+    captured.context("guest login and clock sync unconfirmed")?;
+    bail!("guest login unconfirmed, check ortam ps")
+}
+
 fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
     let (name, _) = target(key)?;
     let started = Instant::now();
@@ -493,11 +502,6 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
         }
     );
     let mut io = Some(io);
-    enum After {
-        Listen,
-        CheckLogin,
-        Release,
-    }
     let mut login = Instant::now();
 
     loop {
@@ -577,8 +581,8 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
             }
             continue;
         };
-        let mut after = After::Listen;
-        let mut result = (|| -> Result<String> {
+        let mut release = false;
+        let result = (|| -> Result<String> {
             disk.check()?;
             if live.state == "unsaved" && !matches!(action, Control::Stop | Control::Delete) {
                 bail!("use stop to retry checkpoint")
@@ -589,7 +593,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                         vm.0.kill()?;
                         vm.0.wait()?;
                     }
-                    after = After::Release;
+                    release = true;
                     let mut h = head.lock().unwrap();
                     h.phase = Phase::Stopped;
                     h.tombstone(&backend.store)
@@ -603,10 +607,10 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                     Ok(format!("Saved {save} ({n} changed blocks)"))
                 }
                 Control::Fork => {
-                    after = After::CheckLogin;
-                    let (frame, branch) = resume::freeze(dir, true, || {
+                    let capture = resume::freeze(dir, true, || {
                         Ok((portable::Image::capture(dir, true)?, disk.frozen(dir)?))
-                    })?;
+                    });
+                    let (frame, branch) = rejoin(&mut live, capture)?;
                     let image =
                         portable::Image::prepare(&ram, dir, &live, frame, &machine, &mut previous)?;
                     Ok(serde_json::to_string(&(
@@ -618,7 +622,6 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                 }
                 Control::Suspend => {
                     sync_guest(dir, &live, None)?;
-                    after = After::CheckLogin;
                     let conflict = resume::freeze(dir, false, || {
                         let frame = portable::Image::capture(dir, false)?;
                         let image = portable::Image::prepare(
@@ -634,8 +637,12 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                         let conflict = h.suspend(&disk, home, image, true)?;
                         h.phase = Phase::Stopped;
                         Ok(conflict)
-                    })?;
-                    after = After::Release;
+                    });
+                    let conflict = match conflict {
+                        Ok(saved) => saved,
+                        Err(error) => return rejoin(&mut live, Err(error)),
+                    };
+                    release = true;
                     if let Some(error) = conflict {
                         return Err(error.context("suspension unconfirmed"));
                     }
@@ -661,7 +668,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                     let (n, target, failed) = owner.checkpoint(&mut disk).with_context(|| {
                         format!("guest stopped, restore storage and retry ortam stop {name}")
                     })?;
-                    after = After::Release;
+                    release = true;
                     if let Some(error) = failed {
                         return Err(error.context(format!(
                             "saved as {target}, latest revision of {name} unconfirmed"
@@ -671,14 +678,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                 }
             }
         })();
-        if matches!(after, After::CheckLogin) && !matches!(sync_clock(dir, &live), Ok(true)) {
-            let msg = "guest login and clock sync unconfirmed";
-            result = match result {
-                Err(error) => Err(error.context(msg)),
-                Ok(_) => Err(anyhow::anyhow!("{name} login unconfirmed, check ortam ps")),
-            };
-            login = Instant::now();
-            live.state = "unconfirmed".into();
+        if live.state == "unconfirmed" {
             let _ = record(&live);
         }
         let response = result.map_err(|e| format!("{e:#}"));
@@ -691,7 +691,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                 let _ = serde_json::to_writer(std::io::BufWriter::new(s), &response);
             }
         };
-        if matches!(after, After::Release) {
+        if release {
             drop(vm);
             let _ = fs::remove_file(registry);
             drop(tmp);

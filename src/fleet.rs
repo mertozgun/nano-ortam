@@ -81,7 +81,7 @@ fn bind(path: &Path, name: &str, host: &str) -> Result<String> {
 fn owner(hosts: &[&str], args: &[String]) -> Result<String> {
     let cmd = args[0].as_str();
     ensure!(cmd != "import", "import the image on a runner");
-    if matches!(cmd, "run" | "ls") {
+    if matches!(cmd, "run" | "ls" | "inspect") {
         return choose(hosts);
     }
     ensure!(
@@ -100,6 +100,9 @@ fn owner(hosts: &[&str], args: &[String]) -> Result<String> {
     let from_template = cmd == "fork" && args.get(2).is_some_and(|s| s == "--from-template");
     let host = match fs::read_to_string(path.join(if from_template { &template } else { name })) {
         Ok(host) => host,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && cmd == "fork" && !from_template => {
+            choose(hosts)?
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && start => {
             bind(&path, name, &choose(hosts)?)?
         }
@@ -168,6 +171,40 @@ pub fn route(args: &[String]) -> Result<ExitCode> {
             _ => args,
         };
         ensure!(!remote.is_empty(), "{}", session::HELP);
+        if let [cmd, names @ ..] = remote
+            && cmd == "delete"
+            && !names.is_empty()
+        {
+            for name in names {
+                session::valid(name)?;
+            }
+            for name in names {
+                let guard = session::lock(root, name)?;
+                guard.lock()?;
+                let record = root.join("owners").join(name);
+                let host = if record.try_exists()? {
+                    fs::read_to_string(&record)?
+                } else {
+                    choose(&hosts)?
+                };
+                ensure!(
+                    hosts.contains(&host.as_str()),
+                    "owner of {name} is outside this pool"
+                );
+                ensure!(
+                    ssh(&host, false)
+                        .arg(format!("ortam delete '{name}'"))
+                        .status()?
+                        .success(),
+                    "deletion of {name} unconfirmed"
+                );
+                if record.try_exists()? {
+                    fs::remove_file(record)?;
+                    fs::File::open(root.join("owners"))?.sync_all()?;
+                }
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
         if remote == ["ps"] {
             let rows: Vec<_> = hosts.par_iter().map(|host| probe(host)).collect();
             for list in rows.iter().flatten() {

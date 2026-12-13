@@ -20,7 +20,13 @@ trap cleanup EXIT
 mkdir "$ORTAM_STORE"
 openssl rand -hex 32 >"$ORTAM_KEY_FILE"
 "$bin" import base "$image"
-"$bin" up dev --internet
+if "$bin" up dev --memory 513; then exit 1; fi
+"$bin" up dev --internet --memory 768 --cpus 1
+"$bin" up dev
+config() {
+  "$@" inspect dev | python3 -c 'import json,sys; assert json.load(sys.stdin)["config"]=={"memory":768,"internet":True,"cpus":1}'
+}
+config "$bin"
 printf 'binary\000data\377' >"$d/bytes"
 path="-a user's file"
 "$bin" write dev "$path" <"$d/bytes"
@@ -73,7 +79,7 @@ with subprocess.Popen([sys.argv[1], 'preview', 'dev', '8123'], stdout=subprocess
         if preview.poll() is None:
             preview.terminate()
 PYTHON
-"$bin" ps | grep -E '^dev[[:space:]]1024[[:space:]]2[[:space:]]running$'
+"$bin" ps | grep -E '^dev[[:space:]]768[[:space:]]1[[:space:]]running$'
 if [ -c /dev/kvm ] && [ "$(uname -s)" = Linux ]; then
   "$bin" exec dev -- sh -ec 'test -d /sys/bus/virtio/drivers/virtio_balloon/virtio*'
 fi
@@ -103,6 +109,7 @@ recovery() {
   ORTAM_STORE="$d/isolate" ORTAM_HOME="$d/recovery" "$bin" "$@"
 }
 recovery up dev --recover
+config recovery
 test "$(recovery exec dev -- cat /opt/proof)" = original
 test "$(recovery exec dev -- cat durable)" = committed
 recovery stop dev
@@ -158,6 +165,8 @@ echo divergent > note
 GUEST
 "$bin" stop earlier fork
 "$bin" up dev
+config "$bin"
+test "$("$bin" exec dev -- nproc)" = 1
 test "$("$bin" exec dev -- cat note)" = later
 "$bin" stop dev
 "$bin" up earlier

@@ -422,10 +422,15 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
     disk.live = Some(head.clone());
     live.dir = dir.into();
     live.store = backend.store.identity()?;
-    let record = |live: &Live| -> Result<()> {
+    let mut recorded = String::new();
+    let mut record = |live: &Live| -> Result<()> {
+        if live.state == recorded {
+            return Ok(());
+        }
         let mut temp = tempfile::NamedTempFile::new_in(home)?;
         serde_json::to_writer(temp.as_file_mut(), live)?;
         temp.persist(&registry)?;
+        recorded.clone_from(&live.state);
         Ok(())
     };
     live.state = "starting".into();
@@ -517,12 +522,10 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
         if exited {
             stopped = true;
             live.state = "unsaved".into();
-            let _ = record(&live);
         }
         if live.state == "unconfirmed" && login.elapsed() >= Duration::from_secs(5) {
             if matches!(ready(dir, &live, true), Ok(true)) {
                 live.state = "running".into();
-                let _ = record(&live);
             } else if let Err(err) = resume::recover(dir) {
                 let _ = writeln!(
                     std::io::stderr(),
@@ -531,6 +534,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
             }
             login = Instant::now();
         }
+        let _ = record(&live);
         let mut client = if exited {
             None
         } else {

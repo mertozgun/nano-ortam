@@ -77,6 +77,7 @@ write_files:
     content: {}
 runcmd:
   - systemctl reload-or-restart ssh
+  - loginctl enable-linger debian
   - echo {} > /run/ortam-id
   - touch /run/ortam-ready
 ",

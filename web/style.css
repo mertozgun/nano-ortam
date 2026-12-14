@@ -75,16 +75,17 @@ footer nav, .edit a:first-child { margin-inline-end: auto; }
 .actions + p { margin: 20px 0 0; text-wrap: balance; color: var(--quiet); font-size: .875rem; }
 .home code { white-space: nowrap; }
 .example { display: flex; flex-direction: column; }
-.example h2 { scroll-margin-block-start: 19rem; margin: 20px 0 8px; font-size: 1.25rem; }
+.example h2 { scroll-margin-block-start: 21rem; margin: 20px 0 8px; font-size: 1.25rem; }
 .example p { margin: 0; color: var(--quiet); text-wrap: balance; }
-.example p a { white-space: nowrap; }
+.home p a { white-space: nowrap; }
 .example p:has(img) { order: -1; }
 .example img { margin: 0; }
 
 @media (min-width: 1024px) {
   body:has(.home) { display: flex; flex-direction: column; min-height: 100svh; }
   .home { padding-block: 48px; container-type: inline-size; }
-  .home article { display: grid; grid-template-columns: 43fr 50fr; align-items: center; column-gap: 7%; }
+  .home article { display: grid; grid-template-columns: 43fr 50fr; align-items: start; column-gap: 7%; }
+  .example { padding-top: .8cqw; }
   .home h1 { font-size: clamp(3rem, 6.4cqw, 4rem); line-height: 1.04; letter-spacing: -.055em; }
   .home h1 + p { max-width: 37ch; margin-top: 20px; text-wrap: balance; }
   .actions { margin-top: 28px; }

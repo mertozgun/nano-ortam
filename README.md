@@ -1,6 +1,6 @@
 # Dead simple sandboxes for AI agents.
 
-Run **Ortam** on one Linux server. `ortam up dev` creates your agent’s sandbox or wakes it up. [Join its desktop](docs/desktop.md) in your browser to watch or take over.
+Run **Ortam** on one Linux server. `ortam up dev` starts or resumes your agent’s sandbox. [Watch or take over](docs/desktop.md) in your browser.
 
 [Install Ortam](docs/install.md) · [Read the docs](docs/README.md) · [ortam.dev](https://ortam.dev)
 

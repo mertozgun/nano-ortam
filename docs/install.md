@@ -29,7 +29,7 @@ Look for `KVM ready` before continuing. If `/dev/kvm` is missing, check virtuali
 
 ## Download the release
 
-Download [v0.17.0](https://github.com/mertozgun/nano-ortam/releases/tag/v0.17.0) and check the files. This release shipped under [AGPL-3.0-only](https://github.com/mertozgun/nano-ortam/blob/v0.17.0/LICENSE). The current source uses the [MIT License](../LICENSE).
+Download [v0.17.0](https://github.com/mertozgun/nano-ortam/releases/tag/v0.17.0) and check the files.
 
 ```sh
 asset=ortam-linux-x86_64

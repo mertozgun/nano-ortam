@@ -16,7 +16,8 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
-pub const HELP: &str = "ortam up NAME [--memory MiB] [--cpus N] [--internet | --offline]
+pub const HELP: &str =
+    "ortam up NAME [--new] [--memory MiB] [--cpus N] [--internet | --offline] [--json]
 ortam exec NAME [--tty] -- COMMAND ... | exec NAME
 ortam read NAME PATH | write NAME PATH < FILE
 ortam preview NAME PORT
@@ -145,8 +146,8 @@ fn local(home: &Path, key: &str) -> Result<Option<Live>> {
     );
     Ok(Some(vm))
 }
-fn start(home: &Path, key: &str, args: &[String]) -> Result<()> {
-    let (name, _) = target(key)?;
+fn start(home: &Path, key: &str, args: &[String]) -> Result<String> {
+    let (name, expected) = target(key)?;
     let log = home.join(format!("{name}.log"));
     let mut runner = Command::new(env::current_exe()?);
     if env::var("ORTAM_STORE").is_ok_and(|s| s.starts_with("s3://"))
@@ -179,9 +180,14 @@ fn start(home: &Path, key: &str, args: &[String]) -> Result<()> {
                 .map_or(log_text.trim(), |(_, cause)| cause.trim())
         )
     }
-    ensure!(msg.starts_with("Ready "), "{}", msg.trim());
-    let _ = write!(std::io::stderr(), "{msg}");
-    Ok(())
+    let (id, message): (Option<String>, String) = serde_json::from_str(&msg)?;
+    let id = id.with_context(|| message.clone())?;
+    ensure!(
+        expected.is_none_or(|pin| pin == id),
+        "{name} has been replaced"
+    );
+    let _ = writeln!(std::io::stderr(), "{message}");
+    Ok(id)
 }
 
 impl Live {
@@ -354,7 +360,7 @@ fn fork(home: &Path, name: &str, args: &[String], pool: &[&str]) -> Result<()> {
                 if let Some(host) = places.get(i) {
                     fleet::apply(host, &realm, &["up".into(), key])
                 } else {
-                    start(home, &key, &[])
+                    start(home, &key, &[]).map(drop)
                 }
             });
             if let Err(e) = launch {
@@ -428,6 +434,17 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
     }
     let backend = Backend::new(home, false)?;
     let entry = disk::Entry::read(&backend.store, key)?;
+    let args = match args {
+        [flag, rest @ ..] if flag == "--new" => {
+            valid(key)?;
+            ensure!(
+                entry.state().is_none(),
+                "computer already exists, choose a new name"
+            );
+            rest
+        }
+        _ => args,
+    };
     let runner = env::var("ORTAM_RUNNER")
         .ok()
         .or_else(|| entry.head().runner().map(str::to_owned));
@@ -521,16 +538,21 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
 
     disk.check()?;
     disk.ready();
-    let status = if let Err(error) = record(&live, &mut published) {
+    let (ready, status) = if let Err(error) = record(&live, &mut published) {
         let _ = writeln!(std::io::stderr(), "publishing runner status: {error:#}");
-        "Guest active, runner status unconfirmed. Check ps for"
+        (
+            None,
+            "Guest active, runner status unconfirmed. Check ps for",
+        )
     } else if live.state == Status::Running {
-        "Ready"
+        (Some(&live.id), "Ready")
     } else {
-        "Guest active, login, clock or DNS unconfirmed. Try exec on"
+        (
+            None,
+            "Guest active, login, clock or DNS unconfirmed. Try exec on",
+        )
     };
-    let _ = writeln!(
-        std::io::stdout(),
+    let message = format!(
         "{status} {name} in {:.2}s, {} compressed block bytes fetched{}",
         started.elapsed().as_secs_f64(),
         backend.bytes(),
@@ -540,6 +562,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
             String::new()
         }
     );
+    let _ = writeln!(std::io::stdout(), "{}", serde_json::json!([ready, message]));
     let mut io = Some(io);
     let mut login = Instant::now();
 
@@ -767,6 +790,13 @@ pub fn tty(args: &[String]) -> bool {
         && std::io::stdin().is_terminal()
 }
 
+fn json_output(args: &[String]) -> (&[String], bool) {
+    match args {
+        [args @ .., flag] if flag == "--json" => (args, true),
+        _ => (args, false),
+    }
+}
+
 pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
     match args {
         [cmd, name, opts @ ..] if cmd == "run" => {
@@ -908,17 +938,36 @@ pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
             write!(std::io::stdout(), "{}", capture(&home()?, name)?)?
         }
         [cmd, name, children @ ..] if cmd == "fork" => fork(&home()?, name, children, pool)?,
-        [cmd, name, opts @ ..] if cmd == "up" => {
+        [cmd, key, opts @ ..] if cmd == "up" => {
             let home = home()?;
-            if let Some(vm) = local(&home, name)? {
+            let (name, _) = target(key)?;
+            let (opts, json) = json_output(opts);
+            let id = if let Some(vm) = local(&home, key)? {
+                ensure!(
+                    !opts.iter().any(|arg| arg == "--new"),
+                    "computer already exists, choose a new name"
+                );
                 ensure!(vm.state == Status::Running, "{name} is {}", vm.state);
                 ensure!(
                     configure(vm.config, opts)? == vm.config,
                     "stop {name} before changing its configuration"
                 );
-                checked(ssh(&vm.dir, &vm.port).arg("true").stdin(Stdio::null()))?;
+                checked(
+                    ssh(&vm.dir, &vm.port)
+                        .arg("true")
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null()),
+                )?;
+                vm.id
             } else {
-                start(&home, name, opts)?;
+                start(&home, key, opts)?
+            };
+            if json {
+                writeln!(
+                    std::io::stdout(),
+                    "{}",
+                    serde_json::json!({"name":name,"id":id})
+                )?;
             }
         }
         [cmd, name, opts @ ..] if cmd == "exec" || cmd == "__connect" => {

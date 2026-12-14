@@ -7,7 +7,7 @@ In `ortam up NAME`, replace `NAME` with a name you choose, like `dev`. Use 1–1
 ## Start and stop
 
 ```text
-ortam up NAME [--memory MiB] [--cpus N] [--internet | --offline]
+ortam up NAME [--new] [--memory MiB] [--cpus N] [--internet | --offline] [--json]
 ortam suspend NAME
 ortam stop NAME
 ortam delete NAME[@ID] ...
@@ -17,6 +17,8 @@ ortam delete NAME[@ID] ...
 
 - `--memory` accepts even numbers from 512 to 65,536 MiB. `--cpus` accepts 1–64. Set these on a new or stopped computer.
 - `--internet` allows outbound access, including private services reachable from the host. `--offline` restricts it. Change policy on boot, wake, or fork. A running computer must first stop or suspend.
+- `--new` creates a computer only if the name is free. It rejects pinned names and existing computers, even when stopped.
+- `--json` prints one object with `name` and `id` on success. Use `NAME@ID` for later requests. If startup fails, check `inspect` before retrying. The computer may already exist.
 
 `suspend` retains processes. `stop` retains files. Each is safe to repeat in its own final state. To shut down a suspended computer cleanly, wake it first.
 

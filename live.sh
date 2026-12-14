@@ -44,6 +44,13 @@ boot_identity() {
     done
     cat /proc/sys/kernel/random/uuid'
 }
+"$bin" up independent --new --json >"$d/new"
+independent=$(identity independent)
+python3 -c 'import json,sys; assert json.load(sys.stdin)=={"name":"independent","id":sys.argv[1]}' "$independent" <"$d/new"
+"$bin" up "independent@$independent" --json >"$d/existing"
+cmp "$d/new" "$d/existing"
+if "$bin" up independent --new --json >"$d/duplicate"; then exit 1; fi
+test ! -s "$d/duplicate"
 "$bin" up independent
 boot_identity dev >"$d/first"
 boot_identity independent >"$d/second"

@@ -1,6 +1,8 @@
-# Use a running computer
+# Work alongside your agent
 
-Run these commands on the server or [connect from your laptop](deploy.md#work-from-your-laptop). You and your agent can work on the same files at the same time.
+If your agent is working in `dev`, run `ortam exec dev` to open a shell there. Your edits are visible to the agent. To keep your edits separate, [fork the sandbox](fork.md).
+
+These examples use a separate sandbox called `work`. Run them on the server or [connect from your laptop](deploy.md#work-from-your-laptop).
 
 ## Run a command
 

@@ -36,7 +36,7 @@ jobs:
           wait "$fleet" || result=1
           wait "$local" || result=1
           exit "$result"
-      - name: Run the published install and README examples
+      - name: Run the published install and fork examples
         working-directory: web
         run: |
           npm ci

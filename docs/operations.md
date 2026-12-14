@@ -1,6 +1,6 @@
 # Recover a computer
 
-First find out whether the old computer can still run. A network failure can hide a healthy VM. Starting a second writer can repeat a payment, deployment, or other external action.
+A lost connection can leave the sandbox running. Before you retry a command or recover the disk, check which server can still write to it. A second copy could repeat a payment or a deployment.
 
 ## Start with the evidence
 

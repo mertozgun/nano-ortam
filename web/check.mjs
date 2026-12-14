@@ -9,7 +9,7 @@ const blocks = file => marked.lexer(readFileSync(file, 'utf8'))
   .filter(t => t.type === 'code' && t.lang === 'sh')
   .map(t => t.text)
 const [, kvm, download, install, image, boot] = blocks('dist/docs/install.md')
-const example = blocks('dist/README.md').join('\n')
+const example = blocks('dist/docs/fork.md').join('\n')
 const home = mkdtempSync(join(tmpdir(), 'ortam-docs-'))
 const options = { cwd: home, env: { HOME: home, PATH: process.env.PATH }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }
 const cli = (...args) => execFileSync(join(home, '.local/bin/ortam'), args, options)

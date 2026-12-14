@@ -1,8 +1,8 @@
 # Test two fixes in parallel
 
-Give each agent its own copy of a prepared computer. Your app chooses the patches and checks the results. Ortam supplies the Linux processes, files, and exit codes.
+Two agents fixed your word counter. One of them thinks three spaces make two extra words. Run both fixes against the same tests and keep the sandbox that passes.
 
-This example takes two proposed fixes for a word counter. It runs both against the same tests and leaves the passing computer ready for a human to inspect. You need [Ortam](install.md), Python 3 on the host, and three unused names.
+Your Python app calls the [Ortam CLI](commands.md). Two strings stand in for the agents' patches. You need [Ortam](install.md), Python 3 on the host, and three free names (`project`, `spaces`, and `words`).
 
 ## Prepare the project once
 
@@ -24,7 +24,7 @@ ortam suspend project
 
 ## Run both candidates
 
-Run this Python on the **host**. The two strings stand in for code returned by your agents. Send source on standard input. Only the test’s specific failure code (`42`) triggers cleanup.
+Run this on the **host**. The script sends each patch to its own sandbox. It deletes a sandbox only when the test returns `42`. Other errors leave the sandbox available for inspection.
 
 ```python
 import json
@@ -69,7 +69,7 @@ spaces failed
 words passed
 ```
 
-The second fix treats a run of spaces as one separator. Join `words` with `ortam exec words` or read the result. Suspend it for review.
+The `spaces` fix counts empty strings between spaces. The `words` fix ignores them. [Open a shell](access.md) with `ortam exec words` to look around, or read the file and suspend the sandbox for review.
 
 ```sh
 ortam read words words.py

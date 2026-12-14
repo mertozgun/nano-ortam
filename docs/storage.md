@@ -1,10 +1,10 @@
 # Set up storage
 
-A fresh installation keeps the disk on the host. A stopped computer needs no CPU or RAM. A suspended one also stores its memory and device state.
+By default, the sandbox's disk lives on the server that runs it. To keep the disk if you lose the server, choose a separate volume or S3 before you import Debian. Suspended sandboxes also store their memory and device state.
 
 | Location | Choose it when |
 | --- | --- |
-| Local disk | Speed matters and you can tolerate losing the host or have a backup. |
+| Local disk (default) | You want fast writes and can restore from a backup or start over. |
 | Independent volume | You can reattach the filesystem to another host and want lower write latency than S3. |
 | S3 | Several runners need the same data and the workload tolerates remote flushes. |
 

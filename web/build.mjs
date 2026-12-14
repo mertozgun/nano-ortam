@@ -128,7 +128,7 @@ function home({ tokens }) {
   }
   const choices = actions.filter(t => t.type === 'link' && t.href !== origin)
   return `<main id="main" class="home">
-    <p class="eyebrow">Self-hosted Linux sandboxes</p>
+    <p class="eyebrow">Self-hosted sandboxes</p>
     <article>
       ${marked.parser(tokens.slice(0, i))}
       <nav class="actions">${links(choices.map(t => ({ label: t.text, href: t.href })))}</nav>

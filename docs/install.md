@@ -1,8 +1,8 @@
 # Install Ortam on Linux
 
-Start with one bare-metal x86-64 server running Ubuntu 24.04. It runs your sandboxes with hardware virtualization (KVM). You can [connect from your laptop](deploy.md#work-from-your-laptop) once the first sandbox boots.
+Install Ortam on your server, boot a Debian sandbox called `dev`, and run `whoami` inside it.
 
-Use a regular account with sudo for package installation. Start in an empty directory. The server needs internet access. Your first sandbox can stay offline.
+Use a bare-metal x86-64 server with Ubuntu 24.04, hardware virtualization (KVM), and internet access. Start in an empty directory as a regular user with sudo. Run the steps in one shell.
 
 **Upgrading from 0.16 or earlier?** Export files with the old version first. Version 0.17 needs a fresh store and working directory.
 
@@ -72,6 +72,6 @@ ortam up dev
 ortam exec dev -- whoami
 ```
 
-When you see `debian`, Linux is ready. [Fork a running web server](../README.md#fork-a-running-web-server) on this same `dev`. Repeating `up dev` leaves it running.
+Expect `debian`. That's your user inside `dev`. Leave it running to [fork a web server](fork.md), or [connect from your laptop](deploy.md#work-from-your-laptop).
 
 If `up` reports a missing file on first use, check that `ortam ls` shows `base` in the same shell. Check the [storage settings](commands.md#configuration) before importing again.

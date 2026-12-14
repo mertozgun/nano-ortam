@@ -1,6 +1,6 @@
 # Choose what survives
 
-A name like `dev` points to a computer in storage. The computer keeps its own disk and settings. A server runs it while you work.
+If you want the build to finish over lunch, leave `dev` running. If you suspend it, the build waits for you.
 
 ```sh
 ortam up dev
@@ -8,7 +8,7 @@ ortam exec dev -- python3 --version
 ortam ps
 ```
 
-`up` creates `dev` the first time. Later calls find the running computer, wake it, or boot its disk. The same command works [across servers](deploy.md).
+Each computer keeps its own disk and settings. `up` creates `dev` the first time. Later calls find the running computer, wake it, or boot its disk. The same command works [across servers](deploy.md).
 
 ## Step away
 
@@ -24,10 +24,10 @@ Ortam never suspends a quiet computer automatically. While suspended, programs d
 
 ## Make another computer
 
-Use a fresh name for each copy. All copies can change independently and can fork again. The original keeps its state.
+If all you need is a second checkout, [Git worktrees](https://git-scm.com/docs/git-worktree) take less setup. For an independent copy of the whole computer, pick a fresh name. You can fork a copy again.
 
 - `ortam save dev clean` makes a stopped copy of the disk. Start it later with `ortam up clean`. Pause application writes first if several files must agree.
-- `ortam fork dev one two` starts both children now. A live parent pauses once. A suspended parent stays asleep. A stopped parent gives each child a fresh boot.
+- `ortam fork dev one two` starts both children now. A running computer pauses once while Ortam copies it. A suspended one stays asleep. If you fork a stopped computer, each copy boots from disk. [Try it with a web server](fork.md).
 
 For repeated forks, suspend a prepared computer once. You pay for the memory capture once. Each running child still loads its own RAM. [See the timings](performance.md#time-to-useful-work).
 

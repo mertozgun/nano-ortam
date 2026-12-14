@@ -44,7 +44,7 @@ npm ci
 npm run build
 ```
 
-With the Wrangler CLI installed, run `npm run dev` for a local preview. Rebuild after edits. To try the published release and the README example in a temporary home, run `npm test` from `web` on a Linux x86-64 server with KVM and QEMU. This downloads Debian and runs the shell examples, so review any changes to them first.
+With the Wrangler CLI installed, run `npm run dev` for a local preview. Rebuild after edits. To try the published release and the [fork tutorial](docs/fork.md) in a temporary home, run `npm test` from `web` on a Linux x86-64 server with KVM and QEMU. This downloads Debian and runs the shell examples, so review any changes to them first.
 
 ## Submit a change
 

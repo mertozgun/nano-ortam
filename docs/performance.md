@@ -1,6 +1,6 @@
 # Size a host
 
-On one Ryzen 7 7700, 96 running computers averaged **7.4 simultaneous tasks**. Each test client waited between turns. Measure your own mix before choosing a limit, especially if many agents wake or compile together.
+Our Ryzen 7 7700 ran 96 sandboxes for an hour. They averaged **7.4 simultaneous tasks** because the clients waited between turns. Measure your own mix before choosing a limit, especially if many agents wake or compile together.
 
 These are [v0.17 development trials](https://github.com/mertozgun/nano-ortam/releases/download/v0.17.0/experiments.md). The host had 8 cores, 16 threads, about 62 GiB available to Linux, KVM, and encrypted local NVMe. Each guest had 2 virtual CPUs, 1,536 MiB, and internet access. The trials used several builds. The release includes later changes.
 

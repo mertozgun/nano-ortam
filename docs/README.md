@@ -1,33 +1,33 @@
 # Ortam docs
 
-Give a Debian computer a name like `dev`. Stop it and the files stay. Suspend it and you can come back to a running program. Fork it and you get a second computer you can change independently.
+Ortam runs persistent Linux sandboxes on your servers. Give one a name like `dev`. You and your agent can work in it together or fork it to try different fixes.
 
 ## Start here
 
-- [Install Ortam](install.md) on a bare-metal Linux server and boot your first sandbox.
-- [Fork a web server](../README.md#fork-a-running-web-server) and compare two edits.
-- [Choose what survives](lifecycle.md) a shutdown, a suspension, or a fork.
+1. [Install Ortam](install.md) and run a command inside `dev`.
+2. [Fork a web server](fork.md) and change two copies without touching the original.
+3. [Choose what survives](lifecycle.md) when you disconnect, suspend, or stop.
 
 ## Build with Ortam
 
-- [Test two fixes](agents.md) in parallel from Python.
-- [Use the terminal](access.md), transfer files, and preview an app.
-- [Open a desktop](desktop.md) to watch or control a browser.
+- [Test two fixes](agents.md) in Python and keep the one that passes.
+- [Use the terminal](access.md) to move files, preview an app, or leave a job running.
+- [Open a desktop](desktop.md) to watch your agent or take over its browser.
 
 ## Run Ortam
 
 - [Choose a layout](deploy.md) for one server or a pool.
-- [Set up storage](storage.md) on disk, an independent volume, or S3.
-- [Recover a computer](operations.md) after an interruption or a lost server.
-- [Size a host](performance.md) using the v0.17 trials.
+- [Set up storage](storage.md) on local disk, a separate volume, or S3.
+- [Recover a computer](operations.md) after a failed shutdown or a lost server.
+- [Size a host](performance.md) using measured workloads and costs.
 
 ## Reference
 
 - [CLI and configuration](commands.md)
 - [How Ortam works](../CONTRIBUTING.md)
 
-## Is it a fit?
+## Who can share a server?
 
-Use Ortam when a task outlives a terminal or when an agent needs a copy of a working system. If all you need is two source trees, [Git worktrees](https://git-scm.com/docs/git-worktree) take less setup.
+Keep each deployment within one trusted team. A sandbox user has sudo inside the guest. Internet access can expose private services. Give unrelated customers separate infrastructure.
 
-Ortam is self-hosted. You supply compute, storage, and access controls. Use it with trusted users, workloads, and operators. A guest has sudo, and internet access can reach private services. This release has no tenant boundary or automatic failover.
+You provide the servers, storage, and access controls. If a server dies, [recovery is manual](operations.md#if-the-runner-is-lost) and requires independent storage or a backup.

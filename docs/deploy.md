@@ -1,12 +1,12 @@
 # Choose a layout
 
-Start with one bare-metal server. Put the disks on independent storage if they need to survive a dead server. Add more servers when you run out of room.
+One bare-metal Linux server is enough to start. Add more when you need room. If the sandboxes must survive a server failure, [choose independent storage](storage.md) before you import Debian.
 
 ![One host can run Ortam and keep the store. A remote client connects by SSH. In a pool the controller and each runner use the same independent store.](figures/layouts.svg)
 
 ## One server
 
-Follow the [installation guide](install.md). Every command works locally. The default store and the VM share a failure domain. If the machine disappears, both can disappear.
+Follow the [installation guide](install.md). Run commands directly on that server. By default, it also holds the only copy of each sandbox's disk.
 
 ## Work from your laptop
 

@@ -1,6 +1,6 @@
 # Ortam docs
 
-A sandbox is a whole Debian computer. Give it a name and it keeps its files until you delete it. You decide when it runs, when it sleeps, and who gets a copy.
+Give a Debian computer a name like `dev`. Stop it and the files stay. Suspend it and you can come back to a running program. Fork it and you get a second computer you can change independently.
 
 ## Start here
 

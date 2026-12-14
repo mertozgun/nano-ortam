@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="576" height="252" viewBox="0 0 576 252" role="img">
   <title>One web server, two reviews</title>
   <style>
-    svg { --paper:oklch(.978 .002 65); --ink:oklch(.185 .005 65); --soft:oklch(.43 .008 65); --rule:oklch(.84 .006 65); --green:oklch(.416 .09 150); --accent:oklch(.453 .137 40); }
+    svg { --paper:#fff; --ink:#17191c; --soft:#555960; --rule:#dddfe2; --green:#387663; }
     @media (prefers-color-scheme: dark) {
-      svg { --paper:oklch(.252 .008 65); --ink:oklch(.976 .004 65); --soft:oklch(.84 .006 65); --rule:oklch(.405 .008 65); --green:oklch(.80 .128 150); --accent:oklch(.733 .15 40); }
+      svg { --paper:#151618; --ink:#eff0f2; --soft:#a5a7ae; --rule:#2d2f34; --green:#72b398; }
     }
     text { font: clamp(14px, 32px - 2.75vw, 24px) system-ui, sans-serif; fill:var(--ink); }
     .code { font-family: ui-monospace, Menlo, Consolas, monospace; }
@@ -11,9 +11,8 @@
     .path { fill:none; stroke:var(--soft); stroke-width:1.5; }
     .muted { fill:var(--soft); }
     .active { fill:var(--green); }
-    .change { fill:var(--accent); }
   </style>
-  <rect x=".5" y=".5" width="575" height="251" fill="var(--paper)" stroke="var(--rule)"/>
+  <rect rx="8" x=".5" y=".5" width="575" height="251" fill="var(--paper)" stroke="var(--rule)"/>
   <text class="code" x="21" y="28"><tspan class="muted">$ </tspan>ortam fork dev agent human</text>
   <text class="code" x="21" y="62"><tspan class="muted">$ </tspan>ortam suspend dev</text>
   <path class="line" d="M0 74h576"/>
@@ -25,16 +24,16 @@
   <text x="44" y="78" class="code">dev</text>
   <text x="22" y="112" class="muted">Suspended</text>
   <g transform="translate(218 0)">
-    <circle cx="6" cy="28" r="5" class="active"/>
+    <path transform="translate(6 28)" d="M0 -7 7 0 0 7 -7 0Z" class="active"/>
     <text x="23" y="35" class="code">agent</text>
     <text y="69" class="active">Running</text>
     <text x="334" y="35" text-anchor="end" class="code muted">:8000</text>
     <text x="334" y="69" text-anchor="end" class="code">Ship it!</text>
-    <circle cx="6" cy="117" r="5" class="active"/>
+    <path transform="translate(6 117)" d="M0 -7 7 0 0 7 -7 0Z" class="active"/>
     <text x="23" y="124" class="code">human</text>
     <text y="158" class="active">Running</text>
     <text x="334" y="124" text-anchor="end" class="code muted">:8000</text>
-    <text x="334" y="158" text-anchor="end" class="code change">One more test.</text>
+    <text x="334" y="158" text-anchor="end" class="code">One more test.</text>
   </g>
   </g>
 </svg>

@@ -127,11 +127,14 @@ function home({ tokens }) {
     throw Error('Keep the README links to the guides and ' + origin + ' on their own line')
   }
   const choices = actions.filter(t => t.type === 'link' && t.href !== origin)
-  return `<main id="main" class="home"><article>
-    ${marked.parser(tokens.slice(0, i))}
-    <nav class="actions">${links(choices.map(t => ({ label: t.text, href: t.href })))}</nav>
-    ${marked.parser(tokens.slice(i + 1))}
-  </article></main>`
+  return `<main id="main" class="home">
+    <p class="eyebrow">Self-hosted Linux sandboxes</p>
+    <article>
+      ${marked.parser(tokens.slice(0, i))}
+      <nav class="actions">${links(choices.map(t => ({ label: t.text, href: t.href })))}</nav>
+      ${marked.parser(tokens.slice(i + 1))}
+    </article>
+  </main>`
 }
 
 function guide(page) {
@@ -171,9 +174,7 @@ function layout({ file, route, title, description }, body) {
   ${route ? `<link rel="canonical" href="${origin}${route}">
   <link rel="alternate" type="text/markdown" href="/${file}">` : '<meta name="robots" content="noindex">'}
   <link rel="icon" href="/mark.svg">
-  <link rel="preload" href="/sans-400-normal.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="preload" href="/sans-500-normal.woff2" as="font" type="font/woff2" crossorigin>
-  ${route === '/' ? '<link rel="preload" href="/sans-500-italic.woff2" as="font" type="font/woff2" crossorigin>' : ''}
+  <link rel="preload" href="/geist.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="${styles}">
   <script defer src="${script}"></script>
 </head>
@@ -212,10 +213,10 @@ output('404.html', layout({ title: 'Page not found', description: 'Find the Orta
 output('search.json', JSON.stringify(search))
 output('sitemap.xml', `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${[...book.values()].map(p => `<url><loc>${origin}${p.route}</loc></url>`).join('')}</urlset>`)
 for (const file of files) output(file.replace(/^\.\.\//, ''), readFileSync(file))
-for (const [family, weight, style = 'normal'] of [['sans', 400], ['sans', 500], ['sans', 500, 'italic'], ['mono', 400]]) {
-  const dir = `node_modules/@fontsource/ibm-plex-${family}`
-  const file = `${family}-${weight}-${style}.woff2`
-  copyFileSync(`${dir}/files/ibm-plex-${family}-latin-${weight}-${style}.woff2`, `dist/${file}`)
+for (const family of ['geist', 'geist-mono']) {
+  const dir = `node_modules/@fontsource-variable/${family}`
+  const file = `${family}.woff2`
+  copyFileSync(`${dir}/files/${family}-latin-wght-normal.woff2`, `dist/${file}`)
   headers.push(`/${file}\n  Cache-Control: public, max-age=604800`)
   copyFileSync(`${dir}/LICENSE`, `dist/${family}-license.txt`)
 }

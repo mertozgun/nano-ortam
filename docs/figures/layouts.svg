@@ -1,18 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="480" height="264" viewBox="0 0 480 264" role="img">
   <title>Run locally, over SSH, or with a pool of runners</title>
   <style>
-    svg { --paper:oklch(.978 .002 65); --ink:oklch(.185 .005 65); --soft:oklch(.43 .008 65); --rule:oklch(.84 .006 65); --accent:oklch(.453 .137 40); }
+    svg { --paper:#fff; --ink:#17191c; --soft:#555960; --rule:#dddfe2; }
     @media (prefers-color-scheme: dark) {
-      svg { --paper:oklch(.252 .008 65); --ink:oklch(.976 .004 65); --soft:oklch(.84 .006 65); --rule:oklch(.405 .008 65); --accent:oklch(.733 .15 40); }
+      svg { --paper:#151618; --ink:#eff0f2; --soft:#a5a7ae; --rule:#2d2f34; }
     }
     text { font: clamp(15px, 28px - 2.75vw, 20px) system-ui, sans-serif; fill:var(--ink); }
     .code { font-family: ui-monospace, Menlo, Consolas, monospace; }
     .line { fill:none; stroke:var(--rule); }
     .path { fill:none; stroke:var(--soft); stroke-width:1.5; }
     .muted { fill:var(--soft); }
-    .change { fill:var(--accent); }
+    .change { font-weight:600; }
   </style>
-  <rect x=".5" y=".5" width="479" height="263" fill="var(--paper)" stroke="var(--rule)"/>
+  <rect rx="8" x=".5" y=".5" width="479" height="263" fill="var(--paper)" stroke="var(--rule)"/>
   <path class="line" d="M17 74h446M17 148h446"/>
   <path class="path" d="M175 17h284v40H175zM175 91h284v40H175z"/>
   <text x="18" y="43">On this host</text>

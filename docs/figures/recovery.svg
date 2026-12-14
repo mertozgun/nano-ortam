@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="480" height="226" viewBox="0 0 480 226" role="img">
   <title>A single stored computer moves between two runners</title>
   <style>
-    svg { --paper:oklch(.978 .002 65); --ink:oklch(.185 .005 65); --soft:oklch(.43 .008 65); --rule:oklch(.84 .006 65); --green:oklch(.416 .09 150); --accent:oklch(.453 .137 40); }
+    svg { --paper:#fff; --ink:#17191c; --soft:#555960; --rule:#dddfe2; --green:#387663; }
     @media (prefers-color-scheme: dark) {
-      svg { --paper:oklch(.252 .008 65); --ink:oklch(.976 .004 65); --soft:oklch(.84 .006 65); --rule:oklch(.405 .008 65); --green:oklch(.80 .128 150); --accent:oklch(.733 .15 40); }
+      svg { --paper:#151618; --ink:#eff0f2; --soft:#a5a7ae; --rule:#2d2f34; --green:#72b398; }
     }
     text { font: clamp(15px, 28px - 2.75vw, 20px) system-ui, sans-serif; fill:var(--ink); }
     .code { font-family: ui-monospace, Menlo, Consolas, monospace; }
@@ -11,9 +11,9 @@
     .path { fill:none; stroke:var(--soft); stroke-width:1.5; }
     .muted { fill:var(--soft); }
     .active { fill:var(--green); }
-    .change { fill:var(--accent); }
+    .change { font-weight:600; }
   </style>
-  <rect x=".5" y=".5" width="479" height="225" fill="var(--paper)" stroke="var(--rule)"/>
+  <rect rx="8" x=".5" y=".5" width="479" height="225" fill="var(--paper)" stroke="var(--rule)"/>
   <text x="20" y="30" class="muted">Compute</text>
   <path class="line" d="M20 46h440M20 89h110M356 89h104"/>
   <path class="path" d="M144 61l7 7-7 7m1-7h-15M332 68h16l-7-7m7 7-7 7"/>

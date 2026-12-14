@@ -328,17 +328,20 @@ fn fork(home: &Path, name: &str, args: &[String], pool: &[&str]) -> Result<()> {
         .par_iter()
         .map(|name| disk::Entry::vacant(&backend.store, name))
         .collect::<Vec<_>>();
-    let mut targets = Vec::new();
-    for (name, check) in children.iter().zip(checks) {
-        match check {
-            Err(e) if json => {
-                let record = json!({"name": name, "error": format!("{e:#}")});
-                writeln!(std::io::stdout(), "{record}")?;
-            }
-            _ => targets.push((name, check?)),
+    if json && checks.iter().any(Result::is_err) {
+        for (name, check) in children.iter().zip(&checks) {
+            let error = match check {
+                Err(e) => format!("{e:#}"),
+                Ok(_) => "skipped because another child name is unavailable".into(),
+            };
+            writeln!(
+                std::io::stdout(),
+                "{}",
+                json!({"name": name, "error": error})
+            )?;
         }
     }
-    ensure!(!targets.is_empty(), "no available child names");
+    let targets = checks.into_iter().collect::<Result<Vec<_>>>()?;
     let parent = disk::Entry::read(&backend.store, name)?;
     let realm = backend.store.identity()?;
     let (manifest, mut config, mut phase, _): disk::Record =
@@ -350,7 +353,9 @@ fn fork(home: &Path, name: &str, args: &[String], pool: &[&str]) -> Result<()> {
                 let runner = fleet::owner(pool, parent.head())?;
                 fleet::query(runner, &realm, &["__capture".into(), key])?
             };
-            serde_json::from_str(&reply)?
+            let record: disk::Record = serde_json::from_str(&reply)?;
+            ensure!(record.3 == parent.head().id, "parent has been replaced");
+            record
         } else {
             parent.snapshot()?
         };
@@ -360,10 +365,10 @@ fn fork(home: &Path, name: &str, args: &[String], pool: &[&str]) -> Result<()> {
     if let Phase::Suspended(ref mut image) = phase {
         image.session = None;
     }
-    let places = fleet::place(pool, &realm, &phase, targets.len(), config.memory)?;
-    let rejected = children.len() - targets.len();
-    let failures = targets
-        .into_par_iter()
+    let places = fleet::place(pool, &realm, &phase, children.len(), config.memory)?;
+    let failures = children
+        .par_iter()
+        .zip(targets)
         .enumerate()
         .map(|(i, (name, mut child))| -> Result<usize> {
             child.config = config;
@@ -375,7 +380,8 @@ fn fork(home: &Path, name: &str, args: &[String], pool: &[&str]) -> Result<()> {
                     if !json {
                         return fleet::apply(host, &realm, &["up".into(), key]);
                     }
-                    let reply = fleet::query(host, &realm, &["up".into(), key, "--json".into()])?;
+                    let reply = fleet::query(host, &realm, &["up".into(), key, "--json".into()])
+                        .context("startup unconfirmed")?;
                     ensure!(
                         serde_json::from_str::<serde_json::Value>(&reply)? == record,
                         "runner did not confirm {name}@{}",
@@ -398,8 +404,7 @@ fn fork(home: &Path, name: &str, args: &[String], pool: &[&str]) -> Result<()> {
             }
             Ok(usize::from(launch.is_err()))
         })
-        .sum::<Result<usize>>()?
-        + rejected;
+        .sum::<Result<usize>>()?;
     ensure!(
         failures == 0,
         "{failures} forks unconfirmed. Inspect each child. Use up for a stopped or suspended child. For a claim, check the runner and use recover only after fencing it"

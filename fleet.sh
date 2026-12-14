@@ -24,6 +24,7 @@ if [ "$host" = "${DOWN:-}" ];then exit 255;fi
 if [ "$host" = "${WRONG:-}" ];then export ORTAM_STORE=$LAB/other;fi
 if [ -n "${DRAIN:-}" ]; then cat >/dev/null;fi
 case "$3" in
+ *"'up' '${FAIL_UP:-}@"*) exit 255 ;;
  *__probe*) if [ "$host" = "${INCOMPATIBLE:-}" ];then echo unknown;exit 0;fi ;;
 esac
 if [ "$host" = "${AFTER:-}" ];then sh -c "$3";exit 255;fi
@@ -121,11 +122,20 @@ if ORTAM_CONTROLLER=controller "$bin" fork "dev@$dev" left base --json >"$d/chil
 python3 -c '
 import json,sys
 rows = list(map(json.loads, sys.stdin))
+assert sorted(r["name"] for r in rows) == ["base","left"]
+assert all(r["error"] and "id" not in r for r in rows)
+' <"$d/children"
+if "$bin" inspect left;then exit 1;fi
+if FAIL_UP=lost ORTAM_CONTROLLER=controller "$bin" fork "dev@$dev" left lost --json >"$d/children";then exit 1;fi
+python3 -c '
+import json,sys
+rows = list(map(json.loads, sys.stdin))
 assert len(rows) == 2
 children = {r["name"]:r for r in rows}
 assert children["left"] == {"name":"left","id":sys.argv[1]}
-assert children["base"]["error"] and "id" not in children["base"]
-' "$(id left)" <"$d/children"
+assert children["lost"]["error"] and children["lost"]["id"] == sys.argv[2]
+' "$(id left)" "$(id lost)" <"$d/children"
+"$bin" delete lost
 if "$bin" inspect "left@$left" --live >"$d/error";then exit 1;fi
 python3 -c 'import json,sys; assert json.load(sys.stdin)=={"name":"left","error":"replaced"}' <"$d/error"
 if "$bin" delete "left@$left";then exit 1;fi

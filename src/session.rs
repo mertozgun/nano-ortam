@@ -22,7 +22,7 @@ pub const HELP: &str =
 ortam exec NAME [--tty] -- COMMAND ... | exec NAME
 ortam read NAME PATH | write NAME PATH < FILE
 ortam preview NAME PORT
-ortam ps | inspect NAME | delete NAME[@ID] ...
+ortam ps | inspect NAME [--live] | delete NAME[@ID] ...
 ortam save NAME COPY | stop NAME
 ortam suspend NAME | recover NAME TOKEN
 ortam fork NAME [--internet | --offline] CHILD ... [--json]
@@ -827,6 +827,38 @@ fn json_output(args: &[String]) -> (&[String], bool) {
     }
 }
 
+fn live_status(
+    home: &Path,
+    pool: &[&str],
+    store: &Store,
+    name: &str,
+    head: &disk::Head,
+) -> Result<String> {
+    let key = format!("{name}@{}", head.id);
+    if pool.is_empty() {
+        return Ok(current(home, &key)?.state.to_string());
+    }
+    let runner = fleet::owner(pool, head)?;
+    let text = fleet::query(
+        runner,
+        &store.identity()?,
+        &["inspect".into(), key, "--live".into()],
+    )?;
+    let reply: serde_json::Value = serde_json::from_str(&text)?;
+    ensure!(
+        reply["name"] == name
+            && reply["id"] == head.id
+            && reply["recovery"].as_str() == head.claim(),
+        "runner claim changed"
+    );
+    match reply["live"].as_str() {
+        Some(status @ ("running" | "starting" | "unconfirmed" | "stopping" | "unsaved")) => {
+            Ok(status.into())
+        }
+        _ => bail!("unconfirmed runner status"),
+    }
+}
+
 pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
     match args {
         [cmd, name, opts @ ..] if cmd == "run" => {
@@ -873,15 +905,41 @@ pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
                 writeln!(std::io::stdout(), "{name}")?;
             }
         }
-        [cmd, name] if cmd == "inspect" => {
-            let entry = disk::Entry::read(&Store::open(&home()?, false)?, name)?;
-            let state = entry.state().context("no such computer")?;
+        [cmd, key, opts @ ..] if cmd == "inspect" => {
+            ensure!(opts.is_empty() || opts == ["--live"], "{HELP}");
+            let live = !opts.is_empty();
+            let (name, pin) = target(key)?;
+            let home = home()?;
+            let store = Store::open(&home, false)?;
+            let entry = disk::Entry::read(&store, name)?;
             let head = entry.head();
-            writeln!(
-                std::io::stdout(),
-                "{}",
-                serde_json::json!({"name":target(name)?.0,"state":state,"id":head.id,"config":head.config,"runner":head.runner(),"recovery":head.recovery(),"revision":head.number()})
-            )?;
+            let state = entry.state();
+            let matches = pin.is_none_or(|id| id == head.id);
+            if live && (state.is_none() || !matches) {
+                let error = if state.is_none() {
+                    store.confirm_store()?;
+                    "missing"
+                } else {
+                    "replaced"
+                };
+                writeln!(std::io::stdout(), "{}", json!({"name":name,"error":error}))?;
+            }
+            let state = state.context("no such computer")?;
+            ensure!(matches, "{name} has been replaced");
+            let mut record = json!({
+                "name": name, "state": state, "id": head.id, "config": head.config,
+                "runner": head.runner(), "recovery": head.recovery(), "revision": head.number()
+            });
+            if live {
+                record["live"] = head
+                    .claim()
+                    .map(|_| {
+                        live_status(&home, pool, &store, name, head)
+                            .unwrap_or_else(|_| "unknown".into())
+                    })
+                    .into();
+            }
+            writeln!(std::io::stdout(), "{record}")?;
         }
         [cmd, key, token] if cmd == "recover" => {
             let home = home()?;

@@ -29,7 +29,7 @@ ortam delete NAME[@ID] ...
 ```text
 ortam ls
 ortam ps
-ortam inspect NAME
+ortam inspect NAME [--live]
 ```
 
 `ls` prints stored names, one per line. `ps` asks runners for live sessions. Each row has a name, MiB, CPU count, and status separated by tabs. Check the exit status. A failed pool query can print partial results.
@@ -44,6 +44,10 @@ ortam inspect NAME
 | `revision` | Stored version. This can change while the ID stays the same. |
 | `runner` | Pool runner alias when recorded, otherwise `null`. |
 | `recovery` | Token for [disk recovery](operations.md) or `null` when stopped. |
+
+`--live` adds a `live` field. For a claimed computer it checks only the recorded runner. The value is `running`, `starting`, `unconfirmed`, `stopping`, or `unsaved`. If Ortam cannot verify the runner, the value is `unknown`. Stopped and suspended computers return `null`.
+
+With `--live`, a missing name or a mismatched ID gives a nonzero exit status and an object with `name` and `error` (`missing` or `replaced`). Other failures can leave stdout empty.
 
 ## Work in a running computer
 

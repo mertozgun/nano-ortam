@@ -5,9 +5,8 @@
     @media (prefers-color-scheme: dark) {
       svg { --paper:oklch(.252 .008 65); --ink:oklch(.976 .004 65); --soft:oklch(.84 .006 65); --rule:oklch(.405 .008 65); --green:oklch(.80 .128 150); }
     }
-    text { font: 15px system-ui, sans-serif; fill:var(--ink); }
-    .code { font: 15px ui-monospace, monospace; }
-    @media (max-width: 430px) { text, .code { font-size: 18px; } }
+    text { font: clamp(15px, 28px - 2.75vw, 20px) system-ui, sans-serif; fill:var(--ink); }
+    .code { font-family: ui-monospace, Menlo, Consolas, monospace; }
     .line { fill:none; stroke:var(--rule); }
     .path { fill:none; stroke:var(--soft); stroke-width:1.5; }
     .muted { fill:var(--soft); }

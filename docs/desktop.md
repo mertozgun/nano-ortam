@@ -2,6 +2,8 @@
 
 Want to see what your agent typed before it hits Submit? Open its desktop in your browser. You can watch without sending input or take over the keyboard and mouse.
 
+Ask your agent to start the display and open the app there. Run the viewer on your own laptop. Keep its private URL out of the chat.
+
 If you just want to try the app, [open a preview](access.md#preview-an-app) in your own browser. You can skip the desktop setup.
 
 ![Chromium and a terminal on the same Ortam desktop. The reviewer has typed a note without submitting it.](figures/desktop.png)

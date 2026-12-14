@@ -2,6 +2,8 @@
 
 Two agents fixed your word counter. One of them thinks three spaces make two extra words. Run both fixes against the same tests and keep the sandbox that passes.
 
+Ask your agent to run the example and report which fix passed, which failed and where you can review the winner.
+
 Your Python app calls the [Ortam CLI](commands.md). Two strings stand in for the agents' patches. You need [Ortam](install.md), Python 3 on the host, and three free names (`project`, `spaces`, and `words`).
 
 ## Prepare the project once

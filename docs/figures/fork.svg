@@ -1,39 +1,46 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="576" height="252" viewBox="0 0 576 252" role="img">
+<svg xmlns="http://www.w3.org/2000/svg" width="576" height="292" viewBox="0 0 576 292" role="img">
   <title>One web server, two reviews</title>
   <style>
-    svg { --paper:#fff; --ink:#17191c; --soft:#555960; --rule:#dddfe2; --green:#387663; }
+    svg { --paper:#fff; --ink:#17191c; --soft:#555960; --rule:#dddfe2; --green:#387663; --shell:#17191c; }
     @media (prefers-color-scheme: dark) {
-      svg { --paper:#151618; --ink:#eff0f2; --soft:#a5a7ae; --rule:#2d2f34; --green:#72b398; }
+      svg { --paper:#151618; --ink:#eff0f2; --soft:#a5a7ae; --rule:#2d2f34; --green:#72b398; --shell:#25272c; }
     }
     text { font: clamp(14px, 32px - 2.75vw, 24px) system-ui, sans-serif; fill:var(--ink); }
     .code { font-family: ui-monospace, Menlo, Consolas, monospace; }
+    .command { fill:#fff; }
+    .prompt { fill:#a5a7ae; }
     .line { fill:none; stroke:var(--rule); }
     .path { fill:none; stroke:var(--soft); stroke-width:1.5; }
     .muted { fill:var(--soft); }
     .active { fill:var(--green); }
   </style>
-  <rect rx="8" x=".5" y=".5" width="575" height="251" fill="var(--paper)" stroke="var(--rule)"/>
-  <text class="code" x="21" y="28"><tspan class="muted">$ </tspan>ortam fork dev agent human</text>
-  <text class="code" x="21" y="62"><tspan class="muted">$ </tspan>ortam suspend dev</text>
-  <path class="line" d="M0 74h576"/>
-  <g transform="translate(0 74)">
-  <path class="line" d="M216 89h340"/>
-  <path class="path" d="M150 89h24V44h26m-26 45v45h26m-7-7 7 7-7 7m0-104 7 7-7 7"/>
-  <rect x="170" y="85" width="8" height="8" class="muted"/>
-  <path d="M22 65h4v13h-4zm7 0h4v13h-4z" class="muted"/>
-  <text x="44" y="78" class="code">dev</text>
-  <text x="22" y="112" class="muted">Suspended</text>
-  <g transform="translate(218 0)">
-    <path transform="translate(6 28)" d="M0 -7 7 0 0 7 -7 0Z" class="active"/>
+  <defs>
+    <path id="running" d="M0 -6 6 0 0 6 -6 0Z M0 -6V6L6 0Z" fill-rule="evenodd" stroke="var(--green)" stroke-width="2" class="active"/>
+  </defs>
+  <rect rx="10" x=".5" y=".5" width="575" height="291" fill="var(--paper)" stroke="var(--rule)"/>
+  <path d="M0 10Q0 0 10 0H566Q576 0 576 10V92H0Z" fill="var(--shell)"/>
+  <text class="code command" x="22" y="35"><tspan class="prompt">$ </tspan>ortam fork dev agent human</text>
+  <text class="code command" x="22" y="67"><tspan class="prompt">$ </tspan>ortam suspend dev</text>
+  <g transform="translate(0 103)">
+  <path class="line" d="M204 89h352"/>
+  <path class="path" d="M151 89h22V44h16m-16 45v45h16m-7-7 7 7-7 7m0-104 7 7-7 7"/>
+  <rect x="169" y="85" width="8" height="8" class="muted"/>
+  <path d="M22 24h4v13h-4zm7 0h4v13h-4z" class="muted"/>
+  <text x="44" y="37" class="code">dev</text>
+  <text x="22" y="71" class="muted">Suspended</text>
+  <text x="22" y="122" class="code muted">:8000</text>
+  <text x="22" y="156" class="code">In review</text>
+  <g transform="translate(204 0)">
+    <use href="#running" x="6" y="28"/>
     <text x="23" y="35" class="code">agent</text>
     <text y="69" class="active">Running</text>
-    <text x="334" y="35" text-anchor="end" class="code muted">:8000</text>
-    <text x="334" y="69" text-anchor="end" class="code">Ship it!</text>
-    <path transform="translate(6 117)" d="M0 -7 7 0 0 7 -7 0Z" class="active"/>
+    <text x="348" y="35" text-anchor="end" class="code muted">:8000</text>
+    <text x="348" y="69" text-anchor="end" class="code">Ship it!</text>
+    <use href="#running" x="6" y="117"/>
     <text x="23" y="124" class="code">human</text>
     <text y="158" class="active">Running</text>
-    <text x="334" y="124" text-anchor="end" class="code muted">:8000</text>
-    <text x="334" y="158" text-anchor="end" class="code">One more test.</text>
+    <text x="348" y="124" text-anchor="end" class="code muted">:8000</text>
+    <text x="348" y="158" text-anchor="end" class="code">One more test.</text>
   </g>
   </g>
 </svg>

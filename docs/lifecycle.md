@@ -1,6 +1,6 @@
 # Choose what survives
 
-If you want the build to finish over lunch, leave `dev` running. If you suspend it, the build waits for you.
+Tell your agent what should keep running when you leave. If a build needs to finish over lunch, leave `dev` running. If you suspend it, the build waits for you.
 
 ```sh
 ortam up dev

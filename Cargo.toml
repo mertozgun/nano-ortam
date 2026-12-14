@@ -2,7 +2,7 @@
 name = "ortam"
 version = "0.17.0"
 edition = "2024"
-license = "AGPL-3.0-only"
+license = "MIT"
 
 [dependencies]
 anyhow = "1"

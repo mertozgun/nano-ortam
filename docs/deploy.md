@@ -1,12 +1,12 @@
 # Choose a layout
 
-One bare-metal Linux server is enough to start. Add more when you need room. If the sandboxes must survive a server failure, [choose independent storage](storage.md) before you import Debian.
+One bare-metal Linux server is enough to start. Tell your agent which server will run the sandboxes and where to keep their disks. If the sandboxes must survive a server failure, [choose independent storage](storage.md) before you import Debian.
 
 ![One host can run Ortam and keep the store. A remote client connects by SSH. In a pool the controller and each runner use the same independent store.](figures/layouts.svg)
 
 ## One server
 
-Follow the [installation guide](install.md). Run commands directly on that server. By default, it also holds the only copy of each sandbox's disk.
+Follow the [installation guide](install.md). One Ortam binary handles commands, starts VMs with QEMU and manages storage. Run `ortam up dev` on that server. By default, it holds the only copy of the sandbox’s disk.
 
 ## Work from your laptop
 

@@ -3,4 +3,5 @@
   Referrer-Policy: no-referrer
   X-Content-Type-Options: nosniff
 /*.md
+  Link: </llms.txt>; rel="describedby"
   Content-Type: text/markdown; charset=utf-8

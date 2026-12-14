@@ -12,7 +12,7 @@ If your agent has SSH and sudo access, send it this guide and the server name.
 
 Start in an empty directory as a regular user with sudo. Stay in the same shell. Stop if `command -v ortam` prints a path, `~/.nano-ortam` exists or [Ortam settings](commands.md#configuration) point to another store or controller.
 
-Upgrading from 0.16 or earlier? Export your files with the old version first. Version 0.17 needs a fresh store and working directory.
+Upgrading from 0.16 or earlier? Export your files with the old version first, then start with a fresh store and working directory.
 
 ```sh
 sudo apt update
@@ -35,11 +35,11 @@ Continue when you see `KVM ready`. If `/dev/kvm` is missing, check the firmware�
 
 ## Download the release
 
-Download [v0.17.0](https://github.com/mertozgun/nano-ortam/releases/tag/v0.17.0) and check the files.
+Download [v0.18.0](https://github.com/mertozgun/nano-ortam/releases/tag/v0.18.0) and check the files.
 
 ```sh
 asset=ortam-linux-x86_64
-url=https://github.com/mertozgun/nano-ortam/releases/download/v0.17.0
+url=https://github.com/mertozgun/nano-ortam/releases/download/v0.18.0
 curl -fsSLO "$url/{$asset,image.sh,desktop.sh,SHA256SUMS}"
 shasum -a 256 -c SHA256SUMS --ignore-missing
 ```
@@ -53,11 +53,11 @@ export PATH="$HOME/.local/bin:$PATH"
 ortam --version
 ```
 
-Expect `ortam 0.17.0`. Keep `~/.local/bin` on your `PATH` in new shells. Save `desktop.sh` if you want a [graphical desktop](desktop.md).
+Expect `ortam 0.18.0`. Keep `~/.local/bin` on your `PATH` in new shells. Save `desktop.sh` if you want a [graphical desktop](desktop.md).
 
 ## Import Debian once
 
-Ortam starts each new sandbox with a copy of a Debian disk called `base`.
+Prepare one Debian disk called `base`. When you run `ortam up` with a new name, Ortam copies that disk and gives the sandbox its own Linux machine ID and SSH keys.
 
 ```sh
 sh image.sh
@@ -65,7 +65,7 @@ ortam import base debian.qcow2
 ortam ls
 ```
 
-The script downloads Debian 13 and verifies its checksum. Look for `base` in the list and leave it stopped.
+The script verifies the Debian 13 download, boots it once with KVM and shuts it down after setup. The disk can grow to 64 GiB. Look for `base` in the list and leave it stopped.
 
 Back up your encryption key off the server. It’s at `~/.nano-ortam/key` by default, or wherever `ORTAM_KEY_FILE` points. You’ll need it to restore your data.
 
@@ -83,3 +83,13 @@ Open a shell with `ortam exec dev`. You can now [fork a running web server](fork
 To watch `dev` start, run `ortam ps` in another terminal on the server. Look for `starting`.
 
 Missing file on first startup? Check `ortam ls` for `base` and verify your [storage settings](commands.md#configuration) before importing again.
+
+## Replace a 0.17 base
+
+Updating the binary alone keeps the old startup time. Existing sandboxes keep their disks when you replace `base`.
+
+1. Upgrade the client, controller and every runner to 0.18. Pause new sandbox creation. Work on a runner with direct access to the store.
+2. Run the new `sh image.sh` in an empty directory, then `ortam import prepared debian.qcow2`. Use unused names for `prepared` and `old-base`.
+3. Check that `ortam inspect base` shows `stopped`. Run `ortam save base old-base` and verify the copy with `ortam inspect old-base`.
+4. Replace `ID` with the ID of `base` from step 3. Run `ortam delete base@ID`, then `ortam save prepared base`. If the save fails and `base` is missing, run `ortam save old-base base`.
+5. Start a fresh sandbox and run `whoami`. Once you’ve verified the new disk, you can [retire the extra copies](lifecycle.md#keep-the-winner).

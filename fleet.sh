@@ -108,11 +108,13 @@ preview=$!
 read -r link <"$d/link"
 fetch() { curl --noproxy '*' --fail --silent --max-time 15 "$link/proof"; }
 test "$(fetch)" = state
+ORTAM_CONTROLLER=controller check_save dev "$dev" running-copy
+"$bin" delete running-copy
 if AFTER=a "$bin" suspend dev;then exit 1;fi
 "$bin" suspend dev
 test "$(owner dev)" = None
 "$bin" inspect dev --live | python3 -c 'import json,sys; assert json.load(sys.stdin)["live"] is None'
-"$bin" save dev disk
+ORTAM_CONTROLLER=controller check_save dev "$dev" disk
 if INCOMPATIBLE=a ORTAM_POOL=a "$bin" up dev;then exit 1;fi
 INCOMPATIBLE=a "$bin" up dev
 test "$(owner dev)" = b

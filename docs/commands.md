@@ -66,15 +66,17 @@ With no command, `exec` joins tmux or opens a temporary shell. `--tty` requests 
 ## Copy a computer
 
 ```text
-ortam save NAME COPY
+ortam save NAME[@ID] COPY [--json]
 ortam fork NAME [--internet | --offline] CHILD ... [--json]
 ```
 
-`save` makes a stopped disk copy. `fork` starts one or more independent children, including memory when the parent is running or suspended. Children inherit settings unless you override networking. [Compare the outcomes](lifecycle.md).
+`save` makes a stopped disk copy of a running, suspended, or stopped computer. With `--json`, success prints one object with the copy's `name` and `id`. Use `COPY@ID` for later requests. If `COPY` already exists, the command fails and leaves stdout empty.
+
+`fork` starts one or more independent children, including memory when the parent is running or suspended. Children inherit settings unless you override networking. [Compare the outcomes](lifecycle.md).
 
 If any child name is already in use, `fork` skips all children. After the name checks pass, some children can start even if others fail.
 
-`--json` writes one JSON object per child to stdout in any order. Success includes `name` and `id`. An `error` means the child was skipped or startup is unconfirmed. If the error includes an ID, check `inspect NAME@ID` before retrying.
+`fork --json` writes one JSON object per child to stdout in any order. Success includes `name` and `id`. An `error` means the child was skipped or startup is unconfirmed. If the error includes an ID, check `inspect NAME@ID` before retrying.
 
 Any failure gives a nonzero exit status. Invalid arguments, a failed parent capture, or a lost connection can leave some or all results missing.
 

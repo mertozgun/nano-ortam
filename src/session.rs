@@ -23,7 +23,7 @@ ortam exec NAME [--tty] -- COMMAND ... | exec NAME
 ortam read NAME PATH | write NAME PATH < FILE
 ortam preview NAME PORT
 ortam ps | inspect NAME [--live] | delete NAME[@ID] ...
-ortam save NAME COPY | stop NAME
+ortam save NAME[@ID] COPY [--json] | stop NAME
 ortam suspend NAME | recover NAME TOKEN
 ortam fork NAME [--internet | --offline] CHILD ... [--json]
 ortam run NAME [--discard] [--internet | --offline] -- COMMAND ...
@@ -276,6 +276,7 @@ fn volatile_ram(dir: &Path) -> Result<fs::File> {
 enum Control {
     Delete,
     Save(String),
+    SaveJson(String),
     Fork,
     Suspend,
     Stop,
@@ -288,7 +289,7 @@ fn request(vm: &Live, action: Control) -> Result<String> {
     let result: Result<String, String> = serde_json::from_reader(BufReader::new(socket))
         .with_context(|| format!("{action:?} unconfirmed"))?;
     let msg = result.map_err(anyhow::Error::msg)?;
-    if !matches!(action, Control::Fork) {
+    if !matches!(action, Control::Fork | Control::SaveJson(_)) {
         let _ = writeln!(std::io::stderr(), "{msg}");
     }
     Ok(msg)
@@ -695,7 +696,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
             {
                 bail!("shutdown incomplete, retry stop")
             }
-            if !matches!(action, Control::Save(_)) {
+            if !matches!(action, Control::Save(_) | Control::SaveJson(_)) {
                 published = None;
             }
             match &action {
@@ -711,11 +712,15 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                         .with_context(|| format!("guest gone, deletion of {name}@{} unconfirmed, check inspect for a remaining claim", live.id))?;
                     Ok(format!("Deleted {name}"))
                 }
-                Control::Save(save) => {
+                Control::Save(save) | Control::SaveJson(save) => {
                     let child = disk::Entry::vacant(&backend.store, save)?;
                     sync_guest(dir, &live, None)?;
-                    let n = disk.save_copy(child, dir)?;
-                    Ok(format!("Saved {save} ({n} changed blocks)"))
+                    let (n, id) = disk.save_copy(child, dir)?;
+                    if matches!(action, Control::SaveJson(_)) {
+                        Ok(id)
+                    } else {
+                        Ok(format!("Saved {save} ({n} changed blocks)"))
+                    }
                 }
                 Control::Fork => {
                     ensure!(live.state == Status::Running, "{name} is {}", live.state);
@@ -1090,15 +1095,24 @@ pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
             };
             return Err(guest.exec().into());
         }
-        [cmd, name, copy] if cmd == "save" => {
+        [cmd, name, copy, opts @ ..] if cmd == "save" => {
+            let (opts, json) = json_output(opts);
+            ensure!(opts.is_empty(), "{HELP}");
             valid(copy)?;
             let home = home()?;
-            if let Some(vm) = local(&home, name)? {
-                request(&vm, Control::Save(copy.clone()))?;
+            let id = if let Some(vm) = local(&home, name)? {
+                if !json {
+                    request(&vm, Control::Save(copy.clone()))?;
+                    return Ok(ExitCode::SUCCESS);
+                }
+                request(&vm, Control::SaveJson(copy.clone()))?
             } else {
                 let backend = Backend::new(&home, false)?;
                 let (disk, config, _, _) = disk::Entry::read(&backend.store, name)?.snapshot()?;
-                backend.copy(copy, &disk, config)?;
+                backend.copy(copy, &disk, config)?
+            };
+            if json {
+                writeln!(std::io::stdout(), "{}", json!({"name":copy,"id":id}))?;
             }
         }
         [cmd, key] if cmd == "stop" || cmd == "suspend" => {

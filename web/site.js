@@ -98,6 +98,31 @@ document.addEventListener('keydown', event => {
   }
 })
 
+const handoff = document.querySelector('#handoff')
+if (handoff && navigator.clipboard?.write && window.ClipboardItem) {
+  handoff.hidden = false
+  handoff.onclick = async () => {
+    if (handoff.ariaDisabled === 'true') return
+    handoff.ariaDisabled = 'true'
+    const url = document.querySelector('link[type="text/markdown"]').href
+    handoff.textContent = 'Copying…'
+    try {
+      const page = fetch(url).then(async response => {
+        if (!response.ok || !response.headers.get('Content-Type')?.startsWith('text/markdown')) throw Error('Expected Markdown')
+        return new Blob([await response.text(), '\nSource: ', url], { type: 'text/plain' })
+      })
+      await navigator.clipboard.write([new ClipboardItem({ 'text/plain': page })])
+      handoff.textContent = 'Copied'
+    } catch {
+      handoff.textContent = 'Copy failed'
+    }
+    setTimeout(() => {
+      handoff.ariaDisabled = 'false'
+      handoff.textContent = 'Copy for agent'
+    }, 1400)
+  }
+}
+
 for (const code of document.querySelectorAll('pre code:is(.language-sh,.language-python)')) {
   const button = document.createElement('button')
   button.className = 'copy'

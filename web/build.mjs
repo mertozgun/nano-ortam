@@ -142,6 +142,7 @@ function home({ tokens }) {
 }
 
 function guide(page) {
+  const first = page.tokens.findIndex(t => t.type === 'paragraph') + 1
   const menu = links(navigation, page.route)
   const sections = page.headings.slice(1).map(h => ({ label: h.text, href: '#' + h.id, nested: h.depth > 2 }))
   const contents = links(sections)
@@ -153,7 +154,11 @@ function guide(page) {
         <details name="guides" class="outline"><summary>On this page</summary><nav aria-label="On this page">${contents}</nav></details>
       </div>
       <article id="main" tabindex="-1">
-        ${marked.parser(page.tokens)}
+        <div class="lead">
+          ${marked.parser(page.tokens.slice(0, first))}
+          <button id="handoff" hidden aria-live="polite">Copy for agent</button>
+        </div>
+        ${marked.parser(page.tokens.slice(first))}
         <div class="edit"><a href="/${page.file}">Markdown</a><a href="${repo}/blob/main/${page.file}">View on GitHub ↗</a></div>
       </article>
     </div>
@@ -178,6 +183,7 @@ function layout({ file, route, title, description }, body) {
   <meta name="color-scheme" content="light dark">
   ${route ? `<link rel="canonical" href="${origin}${route}">
   <link rel="alternate" type="text/markdown" href="/${file}">` : '<meta name="robots" content="noindex">'}
+  <link rel="describedby" href="/llms.txt" type="text/plain">
   <link rel="icon" href="/mark.svg">
   <link rel="preload" href="/geist.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="${styles}">
@@ -187,7 +193,7 @@ function layout({ file, route, title, description }, body) {
   <a class="skip" href="#main">Skip to content</a>
   <header><nav aria-label="Main">
     <a class="brand" aria-label="Ortam home" href="/">${brand}</a>
-    <a class="version" href="${repo}/releases/tag/v${version}">v${version}</a>
+    <a class="version" href="${repo}/releases/tag/v${version}"><span>v${version}</span></a>
     <button id="find" aria-label="Search docs" aria-keyshortcuts="Control+k Meta+k" hidden>
       ${magnifier}
       <span>Search docs</span><kbd></kbd>
@@ -218,12 +224,24 @@ rmSync('dist', { recursive: true, force: true })
 const styles = asset('style.css')
 const script = asset('site.js')
 for (const page of book.values()) {
+  headers.push(`${page.route}\n  Link: </${page.file}>; rel="alternate"; type="text/markdown", </llms.txt>; rel="describedby"`)
   const body = page.route === '/' ? home(page) : guide(page)
   output(page.route + 'index.html', layout(page, body))
   output(page.file, page.source)
 }
 output('404.html', layout({ title: 'Page not found', description: 'Find the Ortam documentation.' },
   '<main id="main" class="home"><h1>Page not found</h1><p><a href="/docs/">Browse the guides</a> or <a href="/">return home</a>.</p></main>'))
+const agentIndex = [`# Ortam v${version}`, '', '> ' + index.description, '', '## Guides', '']
+for (const { label, href } of [{ href: '/', label: 'Ortam' }, ...navigation]) {
+  if (!href) {
+    agentIndex.push('', '## ' + label, '')
+    continue
+  }
+  const page = [...book.values()].find(p => p.route === href)
+  agentIndex.push(`- [${label}](${origin}/${page.file}): ${page.description}`)
+}
+output('llms.txt', agentIndex.join('\n') + '\n')
+output('robots.txt', `Sitemap: ${origin}/sitemap.xml\n`)
 output('search.json', JSON.stringify(search))
 output('sitemap.xml', `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${[...book.values()].map(p => `<url><loc>${origin}${p.route}</loc></url>`).join('')}</urlset>`)
 for (const file of files) output(file.replace(/^\.\.\//, ''), readFileSync(file))

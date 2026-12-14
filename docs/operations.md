@@ -2,6 +2,10 @@
 
 A lost connection can leave the sandbox running. Before you retry a command or recover the disk, check which server can still write to it. A second copy could repeat a payment or a deployment.
 
+Ask your agent to check the sandbox first.
+
+> Inspect the sandbox and tell me which server could still be writing to it. Leave it alone until we know the old writer has stopped.
+
 ## Start with the evidence
 
 ```sh

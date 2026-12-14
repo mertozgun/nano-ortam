@@ -1,6 +1,8 @@
 # Fork a running web server
 
-Start Python once and get three different answers from port 8000. Each sandbox serves its own version of the page.
+Ask your agent to fork a running web server and edit both copies. One Python launch should give you three different answers on port 8000.
+
+> Show me the response from each copy and the original. Only delete the two copies you created. Leave `dev` running.
 
 Use the fresh `dev` sandbox from [installation](install.md). Run the commands on the host. The sandbox can stay offline.
 
@@ -22,7 +24,7 @@ ortam exec dev -- systemd-run \
 
 Fork `dev` into `agent` and `human`, then suspend `dev`. Both copies already have Python listening on port 8000. Each has its own files.
 
-Check `ortam ls` first. The names `agent` and `human` must be free. The last command deletes both copies once both requests succeed.
+Check `ortam ls` first. The names `agent` and `human` must be free. The last command deletes both copies if both HTTP requests succeed, even if the answers are wrong. Omit `ortam delete` to inspect them yourself.
 
 ```sh
 (

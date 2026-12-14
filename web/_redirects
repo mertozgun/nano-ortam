@@ -17,3 +17,6 @@
 /index.md /README.md 301
 /LICENSE https://github.com/mertozgun/nano-ortam/blob/main/LICENSE 302
 /src/* https://github.com/mertozgun/nano-ortam/blob/main/src/:splat 302
+/docs.md /docs/README.md 302
+/docs/index.md /docs/README.md 302
+/docs/contributing.md /CONTRIBUTING.md 302

@@ -1,6 +1,6 @@
 # Choose a layout
 
-One bare-metal Linux server is enough to start. Add more when you need room. If the sandboxes must survive a server failure, [choose independent storage](storage.md) before you import Debian.
+One bare-metal Linux server is enough to start. Tell your agent which server will run the sandboxes and where to keep their disks. If the sandboxes must survive a server failure, [choose independent storage](storage.md) before you import Debian.
 
 ![One host can run Ortam and keep the store. A remote client connects by SSH. In a pool the controller and each runner use the same independent store.](figures/layouts.svg)
 

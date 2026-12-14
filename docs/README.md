@@ -4,9 +4,9 @@ Give your AI agent a persistent Linux sandbox on your own server. You can work i
 
 ## Start here
 
-Install Ortam and QEMU on one server and import Debian once. Ortam keeps the sandboxes on disk by default. You don’t need a cluster or a separate database.
+Pick one bare-metal Linux server. Give your agent the install guide and tell it which server to use. It can do the setup over SSH. You decide where the files should live.
 
-1. [Install Ortam](install.md) and run a command inside `dev`.
+1. [Install Ortam](install.md) and check that `whoami` returns `debian` inside `dev`.
 2. [Fork a web server](fork.md) and change two copies without touching the original.
 3. [Choose what survives](lifecycle.md) when you disconnect, suspend, or stop.
 

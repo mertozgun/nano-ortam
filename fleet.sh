@@ -112,7 +112,15 @@ INCOMPATIBLE=a "$bin" up dev
 test "$(owner dev)" = b
 test "$(fetch)" = state
 test "$("$bin" exec dev -- cat /dev/shm/t)" = live
-"$bin" fork dev left
+if ORTAM_CONTROLLER=controller "$bin" fork "dev@$dev" left base --json >"$d/children";then exit 1;fi
+python3 -c '
+import json,sys
+rows = list(map(json.loads, sys.stdin))
+assert len(rows) == 2
+children = {r["name"]:r for r in rows}
+assert children["left"] == {"name":"left","id":sys.argv[1]}
+assert children["base"]["error"] and "id" not in children["base"]
+' "$(id left)" <"$d/children"
 if "$bin" delete "left@$left";then exit 1;fi
 if "$bin" exec "left@$left" -- true;then exit 1;fi
 "$bin" fork left second

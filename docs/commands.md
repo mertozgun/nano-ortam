@@ -63,10 +63,14 @@ With no command, `exec` joins tmux or opens a temporary shell. `--tty` requests 
 
 ```text
 ortam save NAME COPY
-ortam fork NAME [--internet | --offline] CHILD ...
+ortam fork NAME [--internet | --offline] CHILD ... [--json]
 ```
 
 `save` makes a stopped disk copy. `fork` starts one or more independent children, including memory when the parent is running or suspended. Children inherit settings unless you override networking. [Compare the outcomes](lifecycle.md).
+
+With `--json`, `fork` skips occupied names and tries the other children. It writes one JSON object per child to stdout in any order. Success includes `name` and `id`. An `error` means the fork is unconfirmed. If the error includes an ID, check `inspect NAME@ID` before retrying.
+
+Any failure gives a nonzero exit status. Invalid arguments, a failed parent capture, or a lost connection can leave some or all results missing.
 
 ## Keep edits only on success
 

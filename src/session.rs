@@ -6,6 +6,7 @@ use crate::{
 use rayon::prelude::*;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::{
     io::{BufRead, BufReader, Read},
     os::unix::{
@@ -24,7 +25,7 @@ ortam preview NAME PORT
 ortam ps | inspect NAME | delete NAME[@ID] ...
 ortam save NAME COPY | stop NAME
 ortam suspend NAME | recover NAME TOKEN
-ortam fork NAME [--internet | --offline] CHILD ...
+ortam fork NAME [--internet | --offline] CHILD ... [--json]
 ortam run NAME [--discard] [--internet | --offline] -- COMMAND ...
 ortam ls | import NAME IMAGE.qcow2 | pack NEW_DIRECTORY";
 
@@ -320,12 +321,24 @@ fn capture(home: &Path, name: &str) -> Result<String> {
 }
 
 fn fork(home: &Path, name: &str, args: &[String], pool: &[&str]) -> Result<()> {
+    let (args, json) = json_output(args);
     let (children, network) = branches(name, args)?;
     let backend = Backend::new(home, false)?;
-    let targets = children
+    let checks = children
         .par_iter()
         .map(|name| disk::Entry::vacant(&backend.store, name))
-        .collect::<Result<Vec<_>>>()?;
+        .collect::<Vec<_>>();
+    let mut targets = Vec::new();
+    for (name, check) in children.iter().zip(checks) {
+        match check {
+            Err(e) if json => {
+                let record = json!({"name": name, "error": format!("{e:#}")});
+                writeln!(std::io::stdout(), "{record}")?;
+            }
+            _ => targets.push((name, check?)),
+        }
+    }
+    ensure!(!targets.is_empty(), "no available child names");
     let parent = disk::Entry::read(&backend.store, name)?;
     let realm = backend.store.identity()?;
     let (manifest, mut config, mut phase, _): disk::Record =
@@ -347,29 +360,46 @@ fn fork(home: &Path, name: &str, args: &[String], pool: &[&str]) -> Result<()> {
     if let Phase::Suspended(ref mut image) = phase {
         image.session = None;
     }
-    let places = fleet::place(pool, &realm, &phase, children.len(), config.memory)?;
-    let failures = children
-        .par_iter()
-        .zip(targets)
+    let places = fleet::place(pool, &realm, &phase, targets.len(), config.memory)?;
+    let rejected = children.len() - targets.len();
+    let failures = targets
+        .into_par_iter()
         .enumerate()
-        .map(|(i, (name, mut child))| {
+        .map(|(i, (name, mut child))| -> Result<usize> {
             child.config = config;
             child.phase = phase.clone();
+            let mut record = json!({"name":name, "id":child.id});
             let launch = child.publish(&backend, &manifest).and_then(|_| {
                 let key = format!("{name}@{}", child.id);
                 if let Some(host) = places.get(i) {
-                    fleet::apply(host, &realm, &["up".into(), key])
+                    if !json {
+                        return fleet::apply(host, &realm, &["up".into(), key]);
+                    }
+                    let reply = fleet::query(host, &realm, &["up".into(), key, "--json".into()])?;
+                    ensure!(
+                        serde_json::from_str::<serde_json::Value>(&reply)? == record,
+                        "runner did not confirm {name}@{}",
+                        child.id
+                    );
                 } else {
-                    start(home, &key, &[]).map(drop)
+                    start(home, &key, &[])?;
                 }
+                Ok(())
             });
-            if let Err(e) = launch {
-                eprintln!("{name}@{}: {e:#}", child.id);
-                return 1;
+            if let Err(e) = &launch {
+                if json {
+                    record["error"] = format!("{e:#}").into();
+                } else {
+                    eprintln!("{name}@{}: {e:#}", child.id);
+                }
             }
-            0
+            if json {
+                writeln!(std::io::stdout(), "{record}")?;
+            }
+            Ok(usize::from(launch.is_err()))
         })
-        .sum::<usize>();
+        .sum::<Result<usize>>()?
+        + rejected;
     ensure!(
         failures == 0,
         "{failures} forks unconfirmed. Inspect each child. Use up for a stopped or suspended child. For a claim, check the runner and use recover only after fencing it"
@@ -562,7 +592,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
             String::new()
         }
     );
-    let _ = writeln!(std::io::stdout(), "{}", serde_json::json!([ready, message]));
+    let _ = writeln!(std::io::stdout(), "{}", json!([ready, message]));
     let mut io = Some(io);
     let mut login = Instant::now();
 
@@ -963,11 +993,7 @@ pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
                 start(&home, key, opts)?
             };
             if json {
-                writeln!(
-                    std::io::stdout(),
-                    "{}",
-                    serde_json::json!({"name":name,"id":id})
-                )?;
+                writeln!(std::io::stdout(), "{}", json!({"name":name,"id":id}))?;
             }
         }
         [cmd, name, opts @ ..] if cmd == "exec" || cmd == "__connect" => {

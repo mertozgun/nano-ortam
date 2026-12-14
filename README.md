@@ -12,6 +12,8 @@ The page says `In review`. Fork the sandbox, then suspend the original. You and 
 
 Wake `dev` and it still says `In review`. [Try it yourself](docs/fork.md).
 
+---
+
 Ortam runs on bare-metal Linux with KVM. Keep it to [one trusted team](docs/README.md#who-can-share-a-server).
 
 [Build with Python](docs/agents.md) · [Join a desktop](docs/desktop.md) · [Contribute](CONTRIBUTING.md)

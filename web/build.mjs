@@ -126,13 +126,18 @@ function home({ tokens }) {
   if (!actions?.every(t => t.type === 'link' || t.text.trim() === '·')) {
     throw Error('Keep the README links to the guides and ' + origin + ' on their own line')
   }
+  const divider = tokens.findIndex(t => t.type === 'hr')
+  if (divider <= i) throw Error('Separate the README example from the server requirements with ---')
   const choices = actions.filter(t => t.type === 'link' && t.href !== origin)
   return `<main id="main" class="home">
-    <p class="eyebrow">Self-hosted sandboxes</p>
     <article>
-      ${marked.parser(tokens.slice(0, i))}
-      <nav class="actions">${links(choices.map(t => ({ label: t.text, href: t.href })))}</nav>
-      ${marked.parser(tokens.slice(i + 1))}
+      <div>
+        <span class="eyebrow">Self-hosted sandboxes</span>
+        ${marked.parser(tokens.slice(0, i))}
+        <nav class="actions">${links(choices.map(t => ({ label: t.text, href: t.href })))}</nav>
+      </div>
+      <div class="example">${marked.parser(tokens.slice(i + 1, divider))}</div>
+      <div class="more">${marked.parser(tokens.slice(divider + 1))}</div>
     </article>
   </main>`
 }
@@ -157,6 +162,7 @@ function guide(page) {
   </main>`
 }
 
+const magnifier = `<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8.5" cy="8.5" r="6"/><path d="m13 13 4.5 4.5"/></svg>`
 const brand = read('brand.svg')
 const github = read('github.svg')
 function layout({ file, route, title, description }, body) {
@@ -184,7 +190,7 @@ function layout({ file, route, title, description }, body) {
     <a class="brand" aria-label="Ortam home" href="/">${brand}</a>
     <a class="version" href="${repo}/releases/tag/v${version}"><span>v${version}</span></a>
     <button id="find" aria-label="Search docs" aria-keyshortcuts="Control+k Meta+k" hidden>
-      <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8.5" cy="8.5" r="6"/><path d="m13 13 4.5 4.5"/></svg>
+      ${magnifier}
       <span>Search docs</span><kbd></kbd>
     </button>
     <a href="/docs/"${route?.startsWith('/docs/') ? ' class="selected"' : ''}>Docs</a>
@@ -193,6 +199,7 @@ function layout({ file, route, title, description }, body) {
   ${body}
   <footer><span>Ortam</span><a href="${repo}/releases">Releases</a><a href="${repo}/blob/main/LICENSE">AGPL-3.0-only</a></footer>
   <dialog aria-label="Search docs"><form method="dialog">
+    ${magnifier}
     <input autofocus type="text" inputmode="search" aria-label="Search docs" placeholder="Search docs">
     <button type="button">Close</button></form><section aria-label="Search results"></section>
   </dialog>

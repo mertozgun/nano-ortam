@@ -1,16 +1,18 @@
 # Install Ortam on Linux
 
-Give your agent SSH and sudo access to a fresh bare-metal server with x86-64, Ubuntu 24.04, KVM and internet access.
+We’ll create a sandbox called `dev` on a fresh x86-64 bare-metal server running Ubuntu 24.04 with KVM and internet access.
 
-> Install Ortam with local storage. Stop if you find an existing installation or store. Start `dev`, show me `ortam exec dev -- whoami` and leave it running.
+This guide uses local storage. If you need a copy that survives losing the server, choose [a volume or S3](storage.md) first.
 
-If you need to survive losing the server, choose [a volume or S3](storage.md) before you start.
+If your agent has SSH and sudo access, send it this guide and the server name.
+
+> Install Ortam with local storage. Stop if you find an existing setup. Create `dev`, show me the output of `ortam exec dev -- whoami` and leave the sandbox running.
 
 ## Check the server
 
-Use one shell in an empty directory as a regular user with sudo. Stop if `command -v ortam` prints a path, `~/.nano-ortam` exists or [Ortam settings](commands.md#configuration) point to another store or controller.
+Start in an empty directory as a regular user with sudo. Stay in the same shell. Stop if `command -v ortam` prints a path, `~/.nano-ortam` exists or [Ortam settings](commands.md#configuration) point to another store or controller.
 
-Upgrading from 0.16 or earlier? Export files with the old version first. Version 0.17 needs a fresh store and working directory.
+Upgrading from 0.16 or earlier? Export your files with the old version first. Version 0.17 needs a fresh store and working directory.
 
 ```sh
 sudo apt update
@@ -20,7 +22,7 @@ sudo apt install \
   libdigest-sha-perl util-linux
 ```
 
-QEMU runs the guest. Check that the account running Ortam can use KVM.
+Check that your account can use KVM to run virtual machines.
 
 ```sh
 test -c /dev/kvm &&
@@ -29,7 +31,7 @@ test -c /dev/kvm &&
   echo 'KVM ready'
 ```
 
-Look for `KVM ready` before continuing. If `/dev/kvm` is missing, check virtualization in the server firmware and the KVM kernel modules. If the device belongs to the `kvm` group and you need access, run `sudo usermod -aG kvm "$USER"` and sign in again.
+Continue when you see `KVM ready`. If `/dev/kvm` is missing, check the firmware’s virtualization settings and the KVM kernel modules. If you need to join the device’s `kvm` group, run `sudo usermod -aG kvm "$USER"` and sign in again.
 
 ## Download the release
 
@@ -42,7 +44,7 @@ curl -fsSLO "$url/{$asset,image.sh,desktop.sh,SHA256SUMS}"
 shasum -a 256 -c SHA256SUMS --ignore-missing
 ```
 
-Continue only if the binary, `image.sh` and `desktop.sh` each print `OK`.
+Check for `OK` beside `ortam-linux-x86_64`, `image.sh` and `desktop.sh` before you continue.
 
 ```sh
 mkdir -p "$HOME/.local/bin"
@@ -55,7 +57,7 @@ Expect `ortam 0.17.0`. Keep `~/.local/bin` on your `PATH` in new shells. Save `d
 
 ## Import Debian once
 
-The first import creates an encrypted store and a key under `~/.nano-ortam` by default.
+Ortam starts each new sandbox with a copy of a Debian disk called `base`.
 
 ```sh
 sh image.sh
@@ -63,19 +65,21 @@ ortam import base debian.qcow2
 ortam ls
 ```
 
-The script downloads Debian 13 and verifies its checksum. Expect `base` in the list. Leave it stopped. Each new name starts with a copy of that disk.
+The script downloads Debian 13 and verifies its checksum. Look for `base` in the list and leave it stopped.
 
-Back up the key separately. The default is `~/.nano-ortam/key`. Losing it makes the store unreadable.
+Back up your encryption key off the server. It’s at `~/.nano-ortam/key` by default, or wherever `ORTAM_KEY_FILE` points. You’ll need it to restore your data.
 
 ## Start a sandbox
 
-The first boot can stay silent for tens of seconds. Run `ortam ps` in another shell to check for `starting`.
+Create `dev` and run `whoami` inside it. You should see `debian`.
 
 ```sh
 ortam up dev
 ortam exec dev -- whoami
 ```
 
-Expect `debian`. Run `ortam exec dev` to join your agent, [fork a web server](fork.md) or [connect from your laptop](deploy.md#work-from-your-laptop).
+Open a shell with `ortam exec dev`. You can now [fork a running web server](fork.md) or [connect from your laptop](deploy.md#work-from-your-laptop).
 
-If `up` reports a missing file on first use, check that `ortam ls` shows `base` in the same shell. Check the [storage settings](commands.md#configuration) before importing again.
+To watch `dev` start, run `ortam ps` in another terminal on the server. Look for `starting`.
+
+Missing file on first startup? Check `ortam ls` for `base` and verify your [storage settings](commands.md#configuration) before importing again.

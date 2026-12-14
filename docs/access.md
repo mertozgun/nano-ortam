@@ -1,8 +1,8 @@
 # Work alongside your agent
 
-If your agent is working in `dev`, run `ortam exec dev` to open a shell there. Your edits are visible to the agent. To keep your edits separate, [fork the sandbox](fork.md).
+Run `ortam exec dev` to open a terminal in the sandbox named `dev`. If your agent edits a file, you can open it right there. Want to try a change without getting in the way? [Make a copy](fork.md).
 
-These examples use a separate sandbox called `work`. Run them on the server or [connect from your laptop](deploy.md#work-from-your-laptop).
+We’ll use a separate sandbox called `work` below so you can follow along without changing `dev`. Run the commands on the server or [connect from your laptop](deploy.md#work-from-your-laptop).
 
 ## Run a command
 
@@ -32,9 +32,12 @@ Expect `2 notes.txt` and no output from `cmp`. Paths in the guest start in the D
 
 ## Preview an app
 
-Run this block on [your laptop](deploy.md#work-from-your-laptop) with `ORTAM_CONTROLLER` set. The site runs inside `work` and can stay offline. The preview opens on the machine that runs the CLI.
+If your agent already has a site running on port 8000 in `dev`, [connect from your laptop](deploy.md#work-from-your-laptop) and run `ortam preview dev 8000` there. Open the URL it prints. Only your laptop can reach that address.
+
+To try it with a sample page instead, run these commands on your laptop with `ORTAM_CONTROLLER` set. They start a site in a sandbox called `work`. The sandbox can stay offline.
 
 ```sh
+ortam up work
 ortam exec work -- mkdir public
 echo 'Hello from work' | ortam write work public/index.html
 ortam exec work -- systemd-run --user --quiet --unit=web \
@@ -42,7 +45,7 @@ ortam exec work -- systemd-run --user --quiet --unit=web \
 ortam preview work 8000
 ```
 
-Open the printed URL in your laptop browser. Look for **Hello from work**. The URL confirms that the local listener started. If the page fails, check `ortam exec work -- systemctl --user status web`.
+Open the printed URL and look for **Hello from work**. If the page fails, check the server with `ortam exec work -- systemctl --user status web`. The URL alone only tells you Ortam opened the connection on your laptop.
 
 Keep the command open. Ctrl+C closes the listener. The server keeps running until you stop it with `ortam exec work -- systemctl --user stop web` or shut down Linux.
 

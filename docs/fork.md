@@ -1,14 +1,12 @@
 # Fork a running web server
 
-Ask your agent to fork a running web server and edit both copies. One Python launch should give you three different answers on port 8000.
+You want to change a page your agent is working on. A fork gives you a copy of the whole sandbox, including the web server that’s already running. You can try your edit without touching the agent’s files.
 
-> Show me the response from each copy and the original. Only delete the two copies you created. Leave `dev` running.
-
-Use the fresh `dev` sandbox from [installation](install.md). Run the commands on the host. The sandbox can stay offline.
+Use the sandbox named `dev` from [installation](install.md). Run these commands on your Linux server. You’ll edit two copies, then open the original to check that it hasn’t changed.
 
 ## Start the server
 
-Create a page that says `In review`. Python keeps serving it inside `dev` after the command returns.
+Create `site/index.html` with the words `In review`. Start Python in the background so it keeps serving the page after the command returns.
 
 ```sh
 ortam up dev &&
@@ -22,9 +20,9 @@ ortam exec dev -- systemd-run \
 
 ## Try two edits
 
-Fork `dev` into `agent` and `human`, then suspend `dev`. Both copies already have Python listening on port 8000. Each has its own files.
+The copies are named `agent` and `human`. Both can use port 8000 because each has its own network. We’ll pause `dev` to prove the copies can serve requests on their own.
 
-Check `ortam ls` first. The names `agent` and `human` must be free. The last command deletes both copies if both HTTP requests succeed, even if the answers are wrong. Omit `ortam delete` to inspect them yourself.
+Check `ortam ls` first. Both names must be free. To explore the copies yourself, leave out the `ortam delete` line. It deletes both copies after the two requests succeed, without checking the page text.
 
 ```sh
 (
@@ -55,8 +53,8 @@ ortam up dev &&
 ortam exec dev -- curl -fsS localhost:8000
 ```
 
-Expect `In review`. Neither edit touched the original page. The same Python process resumed and answered the request.
+You should see `In review`. You started Python once, before the fork. When you resumed `dev`, that same server answered with the original page.
 
-Run `ortam stop dev` to shut down Linux and keep the files. To keep the server ready to resume, [suspend the computer](lifecycle.md#step-away).
+Leave `dev` running to [preview the page](access.md#preview-an-app). When you’re done, [suspend it](lifecycle.md#step-away) to keep the web server ready to resume, or run `ortam stop dev` to keep just the files.
 
 You can use the same trick to [test two fixes in parallel](agents.md) and keep the passing copy for review.

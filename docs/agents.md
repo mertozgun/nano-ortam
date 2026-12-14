@@ -1,10 +1,10 @@
 # Test two fixes in parallel
 
-Two agents fixed your word counter. One of them thinks three spaces make two extra words. Run both fixes against the same tests and keep the sandbox that passes.
+Two agents propose fixes for a word counter. Both handle `one two`. Only one gets the right answer when there are three spaces between the words.
 
-Ask your agent to run the example and report which fix passed, which failed and where you can review the winner.
+This Python script gives each fix a copy of the same project, runs the tests in parallel and keeps the passing copy so you can open it yourself.
 
-Your Python app calls the [Ortam CLI](commands.md). Two strings stand in for the agents' patches. You need [Ortam](install.md), Python 3 on the host, and three free names (`project`, `spaces`, and `words`).
+The script calls the [Ortam CLI](commands.md) and includes both patches, so you can run it without a model key. You’ll need [Ortam](install.md), Python 3 on the host and three unused sandbox names (`project`, `spaces` and `words`).
 
 ## Prepare the project once
 

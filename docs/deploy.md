@@ -1,6 +1,6 @@
 # Choose a layout
 
-One bare-metal Linux server is enough to start. Tell your agent which server will run the sandboxes and where to keep their disks. If the sandboxes must survive a server failure, [choose independent storage](storage.md) before you import Debian.
+Start with one bare-metal Linux server. You can run commands there or control it from your laptop. If you want to move a sandbox after a server fails, [store its disk separately](storage.md) from the start.
 
 ![One host can run Ortam and keep the store. A remote client connects by SSH. In a pool the controller and each runner use the same independent store.](figures/layouts.svg)
 
@@ -20,7 +20,7 @@ ortam up dev
 ortam exec dev -- whoami
 ```
 
-Expect `base` in the list and `debian` from the guest. `ortam preview` still opens a listener on your computer. Use `unset ORTAM_CONTROLLER` to return to local operation.
+You should see `base` in the list and `debian` from the sandbox. Commands now run on the server, but `ortam preview` gives you a URL you can open on your laptop. Run `unset ORTAM_CONTROLLER` to switch back to local use.
 
 SSH must work without prompts. If `ssh box 'ortam --version'` can't find the binary, put `export PATH="$HOME/.local/bin:$PATH"` near the top of the server account’s `~/.bashrc`, before Ubuntu's early return for noninteractive shells. Run the version check again.
 

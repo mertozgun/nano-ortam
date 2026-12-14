@@ -2,7 +2,7 @@
 
 By default, the sandbox's disk lives on the server that runs it. To keep the disk if you lose the server, choose a separate volume or S3 before you import Debian. Suspended sandboxes also store their memory and device state.
 
-Tell your agent which location to use before it sets up Ortam. Give it a path or a bucket name. Keep keys out of the conversation.
+If your agent handles setup, give it the path or bucket name. Configure keys on the server and keep them out of the chat.
 
 | Location | Choose it when |
 | --- | --- |

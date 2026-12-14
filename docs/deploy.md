@@ -10,7 +10,7 @@ Follow the [installation guide](install.md). One Ortam binary handles commands, 
 
 ## Work from your laptop
 
-Install Ortam and import Debian on the server. Your laptop only needs SSH and the matching [Ortam binary](https://github.com/mertozgun/nano-ortam/releases/tag/v0.18.0). Check its checksum against `SHA256SUMS` and put it on your `PATH` as `ortam`. Use a verified SSH alias for the server, here `box`.
+Install Ortam and import Debian on the server. Your laptop only needs SSH and the matching [Ortam binary](https://github.com/mertozgun/nano-ortam/releases/tag/v0.19.0). Check its checksum against `SHA256SUMS` and put it on your `PATH` as `ortam`. Use a verified SSH alias for the server, here `box`.
 
 ```sh
 ssh box 'ortam --version'

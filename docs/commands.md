@@ -1,6 +1,6 @@
 # CLI and configuration
 
-This reference covers [Ortam v0.19.0](install.md). Run `ortam --version` to check your version and `ortam --help` for command syntax.
+This reference covers the v0.19.0 candidate. The [published release](install.md) is v0.18.0. The flags `--new`, `--json` and `--live` require v0.19.0. Run `ortam --version` to check your version and `ortam --help` for command syntax.
 
 In `ortam up NAME`, replace `NAME` with a name you choose, like `dev`. Use 1–128 lowercase ASCII letters, digits, dots, underscores, or hyphens. Names can't start with a dot or hyphen. To address an existing computer, you can pin its identity with `NAME@ID`. Creation targets take a new name.
 

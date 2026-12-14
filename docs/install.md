@@ -35,11 +35,11 @@ Continue when you see `KVM ready`. If `/dev/kvm` is missing, check the firmwareâ
 
 ## Download the release
 
-Download [v0.19.0](https://github.com/mertozgun/nano-ortam/releases/tag/v0.19.0) and check the files.
+Download [v0.18.0](https://github.com/mertozgun/nano-ortam/releases/tag/v0.18.0) and check the files.
 
 ```sh
 asset=ortam-linux-x86_64
-url=https://github.com/mertozgun/nano-ortam/releases/download/v0.19.0
+url=https://github.com/mertozgun/nano-ortam/releases/download/v0.18.0
 curl -fsSLO "$url/{$asset,image.sh,desktop.sh,SHA256SUMS}"
 shasum -a 256 -c SHA256SUMS --ignore-missing
 ```
@@ -53,7 +53,7 @@ export PATH="$HOME/.local/bin:$PATH"
 ortam --version
 ```
 
-Expect `ortam 0.19.0`. Keep `~/.local/bin` on your `PATH` in new shells. Save `desktop.sh` if you want a [graphical desktop](desktop.md).
+Expect `ortam 0.18.0`. Keep `~/.local/bin` on your `PATH` in new shells. Save `desktop.sh` if you want a [graphical desktop](desktop.md).
 
 ## Import Debian once
 

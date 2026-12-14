@@ -126,18 +126,17 @@ function home({ tokens }) {
   if (!actions?.every(t => t.type === 'link' || t.text.trim() === '·')) {
     throw Error('Keep the README links to the guides and ' + origin + ' on their own line')
   }
-  const divider = tokens.findIndex(t => t.type === 'hr')
-  if (divider <= i) throw Error('Separate the README example from the server requirements with ---')
+  const example = tokens.findIndex(t => t.type === 'heading' && t.depth === 2)
+  if (example <= i) throw Error('Start the README example with a second-level heading')
   const choices = actions.filter(t => t.type === 'link' && t.href !== origin)
   return `<main id="main" class="home">
     <article>
       <div>
-        <span class="eyebrow">Self-hosted sandboxes</span>
         ${marked.parser(tokens.slice(0, i))}
         <nav class="actions">${links(choices.map(t => ({ label: t.text, href: t.href })))}</nav>
+        ${marked.parser(tokens.slice(i + 1, example))}
       </div>
-      <div class="example">${marked.parser(tokens.slice(i + 1, divider))}</div>
-      <div class="more">${marked.parser(tokens.slice(divider + 1))}</div>
+      <div class="example">${marked.parser(tokens.slice(example))}</div>
     </article>
   </main>`
 }
@@ -188,7 +187,7 @@ function layout({ file, route, title, description }, body) {
   <a class="skip" href="#main">Skip to content</a>
   <header><nav aria-label="Main">
     <a class="brand" aria-label="Ortam home" href="/">${brand}</a>
-    <a class="version" href="${repo}/releases/tag/v${version}"><span>v${version}</span></a>
+    <a class="version" href="${repo}/releases/tag/v${version}">v${version}</a>
     <button id="find" aria-label="Search docs" aria-keyshortcuts="Control+k Meta+k" hidden>
       ${magnifier}
       <span>Search docs</span><kbd></kbd>
@@ -197,7 +196,15 @@ function layout({ file, route, title, description }, body) {
     <a href="${repo}" aria-label="Ortam on GitHub">${github}</a>
   </nav></header>
   ${body}
-  <footer><span>Ortam</span><a href="${repo}/releases">Releases</a><a href="${repo}/blob/main/LICENSE">AGPL-3.0-only</a></footer>
+  <footer>
+    <nav aria-label="More guides">
+      <a href="/docs/agents/">Python</a>
+      <a href="/docs/access/">Terminal</a>
+      <a href="/docs/contributing/">Contribute</a>
+    </nav>
+    <a href="${repo}/releases">Releases</a>
+    <a href="${repo}/blob/main/LICENSE">AGPL-3.0-only</a>
+  </footer>
   <dialog aria-label="Search docs"><form method="dialog">
     ${magnifier}
     <input autofocus type="text" inputmode="search" aria-label="Search docs" placeholder="Search docs">

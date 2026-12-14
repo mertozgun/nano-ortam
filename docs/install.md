@@ -1,10 +1,10 @@
 # Install Ortam on Linux
 
-Install Ortam on your server, boot a Debian sandbox called `dev`, and run `whoami` inside it.
+Start a Debian sandbox called `dev` for your agent and run `whoami` inside it.
 
 Use a bare-metal x86-64 server with Ubuntu 24.04, hardware virtualization (KVM), and internet access. Start in an empty directory as a regular user with sudo. Run the steps in one shell.
 
-**Upgrading from 0.16 or earlier?** Export files with the old version first. Version 0.17 needs a fresh store and working directory.
+> **Upgrading from 0.16 or earlier?** Export files with the old version first. Version 0.17 needs a fresh store and working directory.
 
 ## Check the server
 
@@ -63,7 +63,7 @@ The script downloads Debian 13 and verifies its checksum. Expect `base` in the l
 
 Back up the key separately. The default is `~/.nano-ortam/key`. Losing it makes the store unreadable.
 
-## Start a computer
+## Start a sandbox
 
 The first boot can stay silent for tens of seconds. Run `ortam ps` in another shell to check for `starting`.
 

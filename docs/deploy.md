@@ -6,7 +6,7 @@ One bare-metal Linux server is enough to start. Add more when you need room. If 
 
 ## One server
 
-Follow the [installation guide](install.md). Run commands directly on that server. By default, it also holds the only copy of each sandbox's disk.
+Follow the [installation guide](install.md). One Ortam binary handles commands, starts VMs with QEMU and manages storage. Run `ortam up dev` on that server. By default, it holds the only copy of the sandbox’s disk.
 
 ## Work from your laptop
 

@@ -51,8 +51,11 @@ fn seed(dir: &Path, session: &str) -> Result<()> {
                 .args(["-q", "-t", "ed25519", "-C", "ortam", "-N", "", "-f", name]),
         )?;
     }
+    fs::rename(dir.join("host"), dir.join("seed/host"))?;
+    fs::rename(dir.join("client.pub"), dir.join("seed/client.pub"))?;
+    fs::write(dir.join("seed/session"), format!("{session}\n"))?;
     let read = |name: &str| fs::read_to_string(dir.join(name));
-    let client = read("client.pub")?;
+    let client = read("seed/client.pub")?;
     let host = read("host.pub")?;
     fs::write(dir.join("known"), format!("ortam {host}"))?;
     fs::write(
@@ -81,7 +84,7 @@ runcmd:
   - echo {} > /run/ortam-id
   - touch /run/ortam-ready
 ",
-            read("host")?.trim().replace('\n', "\n    "),
+            read("seed/host")?.trim().replace('\n', "\n    "),
             host.trim(),
             client.trim(),
             session

@@ -36,6 +36,19 @@ for request in [
 PY
 session=$("$bin" __connect dev)
 test "$session" = "$("$bin" exec dev -- cat /run/ortam-id)"
+boot_identity() {
+  "$bin" exec "$1" -- sh -ec '
+    cat /etc/machine-id /proc/sys/kernel/random/boot_id /run/ortam-id
+    for key in $(sudo sshd -T | sed -n "s/^hostkey //p"); do
+      if sudo test -f "$key"; then sudo ssh-keygen -lf "$key"; break; fi
+    done
+    cat /proc/sys/kernel/random/uuid'
+}
+"$bin" up independent
+boot_identity dev >"$d/first"
+boot_identity independent >"$d/second"
+paste "$d/first" "$d/second" | awk -F '\t' 'NF != 2 || !$1 || !$2 || $1 == $2 {bad=1} END {exit bad || NR != 5}'
+"$bin" delete independent
 mkdir "$d/unrelated"
 if ORTAM_STORE="$d/unrelated" "$bin" delete dev; then exit 1;fi
 if ORTAM_STORE="$d/unrelated" "$bin" up dev; then exit 1;fi

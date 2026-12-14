@@ -203,7 +203,7 @@ function layout({ file, route, title, description }, body) {
       <a href="/docs/contributing/">Contribute</a>
     </nav>
     <a href="${repo}/releases">Releases</a>
-    <a href="${repo}/blob/main/LICENSE">AGPL-3.0-only</a>
+    <a href="${repo}/blob/main/LICENSE">MIT License</a>
   </footer>
   <dialog aria-label="Search docs"><form method="dialog">
     ${magnifier}

@@ -2,7 +2,15 @@
 
 Our Ryzen 7 7700 ran 96 sandboxes for an hour. They averaged **7.4 simultaneous tasks** because the clients waited between turns. Measure your own mix before choosing a limit, especially if many agents wake or compile together.
 
-These are [v0.17 development trials](https://github.com/mertozgun/nano-ortam/releases/download/v0.17.0/experiments.md). The host had 8 cores, 16 threads, about 62 GiB available to Linux, KVM, and encrypted local NVMe. Each guest had 2 virtual CPUs, 1,536 MiB, and internet access. The trials used several builds. The release includes later changes.
+## First command in a fresh sandbox
+
+On a Helsinki Ryzen 5 3600 with KVM and S3 storage in Nuremberg, a new sandbox took **12.63 s** to return `debian` for `whoami`, down from **20.32 s**. Version 0.18 prepares Debian once when you build `base`.
+
+We timed `ortam up NAME` through `ortam exec NAME -- whoami` from the same laptop. These are medians of [three runs per version](https://github.com/mertozgun/nano-ortam/releases/download/v0.18.0/startup.csv), one at a time, with two virtual CPUs, 1 GiB RAM and guest internet disabled. The timer excludes building and importing `base`. One extra 768 MiB guest was idle during the 0.18 runs. After stopping it, we measured **11.18 s** across three more starts.
+
+## Development workload
+
+The remaining measurements come from [v0.17 development trials](https://github.com/mertozgun/nano-ortam/releases/download/v0.17.0/experiments.md). The host had 8 cores, 16 threads, about 62 GiB available to Linux, KVM, and encrypted local NVMe. Each guest had 2 virtual CPUs, 1,536 MiB, and internet access. The trials used several builds. The release includes later changes.
 
 ## Time to useful work
 

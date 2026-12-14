@@ -31,7 +31,7 @@ A fork copies the whole sandbox, including installed packages and uncommitted ed
 
 If you plan to make more copies later, suspend the original once it’s ready. Ortam can reuse the saved memory each time you fork it. Each running copy still needs its own RAM. [See the timings](performance.md#time-to-useful-work).
 
-A fork with memory also copies secrets, random generator state, and sockets. Programs can run before Linux reseeds its randomness. Use a fresh boot when identities must differ. Remove credentials from the disk too.
+A fork with memory also copies secrets, random generator state, and sockets. Programs can run before Linux reseeds its randomness. Disk copies can share a Linux machine ID and credentials too. For a separate identity, run `ortam up` with a new name and an untouched `base`.
 
 ## Keep the winner
 

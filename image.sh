@@ -25,6 +25,11 @@ trap 'rm -rf "$dir"' EXIT
   cat > user-data <<'GUEST'
 #!/bin/sh
 set -eu
+mount -o remount,init_itable=0 /
+until LC_ALL=C dumpe2fs /dev/vda1 | awk '/^Group [0-9]+:/ {groups++; if (!/ITABLE_ZEROED/) pending++} END {exit !groups || pending}'; do
+  sleep 1
+  sync
+done
 loginctl enable-linger debian
 mkdir -p /etc/systemd/system/ssh.service.d
 cat >/etc/systemd/system/ssh.service.d/ortam.conf <<'UNIT'
@@ -70,7 +75,7 @@ GUEST
   echo "Preparing Debian for Ortam..."
   timeout -k 10 180 "$@" -accel kvm -cpu host -smp 2 -m 1024 -no-reboot -display none \
     -serial file:boot.log -nic user,restrict=on,model=virtio-net-pci \
-    -drive file=disk,format=qcow2,if=virtio -drive file=config.iso,format=raw,if=virtio,readonly=on
+    -drive file=disk,format=qcow2,if=virtio,detect-zeroes=unmap,discard=unmap -drive file=config.iso,format=raw,if=virtio,readonly=on
   grep -q "^ORTAM_PREPARED" boot.log || { tail -30 boot.log >&2; exit 1; }
   chmod 400 disk
   ln -T disk ../debian.qcow2

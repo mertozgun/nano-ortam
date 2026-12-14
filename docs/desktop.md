@@ -20,11 +20,13 @@ Install once. After a fresh boot, run `start` again. The desktop terminal shares
 
 ## Watch or take control
 
-Run `sh desktop.sh studio watch`. Open the URL it prints. Leave the command running. In another terminal, run `sh desktop.sh studio control` and open that URL in a second tab.
+Run `sh desktop.sh studio watch`. Open the local URL it prints and leave the command running. In a second terminal, run `sh desktop.sh studio control` and open that URL in another tab.
 
-Both tabs see the same 1024 × 768 display. The display server ignores input from the watch tab. Control allows keyboard and pointer input, including shell access. Your application decides when the agent stops typing. Two controllers can interfere with each other.
+Both tabs show the same 1024 × 768 display. The control tab lets you type and click, including in the terminal. Pause your agent before taking over.
 
-**Keep both URLs private.** They include passwords. Closing a tab disconnects that viewer. Ctrl+C stops its local listener.
+A trusted teammate with [controller access](deploy.md#work-from-your-laptop) can run `sh desktop.sh studio watch` on their own laptop. **Only the watch tab is read-only.** Your teammate can still use the CLI to run commands or take control.
+
+Keep both URLs private. They include passwords. Closing a tab disconnects that viewer. Ctrl+C stops its local listener.
 
 ## Drive Chromium
 

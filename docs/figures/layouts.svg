@@ -5,9 +5,8 @@
     @media (prefers-color-scheme: dark) {
       svg { --paper:oklch(.252 .008 65); --ink:oklch(.976 .004 65); --soft:oklch(.84 .006 65); --rule:oklch(.405 .008 65); --accent:oklch(.733 .15 40); }
     }
-    text { font: 15px system-ui, sans-serif; fill:var(--ink); }
-    .code { font: 15px ui-monospace, monospace; }
-    @media (max-width: 430px) { text, .code { font-size: 18px; } }
+    text { font: clamp(15px, 28px - 2.75vw, 20px) system-ui, sans-serif; fill:var(--ink); }
+    .code { font-family: ui-monospace, Menlo, Consolas, monospace; }
     .line { fill:none; stroke:var(--rule); }
     .path { fill:none; stroke:var(--soft); stroke-width:1.5; }
     .muted { fill:var(--soft); }
@@ -25,8 +24,8 @@
   <text x="18" y="184">Client</text>
   <path class="path" d="M84 178h44l-6-6m6 6-6 6M242 178h26v-12h57m-57 12v23h57"/>
   <text x="139" y="184">Controller</text>
-  <text x="342" y="172" class="code">Runner A</text>
-  <text x="342" y="207" class="code">Runner B</text>
-  <path d="M180 194v42h47M436 166h19v70h-98m98-35h-19" class="path"/>
+  <text x="334" y="172" class="code">Runner A</text>
+  <text x="334" y="207" class="code">Runner B</text>
+  <path d="M180 194v42h31M442 166h13v70h-78m78-35h-13" class="path"/>
   <text x="292" y="242" class="change" text-anchor="middle">Shared store</text>
 </svg>

@@ -32,7 +32,7 @@
   --line: light-dark(oklch(.869 .006 65), oklch(.36 .008 65));
   --hover: light-dark(oklch(.914 .005 65), oklch(.301 .008 65));
   --accent: light-dark(oklch(.453 .137 40), oklch(.733 .15 40));
-  --gutter: clamp(20px, 5vw, 64px);
+  --gutter: clamp(16px, 5vw, 64px);
   scroll-padding-top: 76px;
   font-synthesis: none;
   -webkit-font-smoothing: antialiased;
@@ -191,6 +191,5 @@ dialog a span { display: block; font-size: .8125rem; color: var(--quiet); }
 }
 @media (max-width: 360px) {
   .version { display: none; }
-  article img[src$=".svg"] { width: calc(100% + var(--gutter) * 2); margin-inline: calc(-1 * var(--gutter)); }
   .brand { margin-inline-end: auto; }
 }

@@ -5,9 +5,8 @@
     @media (prefers-color-scheme: dark) {
       svg { --paper:oklch(.252 .008 65); --ink:oklch(.976 .004 65); --soft:oklch(.84 .006 65); --rule:oklch(.405 .008 65); --green:oklch(.80 .128 150); --accent:oklch(.733 .15 40); }
     }
-    text { font: 15px system-ui, sans-serif; fill:var(--ink); }
-    .code { font: 15px ui-monospace, monospace; }
-    @media (max-width: 430px) { text, .code { font-size: 18px; } }
+    text { font: clamp(15px, 28px - 2.75vw, 20px) system-ui, sans-serif; fill:var(--ink); }
+    .code { font-family: ui-monospace, Menlo, Consolas, monospace; }
     .line { fill:none; stroke:var(--rule); }
     .path { fill:none; stroke:var(--soft); stroke-width:1.5; }
     .muted { fill:var(--soft); }
@@ -17,7 +16,7 @@
   <rect x=".5" y=".5" width="479" height="225" fill="var(--paper)" stroke="var(--rule)"/>
   <text x="20" y="30" class="muted">Compute</text>
   <path class="line" d="M20 46h440M20 89h110M356 89h104"/>
-  <path class="path" d="M136 61l7 7-7 7m1-7h-16M343 68h16l-7-7m7 7-7 7"/>
+  <path class="path" d="M144 61l7 7-7 7m1-7h-15M332 68h16l-7-7m7 7-7 7"/>
   <text x="20" y="74" class="code">Runner A</text>
   <text x="240" y="74" text-anchor="middle">Verify A is off</text>
   <text x="459" y="74" text-anchor="end" class="code">Runner B</text>

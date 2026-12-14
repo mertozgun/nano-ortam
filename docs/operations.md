@@ -34,6 +34,8 @@ If startup status couldn't be published, the guest may still be active while the
 
 ## If the runner is lost
 
+Host loss doesn't release a running computer's claim on its disk.
+
 ![The old runner loses contact while holding a claim. Isolate it before using the same stored computer on a replacement runner. Only the confirmed disk survives.](figures/recovery.svg)
 
 1. **Power off the old runner and prevent it from restarting.** Verify that it cannot execute or write. Losing SSH access or waiting for a timeout is insufficient. If you can't verify isolation, stop here.

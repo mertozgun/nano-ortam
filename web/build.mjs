@@ -71,14 +71,20 @@ for (const page of book.values()) {
     if (t.type === 'html') throw Error(page.file + ' contains raw HTML')
     if (t.type === 'link' || t.type === 'image') t.href = resolveLink(page, t.href, t.type === 'image')
   })
+  page.sections = []
   let section
   for (const token of page.tokens) {
     if (token.type === 'heading') {
-      section = { page: page.title, heading: token.text, url: page.route + (token.depth === 1 ? '' : '#' + token.id), text: '' }
-      search.push(section)
+      section = { page: page.title, heading: token.text, url: page.route + (token.depth === 1 ? '' : '#' + token.id), text: '', terms: [] }
+      page.sections.push(section)
     } else {
       section.text += token.raw
-      if (token.lang === 'text') section.commands = token.text.match(/^ortam [a-z]+/gm)
+      if (token.lang === 'text') section.terms.push(...(token.text.match(/^ortam [a-z]+/gm) ?? []))
+      if (token.type === 'table') {
+        for (const [name] of token.rows) {
+          for (const t of name.tokens) if (t.type === 'codespan') section.terms.push(t.text.toLowerCase())
+        }
+      }
     }
   }
 }
@@ -128,6 +134,8 @@ function home({ tokens }) {
   }
   const example = tokens.findIndex(t => t.type === 'heading' && t.depth === 2)
   if (example <= i) throw Error('Start the README example with a second-level heading')
+  const tasks = tokens.findIndex((t, i) => i > example && t.type === 'heading' && t.depth === 2)
+  if (tasks < 0) throw Error('Follow the README example with links to the guides')
   const choices = actions.filter(t => t.type === 'link' && t.href !== origin)
   return `<main id="main" class="home">
     <article>
@@ -136,7 +144,8 @@ function home({ tokens }) {
         <nav class="actions">${links(choices.map(t => ({ label: t.text, href: t.href })))}</nav>
         ${marked.parser(tokens.slice(i + 1, example))}
       </div>
-      <div class="example">${marked.parser(tokens.slice(example))}</div>
+      <div class="example">${marked.parser(tokens.slice(example, tasks))}</div>
+      <section class="tasks">${marked.parser(tokens.slice(tasks))}</section>
     </article>
   </main>`
 }
@@ -238,6 +247,7 @@ for (const { label, href } of [{ href: '/', label: 'Ortam' }, ...navigation]) {
     continue
   }
   const page = [...book.values()].find(p => p.route === href)
+  search.push(...page.sections)
   agentIndex.push(`- [${label}](${origin}/${page.file}): ${page.description}`)
 }
 output('llms.txt', agentIndex.join('\n') + '\n')

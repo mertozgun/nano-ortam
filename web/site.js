@@ -7,20 +7,21 @@ let sections
 function search() {
   const query = input.value.toLowerCase().trim()
   const words = query.split(/\s+/)
-  const matches = sections.filter(({ page, heading, text }) => {
+  const matches = sections.filter(({ page, heading, text, url }) => {
+    if (!query) return url.startsWith('/docs/') && !url.includes('#')
     const source = (page + ' ' + heading + ' ' + text).toLowerCase()
     return words.every(word => source.includes(word))
   })
-  function score({ heading, text, commands }) {
-    if (commands?.includes(query)) return 4
+  function score({ heading, text, terms }) {
+    if (terms?.includes(query)) return 4
     if (heading.toLowerCase().includes(query)) return 3
     if (text.toLowerCase().includes('\n' + query)) return 2
     return text.toLowerCase().includes(query) ? 1 : 0
   }
-  matches.sort((a, b) => score(b) - score(a))
+  if (query) matches.sort((a, b) => score(b) - score(a))
   results.replaceChildren()
   results.scrollTop = 0
-  for (const { page, heading, url } of matches.slice(0, 10)) {
+  for (const { page, heading, url } of query ? matches.slice(0, 10) : matches) {
     const a = document.createElement('a')
     a.href = url
     a.textContent = heading
@@ -58,7 +59,7 @@ find.hidden = false
 find.onclick = openSearch
 input.oninput = () => sections && search()
 dialog.onkeydown = event => {
-  if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return
+  if (event.isComposing || !['ArrowDown', 'ArrowUp'].includes(event.key)) return
   const items = [input, ...results.children]
   const index = items.indexOf(event.target)
   if (index < 0) return
@@ -123,10 +124,11 @@ if (handoff && navigator.clipboard?.write && window.ClipboardItem) {
   }
 }
 
-for (const code of document.querySelectorAll('pre code:is(.language-sh,.language-python)')) {
+for (const code of document.querySelectorAll('pre code:is(.language-sh,.language-python), .tasks li code')) {
   const button = document.createElement('button')
   button.className = 'copy'
-  button.setAttribute('aria-label', 'Copy code')
+  const label = code.closest('.tasks') ? 'Copy ' + code.textContent : 'Copy code'
+  button.setAttribute('aria-label', label)
   button.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="1"/><path d="M3 11H2V2h9v1"/></svg>'
   button.onclick = async () => {
     if (button.ariaDisabled === 'true') return
@@ -140,10 +142,10 @@ for (const code of document.querySelectorAll('pre code:is(.language-sh,.language
     }
     setTimeout(() => {
       button.ariaDisabled = 'false'
-      button.setAttribute('aria-label', 'Copy code')
+      button.setAttribute('aria-label', label)
     }, 1400)
   }
-  code.parentElement.prepend(button)
+  code.before(button)
 }
 
 const outline = [...document.querySelectorAll('.contents a')]

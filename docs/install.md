@@ -1,20 +1,14 @@
 # Install Ortam on Linux
 
-Pick a fresh server and give your agent its name. For a first run, one bare-metal x86-64 server with Ubuntu 24.04, KVM and internet access is enough.
+Give your agent SSH and sudo access to a fresh bare-metal server with x86-64, Ubuntu 24.04, KVM and internet access.
 
-Your agent needs shell access and sudo. Give it this task.
+> Install Ortam with local storage. Stop if you find an existing installation or store. Start `dev`, show me `ortam exec dev -- whoami` and leave it running.
 
-> Install Ortam on this server with local storage. Stop if you find an existing installation or store. Start `dev` and show me the output of `ortam exec dev -- whoami`. Leave the sandbox running.
-
-Expect `debian`. Run `ortam exec dev` on the server to join your agent.
-
-**Need to survive a server loss?** Choose [a volume or S3](storage.md) instead of local storage before the first import.
+If you need to survive losing the server, choose [a volume or S3](storage.md) before you start.
 
 ## Check the server
 
-Start in an empty directory as a regular user with sudo. Run the steps in one shell.
-
-Before installing, stop if `command -v ortam` prints a path, `~/.nano-ortam` exists or the account has [Ortam settings](commands.md#configuration) pointing to another store or controller.
+Use one shell in an empty directory as a regular user with sudo. Stop if `command -v ortam` prints a path, `~/.nano-ortam` exists or [Ortam settings](commands.md#configuration) point to another store or controller.
 
 Upgrading from 0.16 or earlier? Export files with the old version first. Version 0.17 needs a fresh store and working directory.
 
@@ -82,6 +76,6 @@ ortam up dev
 ortam exec dev -- whoami
 ```
 
-Once `whoami` returns `debian`, [fork a web server](fork.md) or [connect from your laptop](deploy.md#work-from-your-laptop).
+Expect `debian`. Run `ortam exec dev` to join your agent, [fork a web server](fork.md) or [connect from your laptop](deploy.md#work-from-your-laptop).
 
 If `up` reports a missing file on first use, check that `ortam ls` shows `base` in the same shell. Check the [storage settings](commands.md#configuration) before importing again.

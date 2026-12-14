@@ -26,7 +26,12 @@ trap 'rm -rf "$dir"' EXIT
 #!/bin/sh
 set -eu
 mount -o remount,init_itable=0 /
-until LC_ALL=C dumpe2fs /dev/vda1 | awk '/^Group [0-9]+:/ {groups++; if (!/ITABLE_ZEROED/) pending++} END {exit !groups || pending}'; do
+while :; do
+  tables=$(LC_ALL=C dumpe2fs /dev/vda1)
+  printf '%s\n' "$tables" | awk '
+    /^Group [0-9]+:/ { groups++; if (!/ITABLE_ZEROED/) pending++ }
+    END { exit !groups || pending }
+  ' && break
   sleep 1
   sync
 done

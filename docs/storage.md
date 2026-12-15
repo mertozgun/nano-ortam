@@ -60,7 +60,7 @@ A successful command can leave bytes in Linux buffers. For data that must surviv
 
 ## Reclaim space
 
-Before using [request keys](commands.md#give-each-user-a-computer), upgrade every controller and runner to v0.20 or later. Older binaries cannot read copies made with a request key. Use one store throughout a request.
+Before using [request keys](commands.md#give-each-user-a-computer), upgrade every controller and runner to v0.21 or later. Older binaries cannot read copies made with a request key. Use one store throughout a request.
 
 Deleting a computer retires its ID. Superseded records and blocks can accumulate. `pack` makes a fresh store containing retained computers and their referenced data.
 

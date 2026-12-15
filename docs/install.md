@@ -35,11 +35,11 @@ Continue when you see `KVM ready`. If `/dev/kvm` is missing, check the firmwareâ
 
 ## Download the release
 
-Download [v0.18.0](https://github.com/mertozgun/nano-ortam/releases/tag/v0.18.0) and check the files.
+Download [the latest release](https://github.com/mertozgun/nano-ortam/releases/latest) and check the files.
 
 ```sh
 asset=ortam-linux-x86_64
-url=https://github.com/mertozgun/nano-ortam/releases/download/v0.18.0
+url=https://github.com/mertozgun/nano-ortam/releases/latest/download
 curl -fsSLO "$url/{$asset,image.sh,desktop.sh,SHA256SUMS}"
 shasum -a 256 -c SHA256SUMS --ignore-missing
 ```
@@ -53,7 +53,7 @@ export PATH="$HOME/.local/bin:$PATH"
 ortam --version
 ```
 
-Expect `ortam 0.18.0`. Keep `~/.local/bin` on your `PATH` in new shells. Save `desktop.sh` if you want a [graphical desktop](desktop.md).
+Check that the version matches the release you downloaded. Keep `~/.local/bin` on your `PATH` in new shells. Save `desktop.sh` if you want a [graphical desktop](desktop.md).
 
 ## Import Debian once
 
@@ -88,7 +88,7 @@ Missing file on first startup? Check `ortam ls` for `base` and verify your [stor
 
 Updating the binary alone keeps the old startup time. Existing sandboxes keep their disks when you replace `base`.
 
-1. Upgrade the client, controller and every runner to 0.18. Pause new sandbox creation. Work on a runner with direct access to the store.
+1. Upgrade the client, controller and every runner to the same current release. Pause new sandbox creation. Work on a runner with direct access to the store.
 2. Run the new `sh image.sh` in an empty directory, then `ortam import prepared debian.qcow2`. Use unused names for `prepared` and `old-base`.
 3. Check that `ortam inspect base` shows `stopped`. Run `ortam save base old-base` and verify the copy with `ortam inspect old-base`.
 4. Replace `ID` with the ID of `base` from step 3. Run `ortam delete base@ID`, then `ortam save prepared base`. If the save fails and `base` is missing, run `ortam save old-base base`.

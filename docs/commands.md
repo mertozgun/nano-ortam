@@ -1,8 +1,12 @@
 # CLI and configuration
 
-This reference covers the v0.20.0 candidate. `save --request` requires v0.20.0. Run `ortam --version` to check your version and `ortam --help` for command syntax.
+This reference covers the v0.21.0 candidate. Run `ortam --version` to check your version and `ortam --help` for command syntax.
 
 In `ortam up NAME`, replace `NAME` with a name you choose, like `dev`. Use 1–128 lowercase ASCII letters, digits, dots, underscores, or hyphens. Names can't start with a dot or hyphen. To address an existing computer, you can pin its identity with `NAME@ID`. Creation targets take a new name.
+
+## Call from an app
+
+Use `ortam api OPERATION < request.json` or run `ortam serve TOKEN_FILE [PORT]` for loopback HTTP. Both use the same [requests and replies](api.md).
 
 ## Start and stop
 
@@ -47,7 +51,7 @@ ortam inspect NAME [--live]
 
 `--live` adds a `live` field. For a claimed computer it checks only the recorded runner. The value is `running`, `starting`, `unconfirmed`, `stopping`, or `unsaved`. If Ortam cannot verify the runner, the value is `unknown`. Stopped and suspended computers return `null`.
 
-With `--live`, a missing name or a mismatched ID gives a nonzero exit status and an object with `name` and `error` (`missing` or `replaced`). Other failures can leave stdout empty.
+A missing name or a mismatched ID gives a nonzero exit status and an object with `name` and `error` (`missing` or `replaced`). Other failures can leave stdout empty.
 
 ## Work in a running computer
 

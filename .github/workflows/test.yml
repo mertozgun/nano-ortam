@@ -36,6 +36,8 @@ jobs:
           wait "$fleet" || result=1
           wait "$local" || result=1
           exit "$result"
+      - name: Exercise local and HTTP requests on KVM
+        run: PATH="$PWD/target/release:$PATH" IMAGE=debian.qcow2 node --test http/test.mjs
       - name: Run the published install and fork examples
         working-directory: web
         run: |

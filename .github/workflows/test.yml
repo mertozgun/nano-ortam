@@ -52,3 +52,22 @@ jobs:
         run: |
           npm ci
           npm test
+      - name: Install this build on Ubuntu with a disposable S3 store
+        run: |
+          python3 -m venv "$RUNNER_TEMP/s3"
+          "$RUNNER_TEMP/s3/bin/pip" install -q 'moto[server]==5.2.7'
+          "$RUNNER_TEMP/s3/bin/moto_server" -p 9090 >"$RUNNER_TEMP/s3.log" 2>&1 &
+          trap 'kill "$!"' EXIT
+          export AWS_ENDPOINT_URL_S3=http://127.0.0.1:9090 AWS_REGION=us-east-1
+          export AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test
+          curl -fsS --retry 4 --retry-connrefused -X PUT "$AWS_ENDPOINT_URL_S3/my-bucket"
+          cp target/release/ortam ortam-linux-x86_64
+          ./ortam-linux-x86_64 install s3://my-bucket/ortam
+          export PATH="$HOME/.local/bin:$PATH"
+          ortam up dev
+          sha256sum ~/.nano-ortam/{token,key} > "$RUNNER_TEMP/before"
+          ./ortam-linux-x86_64 install s3://my-bucket/ortam
+          sha256sum -c "$RUNNER_TEMP/before"
+          test "$(ortam exec dev -- whoami)" = debian
+          ortam stop dev
+          sudo systemctl stop ortam-api

@@ -21,7 +21,7 @@ pub const HELP: &str =
     "ortam up NAME [--new] [--memory MiB] [--cpus N] [--internet | --offline] [--json]
 ortam exec NAME [--tty] -- COMMAND ... | exec NAME
 ortam read NAME PATH | write NAME PATH < FILE
-ortam preview NAME PORT
+ortam preview NAME PORT | desktop NAME watch|control
 ortam ps | inspect NAME [--live] | delete NAME[@ID] ...
 ortam save NAME[@ID] COPY [--json] | stop NAME
 ortam save NAME@ID COPY --request KEY [--json]
@@ -29,7 +29,8 @@ ortam suspend NAME | recover NAME TOKEN
 ortam fork NAME [--internet | --offline] CHILD ... [--json]
 ortam run NAME [--discard] [--internet | --offline] -- COMMAND ...
 ortam ls | import NAME IMAGE.qcow2 | pack NEW_DIRECTORY
-ortam api OPERATION < request.json | serve TOKEN_FILE [PORT]";
+ortam api OPERATION < request.json | serve TOKEN_FILE [PORT]
+ortam install s3://BUCKET/PREFIX";
 
 #[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub enum Status {

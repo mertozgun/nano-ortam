@@ -14,7 +14,7 @@ if (!Object.hasOwn(arity, action) || !arity[action].includes(args.length) || arg
   preview PIN            Serve the last successful output.
 
 Open a terminal with ortam exec PIN. After desktop setup, run
-sh desktop.sh PIN watch or sh desktop.sh PIN control in a separate terminal.`)
+ortam desktop PIN watch or ortam desktop PIN control in a separate terminal.`)
   process.exit(action === "--help" ? 0 : 2)
 }
 

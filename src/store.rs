@@ -216,8 +216,8 @@ impl Store {
         }
         if let Ok(expected) = env::var("ORTAM_FLEET_STORE") {
             ensure!(
-                expected == store.identity()?,
-                "runner uses a different store"
+                expected == crate::fleet::member_store(&store.identity()?),
+                "runner uses a different store or Ortam version"
             );
         }
         Ok(store)

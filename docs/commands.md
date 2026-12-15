@@ -4,6 +4,10 @@ Run `ortam --version` to check your version and `ortam --help` for command synta
 
 In `ortam up NAME`, replace `NAME` with a name you choose, like `dev`. Use 1–128 lowercase ASCII letters, digits, dots, underscores, or hyphens. Names can't start with a dot or hyphen. To address an existing computer, you can pin its identity with `NAME@ID`. Creation targets take a new name.
 
+## Install or upgrade
+
+Run `./ortam-linux-x86_64 install s3://BUCKET/PREFIX` with the [storage settings](storage.md#use-s3). Use the same command for a [planned upgrade](deploy.md#upgrade-or-change-the-pool).
+
 ## Call from an app
 
 Use `ortam api OPERATION < request.json` or run `ortam serve TOKEN_FILE [PORT]` for loopback HTTP. Both use the same [requests and replies](api.md).
@@ -61,6 +65,7 @@ ortam exec NAME [--tty] -- COMMAND ...
 ortam read NAME PATH
 ortam write NAME PATH < FILE
 ortam preview NAME PORT
+ortam desktop NAME watch|control|install|start|screen
 ```
 
 With no command, `exec` joins tmux or opens a temporary shell. `--tty` requests a terminal for a command when stdin is a terminal. Otherwise stdin carries bytes.
@@ -119,7 +124,7 @@ ortam recover NAME TOKEN
 ortam pack NEW_DIRECTORY
 ```
 
-- `import` creates a stopped computer from a compatible image. Use the [verified Debian image](install.md#import-debian-once) for `base`.
+- `import` creates a stopped computer from a compatible image. Use the [prepared Debian image](install.md) for `base`.
 - `recover` gives up execution state and returns to a confirmed disk. **[Isolate the old writer first](operations.md).**
 - `pack` copies retained data to a new directory. [Stop all writers first](storage.md#reclaim-space).
 
@@ -127,7 +132,7 @@ Run `import` and `pack` on a host with direct storage access and no pool configu
 
 ## Configuration
 
-Set these in the environment where Ortam runs. Remote hosts need these values in noninteractive SSH sessions. Leave the variables unset for [one local host](install.md).
+The [installer](install.md) records settings for the server account. The table also covers direct use of the downloaded binary.
 
 | Variable | Use |
 | --- | --- |
@@ -135,10 +140,10 @@ Set these in the environment where Ortam runs. Remote hosts need these values in
 | `ORTAM_STORE` | Filesystem path or `s3://bucket/prefix`. Defaults to `$ORTAM_HOME/store`. |
 | `ORTAM_KEY_FILE` | Path to the encryption key. Defaults to `$ORTAM_HOME/key`. Override both store and key together. |
 | `ORTAM_CONTROLLER` | SSH destination on the client. |
-| `ORTAM_POOL` | Comma-separated runner aliases on a controller. |
+| `ORTAM_POOL` | Comma-separated SSH aliases on the first server. A dot means this host. |
 | `ORTAM_PREVIEW_PATH` | Suffix appended to the printed preview URL. The desktop helper uses it. |
 | `AWS_ENDPOINT_URL_S3`, `AWS_REGION` | S3 endpoint and signing region. Use HTTPS. HTTP works only on localhost or `127.0.0.1`. |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | Credentials for [S3 storage](storage.md#use-s3). |
 | `AWS_SESSION_TOKEN` | Temporary S3 session token. Live computers reject it. |
 
-The controller supplies `ORTAM_RUNNER` and `ORTAM_FLEET_STORE` internally. Leave both unset. `desktop.sh` uses `BIN` to override the path to `ortam`.
+Set `ORTAM_RUNNER` when [installing a second server](deploy.md#add-a-second-server) or [draining it after host loss](storage.md#replace-a-server). Ortam supplies the runner identity and `ORTAM_FLEET_STORE` for each request.

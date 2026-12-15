@@ -9,9 +9,9 @@ On your backend, connect to the [Ortam HTTP API](api.md#call-the-same-api-over-h
 With Node 24, install the client in your project. It uses the built-in `fetch` and has no runtime dependencies.
 
 ```sh
-npm install https://github.com/mertozgun/nano-ortam/releases/download/v0.22.0/ortam-0.22.0.tgz
+npm install https://github.com/mertozgun/nano-ortam/releases/download/v0.23.0/ortam-0.23.0.tgz
 export ORTAM_ENDPOINT=http://127.0.0.1:7744
-export ORTAM_TOKEN_FILE="$token"
+export ORTAM_TOKEN_FILE="$HOME/.nano-ortam/token"
 ```
 
 Save this as `start.mjs` and run `node start.mjs`. Start with a free name and the [stopped base image](install.md).
@@ -55,7 +55,7 @@ An `OrtamError` with `reason === "busy"` means the request didn't start. A lost 
 
 ## Try two implementations
 
-The package includes a [Python playground](https://github.com/mertozgun/nano-ortam/blob/v0.22.0/sdk/playground.mjs). Each successful run updates a page you can preview. Try these in the same project with two unused names.
+The package includes a [Python playground](https://github.com/mertozgun/nano-ortam/blob/v0.23.0/sdk/playground.mjs). Each successful run updates a page you can preview. Try these in the same project with two unused names.
 
 ```sh
 play() { node node_modules/ortam/playground.mjs "$@"; }

@@ -31,15 +31,9 @@ For a real enrollment, store the course ID, destination name and request key **b
 
 ## Call the same API over HTTP
 
-Use this when the app runs elsewhere. On the controller, create a private token file once and keep it for restarts.
+The [installer](install.md) starts `ortam-api` on the first server. It listens on `127.0.0.1:7744`. The token is in `~/.nano-ortam/token`. Keep it on your backend. For a remote app, use a private connection such as an SSH tunnel.
 
-```sh
-token=$(mktemp)
-openssl rand -hex 32 > "$token"
-ortam serve "$token"
-```
-
-The listener binds to `127.0.0.1:7744`. Pass a port after the file to change it. Use a private SSH tunnel for a remote backend. **Anyone with the token and access to the listener controls every computer in this deployment.** Keep it out of browsers and guests. This API assumes one trusted team.
+**Anyone with the token and access to the listener controls every computer in this deployment.** Keep it out of browsers and guests. This API assumes one trusted team.
 
 Send the same JSON object to `POST /<operation>` with `Authorization: Bearer <token>`, `Content-Type: application/json` and a content length. For a working Rust client, see `examples/notebook.rs` in the repository.
 

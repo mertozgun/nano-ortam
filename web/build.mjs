@@ -55,7 +55,7 @@ function resolveLink(page, href, image) {
     files.add('../' + file)
     return '/' + file
   }
-  if (file === 'LICENSE' || /^src\/\w+\.rs$/.test(file)) {
+  if (file === 'LICENSE' || file === 'install.sh' || /^src\/\w+\.rs$/.test(file)) {
     read('../' + file)
     return `${repo}/blob/main/${file}`
   }

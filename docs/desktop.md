@@ -1,34 +1,33 @@
 # Open a desktop
 
-Want to see what your agent typed before it hits Submit? Open its desktop in your browser. You can watch without sending input or take over the keyboard and mouse.
+Run `ortam desktop studio watch` on [your laptop](deploy.md#work-from-your-laptop) to see the desktop of a running computer called `studio`. Open the local URL it prints and leave the command running. The watch tab can't send keystrokes or clicks.
 
-Ask your agent to start the display and open the app there. Run the viewer on your own laptop. Keep its private URL out of the chat.
-
-If you just want to try the app, [open a preview](access.md#preview-an-app) in your own browser. You can skip the desktop setup.
+Ask your agent to open its app on display `:99`. If you just want to try a web app in your own browser, [open a preview](access.md#preview-an-app).
 
 ![Chromium and a terminal on the same Ortam desktop. The reviewer has typed a note without submitting it.](figures/desktop.png)
 
 ## Start a display
 
-Use [your laptop as the client](deploy.md#work-from-your-laptop). Keep the verified `desktop.sh` from the [release](install.md#download-the-release) there. Set `ORTAM_CONTROLLER` in each terminal. The desktop runs on the Linux server. Only the viewer runs in your browser.
-
-This example gives the sandbox 2 GiB of RAM and internet access to install packages.
+For a new computer, give it internet access to install the desktop packages. This example gives it 2 GiB of RAM for Chromium.
 
 ```sh
 ortam up studio --internet --memory 2048
-sh desktop.sh studio install
-sh desktop.sh studio start
+ortam desktop studio watch
 ```
 
-Install once. After a fresh boot, run `start` again. The desktop terminal shares the `main` tmux session with `ortam exec studio`.
+Both `watch` and `control` install missing packages and start the display if needed. After installation, the desktop works offline. The terminal on the desktop shares the `main` tmux session with `ortam exec studio`.
+
+To prepare a computer without opening a viewer, run `ortam desktop studio install` for packages only or `ortam desktop studio start` to start the display too.
 
 ## Watch or take control
 
-Run `sh desktop.sh studio watch`. Open the local URL it prints and leave the command running. In a second terminal, run `sh desktop.sh studio control` and open that URL in another tab.
+Pause your agent before taking over. In a second terminal with the same controller settings, run the following command and open the URL in another tab.
 
-Both tabs show the same 1024 × 768 display. The control tab lets you type and click, including in the terminal. Pause your agent before taking over.
+```sh
+ortam desktop studio control
+```
 
-A trusted teammate with [controller access](deploy.md#work-from-your-laptop) can run `sh desktop.sh studio watch` on their own laptop. **Only the watch tab is read-only.** Your teammate can still use the CLI to run commands or take control.
+Both tabs show the same 1024 × 768 display. The control tab lets you type and click, including in the terminal. **Only the watch tab is read-only.** A teammate with controller access can still use the CLI to run commands or take control.
 
 Keep both URLs private. They include passwords. Closing a tab disconnects that viewer. Ctrl+C stops its local listener.
 
@@ -69,9 +68,11 @@ Type a note in the control tab. Check that the watch tab sees it. Run `ortam sus
 
 ## Capture the screen
 
+With the display running, capture a screenshot or send an action and save the result.
+
 ```sh
-sh desktop.sh studio screen > screen.png
-sh desktop.sh studio key Return > after.png
+ortam desktop studio screen > screen.png
+ortam desktop studio key Return > after.png
 ```
 
 The second command sends a key to the focused window through xdotool. A screenshot can arrive before an app repaints. Check the result before the next action.

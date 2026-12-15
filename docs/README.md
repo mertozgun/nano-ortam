@@ -20,8 +20,8 @@ We’ll call your first sandbox `dev`. Follow the steps yourself, or open the [i
 
 ## Run Ortam
 
-- [Choose a layout](deploy.md) for one server or a pool.
-- [Set up storage](storage.md) on local disk, a separate volume, or S3.
+- [Maintain your server](deploy.md) or add capacity.
+- [Set up S3](storage.md) and back up your key.
 - [Recover a sandbox](operations.md) after a failed shutdown or a lost server.
 - [Plan server capacity](performance.md) with measurements from 96 sandboxes on one server.
 

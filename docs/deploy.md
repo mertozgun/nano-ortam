@@ -1,58 +1,65 @@
-# Choose a layout
+# Run one server or a pool
 
-Start with one bare-metal Linux server. You can run commands there or control it from your laptop. If you want to move a sandbox after a server fails, [store its disk separately](storage.md) from the start.
+Keep one server until you need more capacity. That server runs computers and accepts requests from your app. With a second server it also decides where to start each computer. Both servers use the same S3 store.
 
-![One host can run Ortam and keep the store. A remote client connects by SSH. In a pool the controller and each runner use the same independent store.](figures/layouts.svg)
-
-## One server
-
-Follow the [installation guide](install.md). One Ortam binary handles commands, starts VMs with QEMU and manages storage. Run `ortam up dev` on that server. By default, it holds the only copy of the sandbox’s disk.
+![One server handles the API and runs computers. A second server can run more computers over SSH. Both use the same store.](figures/layouts.svg)
 
 ## Work from your laptop
 
-Install Ortam and import Debian on the server. Your laptop only needs SSH and the matching [Ortam binary](https://github.com/mertozgun/nano-ortam/releases/latest). Check its checksum against `SHA256SUMS` and put it on your `PATH` as `ortam`. Use a verified SSH alias for the server, here `box`.
+Run `ortam --version` on the first server. Install the matching [client binary](https://github.com/mertozgun/nano-ortam/releases) on your laptop as `ortam`. Verify its checksum against `SHA256SUMS`. Set up a trusted SSH alias for the first server, here `box`.
 
 ```sh
-ssh box 'ortam --version'
 export ORTAM_CONTROLLER=box
 ortam ls
-ortam up dev
 ortam exec dev -- whoami
 ```
 
-You should see `base` in the list and `debian` from the sandbox. Commands now run on the server, but `ortam preview` gives you a URL you can open on your laptop. Run `unset ORTAM_CONTROLLER` to switch back to local use.
+You'll see `base`, `dev` and then `debian`. Keep that terminal for [previews](access.md#preview-an-app) or [desktop access](desktop.md). SSH must work without prompts.
 
-SSH must work without prompts. If `ssh box 'ortam --version'` can't find the binary, put `export PATH="$HOME/.local/bin:$PATH"` near the top of the server account’s `~/.bashrc`, before Ubuntu's early return for noninteractive shells. Run the version check again.
+## Before maintenance
 
-For frequent commands, [reuse SSH connections](https://man.openbsd.org/ssh_config#ControlMaster) with a private control socket per destination.
-
-## A pool of servers
-
-A **runner** hosts VMs. A **controller** reads the store and routes commands to runners over SSH. It's the same Ortam binary in both roles. Use one version everywhere.
-
-1. [Configure a shared store and key](storage.md) on the controller and every runner. Give each a private working directory (`ORTAM_HOME`). Set the variables in their noninteractive SSH environments. Check that the volume is mounted before starting Ortam.
-2. On each runner, install QEMU. Leave `ORTAM_CONTROLLER` and `ORTAM_POOL` unset. [Import Debian](install.md#import-debian-once) on one runner only.
-3. On the controller, configure SSH aliases `a` and `b` for the runners. The controller must be able to sign in to each runner on its own, without prompts. Ortam disables SSH agent forwarding. Leave `ORTAM_CONTROLLER` unset. Set `ORTAM_POOL=a,b` in the environment the controller uses over SSH.
-4. On your computer, use the controller's SSH alias. Pick two unused names. The first `ortam ps` checks every runner. If any runner is unreachable, the example stops before creating either copy.
+Schedule downtime for a release or layout change. Pause clients, finish jobs and record the IDs of computers you care about with `ortam inspect NAME`. On the first server, stop the API and suspend or stop every computer.
 
 ```sh
-export ORTAM_CONTROLLER=controller
-ortam ls &&
-ortam ps &&
-ortam fork base left right &&
-ortam ps &&
-ortam inspect left &&
-ortam exec right -- whoami
+sudo systemctl stop ortam-api
+ortam suspend dev
+ortam ps
 ```
 
-Expect two running copies and `debian`. Check the `runner` field in `inspect`. Both copies may land on the same host. Retire this test pair with `ortam delete left right`.
+Continue only if `ps` succeeds and prints nothing. Stop clients separately. Short-lived `run` jobs don't appear in `ps`. If a server is missing, [isolate it and recover its computers](operations.md#if-the-runner-is-lost) first.
 
-A replacement controller needs the same store, key, and runner aliases. Keep aliases stable while a runner owns a computer. If the runner disappears, [check ownership before recovery](operations.md).
+## Add a second server
+
+Use the same verified Linux binary on both servers. If you need another copy, match `ortam --version` on the first server to the [release](https://github.com/mertozgun/nano-ortam/releases) and verify its checksum. Give it its own S3 credentials for the same prefix. Provision a private copy of the first server's encryption key at `$HOME/store-key` using your normal secret manager. Both servers must be trusted with all computers.
+
+On the **second server**, install it as a runner called `second`. It won't start another API.
+
+```sh
+ORTAM_RUNNER=second ORTAM_KEY_FILE="$HOME/store-key" \
+  ./ortam-linux-x86_64 install s3://my-bucket/ortam
+```
+
+On the **first server**, configure and verify a noninteractive SSH alias named `second` for that account. The API needs the same SSH access without an interactive agent. Use the first server's original release file. Replace `ID` with the ID you recorded for `dev`.
+
+```sh
+ssh -o BatchMode=yes second hostname
+ORTAM_POOL=.,second ./ortam-linux-x86_64 install s3://my-bucket/ortam
+ortam up dev@ID
+ortam inspect dev@ID --live
+```
+
+The dot means the first server also runs computers. Check the original ID and `live: running`. Your app keeps its endpoint and token. The first server remains a single point of failure for requests. Placement samples configured memory. It doesn't reserve capacity.
+
+## Upgrade or change the pool
+
+After [pausing work](#before-maintenance), run the [install command](install.md#install-on-the-server) from the new release on each runner, then on the first server. Use the same prefix. Ortam remembers each host's role and settings. If a step fails, keep clients paused, correct the problem and repeat. Check `ortam ps` and start a computer before reopening access.
+
+To change membership, set `ORTAM_POOL` on the first server to the full comma-separated list starting with `.`. To return to one server, prefix its install command with `ORTAM_POOL=`. Retire removed hosts and revoke their storage credentials separately.
+
+## Move a manual installation
+
+For a computer already in S3, pause work and stop all computers on the old installation. Record their IDs and back up the encryption key. Disable the old API and prevent the old hosts from starting work again. On a fresh server, [download the new release](install.md#download-the-release). Set the original S3 variables and `ORTAM_KEY_FILE` to your backup path. Run the new installer against the original prefix with a stopped `base`. Check the IDs and files before switching clients. A local directory needs a separate [store copy](storage.md#reclaim-space).
 
 ## Match the runners
 
-Keep CPU architectures in separate stores. Match the controller to the runners so it can recover a disk. Clients can use a different architecture. Match host OS, CPU features, acceleration, and QEMU version for suspended computers. Ortam checks a saved hardware profile before restoring memory. Test a wake on the replacement hardware before retiring a runner. Stop computers cleanly before incompatible upgrades.
-
-Placement samples reachable runners and compares configured RAM. It doesn't reserve capacity or track real memory pressure. Allow space for bursts, working disks, temporary files, and the S3 cache. Each preview connection uses an SSH channel per hop. [Size the pool from measurements](performance.md).
-
-Use a single trust domain. Operators with the shared key can read the stored state. Encrypt runner disks too. Working files and memory can be plaintext.
+Suspended computers need compatible CPU features, QEMU, acceleration and host OS. Match the CPU architecture across the store. Before an incompatible upgrade, use `ortam stop` to keep files and end processes. [Disk recovery](operations.md) gives up suspended execution.

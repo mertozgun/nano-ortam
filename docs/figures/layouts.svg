@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="480" height="264" viewBox="0 0 480 264" role="img">
-  <title>Run locally, over SSH, or with a pool of runners</title>
+  <title>One server or two servers with shared storage</title>
   <style>
     svg { --paper:#fff; --ink:#17191c; --soft:#555960; --rule:#dddfe2; }
     @media (prefers-color-scheme: dark) {
@@ -13,19 +13,17 @@
     .change { font-weight:600; }
   </style>
   <rect rx="8" x=".5" y=".5" width="479" height="263" fill="var(--paper)" stroke="var(--rule)"/>
-  <path class="line" d="M17 74h446M17 148h446"/>
-  <path class="path" d="M175 17h284v40H175zM175 91h284v40H175z"/>
-  <text x="18" y="43">On this host</text>
-  <text x="318" y="43" text-anchor="middle" class="code">CLI + VM + store</text>
-  <text x="18" y="117">Client</text>
-  <path d="M84 111h77l-6-6m6 6-6 6" class="path"/>
-  <text x="120" y="102" text-anchor="middle" class="muted">SSH</text>
-  <text x="318" y="117" text-anchor="middle" class="code">Remote VM + store</text>
-  <text x="18" y="184">Client</text>
-  <path class="path" d="M84 178h44l-6-6m6 6-6 6M242 178h26v-12h57m-57 12v23h57"/>
-  <text x="139" y="184">Controller</text>
-  <text x="334" y="172" class="code">Runner A</text>
-  <text x="334" y="207" class="code">Runner B</text>
-  <path d="M180 194v42h31M442 166h13v70h-78m78-35h-13" class="path"/>
-  <text x="292" y="242" class="change" text-anchor="middle">Shared store</text>
+  <path d="M24 132h432" class="line"/>
+  <g text-anchor="middle">
+    <text x="116" y="35" class="muted">First server</text>
+    <text x="116" y="175" class="muted">First server</text>
+    <text x="288" y="175" class="muted">Second</text>
+    <path d="M24 51h184v52H24zM24 191h184v52H24zM242 191h92v52h-92zM377 51h79v52h-79zM377 191h79v52h-79z" class="path"/>
+    <text x="116" y="83">API + VMs</text>
+    <text x="116" y="223">API + VMs</text>
+    <text x="288" y="223">VMs</text>
+    <text x="416" y="83" class="code">S3</text>
+    <text x="416" y="223" class="code">S3</text>
+  </g>
+  <path d="M208 77h169M208 217h34m92 0h43M181 191v-48h235v48" class="path"/>
 </svg>

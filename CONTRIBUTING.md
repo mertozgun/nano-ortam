@@ -14,7 +14,7 @@ A computer is a name in an encrypted store. Its latest record carries a lifetime
 
 ## Build and test
 
-Install [host dependencies](docs/install.md#check-the-server), stable Rust, the libcurl development headers, and pkg-config. Run as an unprivileged user. The tests exercise permission errors.
+Install the [host dependencies](install.sh), stable Rust, the libcurl development headers, and pkg-config. Run as an unprivileged user. The tests exercise permission errors.
 
 ```sh
 cargo fmt --check

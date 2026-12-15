@@ -12,7 +12,7 @@ use std::{
     thread,
 };
 use subtle::ConstantTimeEq;
-use tiny_http::{Header, Method, Request, Response, Server};
+use tiny_http_dh::{Header, Method, Request, Response, Server};
 
 const LIMIT: usize = 12 * 1024 * 1024;
 type Reply = (u16, Value);

@@ -4,7 +4,7 @@ Two agents propose fixes for a word counter. Both handle `one two`. Only one get
 
 This Python script gives each fix a copy of the same project, runs the tests in parallel and keeps the passing copy so you can open it yourself.
 
-The script calls the [Ortam CLI](commands.md) and includes both patches, so you can run it without a model key. You’ll need the Ortam v0.19.0 candidate on the host and runners, Python 3 on the host and three unused sandbox names (`project`, `spaces` and `words`).
+The script calls the [Ortam CLI](commands.md) and includes both patches, so you can run it without a model key. You’ll need Ortam v0.19.0 or later on the host and runners, Python 3 on the host and three unused sandbox names (`project`, `spaces` and `words`).
 
 ## Prepare the project once
 

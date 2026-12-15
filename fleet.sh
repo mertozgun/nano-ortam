@@ -40,6 +40,18 @@ done <"$d/names" >"$d/seen"
 cmp "$d/names" "$d/seen"
 owner() { "$bin" inspect "$1" | python3 -c 'import json,sys; print(json.load(sys.stdin)["runner"])'; }
 id() { "$bin" inspect "$1" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])'; }
+"$bin" save base starter
+base=starter@$(id starter)
+if AFTER=controller ORTAM_CONTROLLER=controller "$bin" save "$base" article --request edit-1 --json >/dev/null; then exit 1;fi
+article=$(id article)
+"$bin" delete "$base"
+ORTAM_CONTROLLER=controller "$bin" save "$base" article --request edit-1 --json | python3 -c '
+import json,sys
+assert json.load(sys.stdin)=={"name":"article","id":sys.argv[1]}
+' "$article"
+if "$bin" save "$base" article --request edit-2 --json;then exit 1;fi
+"$bin" delete "article@$article"
+if "$bin" save "$base" article --request edit-1 --json;then exit 1;fi
 if ORTAM_POOL=bad/host "$bin" up dev; then exit 1;fi
 if "$bin" up Dev; then exit 1;fi
 if ORTAM_CONTROLLER=controller "$bin" --pool a,b up bypass; then exit 1;fi

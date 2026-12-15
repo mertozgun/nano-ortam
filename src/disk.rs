@@ -158,6 +158,45 @@ impl Backend {
         }
         Ok(Some(block))
     }
+    pub fn provision(&self, source: &str, name: &str, key: &str) -> Result<String> {
+        crate::session::valid(name)?;
+        crate::session::valid(key)?;
+        ensure!(
+            crate::session::target(source)?.1.is_some(),
+            "pin the source with NAME@ID"
+        );
+        let request = Origin::Copy {
+            source: source.into(),
+            key: key.into(),
+        };
+        let existing = |entry: Entry| {
+            ensure!(
+                entry.head.origin == request && entry.disk.is_some(),
+                "copy request conflicts with an existing or retired computer"
+            );
+            self.store.confirm_directory(&entry.head.directory)?;
+            Ok(entry.head.id)
+        };
+        let child = Entry::read(&self.store, name)?;
+        if child.disk.is_some() || child.head.origin != Origin::Ordinary {
+            return existing(child);
+        }
+        let source = Entry::read(&self.store, source)?;
+        ensure!(
+            source.state() == Some("stopped"),
+            "expected a stopped source"
+        );
+        let mut head = child.head;
+        head.config = source.head.config;
+        head.origin = request.clone();
+        if let Err(error) = head.publish(self, &source.disk.context("missing source")?) {
+            if error.is::<crate::store::Linked>() {
+                return Err(error);
+            }
+            return existing(Entry::read(&self.store, name)?).map_err(|_| error);
+        }
+        Ok(head.id)
+    }
     pub fn copy(&self, name: &str, m: &Manifest, config: Config) -> Result<String> {
         let mut child = Entry::vacant(&self.store, name)?;
         child.config = config;
@@ -332,6 +371,20 @@ pub enum Phase {
 
 pub type Record = (Manifest, Config, Phase, String);
 
+#[derive(Default, Clone, PartialEq, Serialize, Deserialize)]
+enum Origin {
+    #[default]
+    Ordinary,
+    Copy {
+        source: String,
+        key: String,
+    },
+    Retired,
+}
+
+#[derive(Deserialize)]
+struct Stored(Manifest, Config, Phase, String, #[serde(default)] Origin);
+
 pub struct Entry {
     head: Head,
     disk: Option<Manifest>,
@@ -344,6 +397,7 @@ pub enum Publication {
 
 pub struct Head {
     pub id: String,
+    origin: Origin,
     pub config: Config,
     depth: u8,
     pub phase: Phase,
@@ -386,21 +440,24 @@ impl Entry {
         let mut disk = None;
         let mut head = Head {
             id: id(),
+            origin: Origin::Ordinary,
             directory,
             depth: 0,
             revision,
             config: Config::default(),
             phase: Phase::Stopped,
         };
-        if let Some(bytes) = bytes.filter(|b| b != b"null") {
-            let record: Record = match bytes.as_slice() {
+        if bytes.as_deref() == Some(b"retired") {
+            head.origin = Origin::Retired;
+        } else if let Some(bytes) = bytes.filter(|b| b != b"null") {
+            let record: Stored = match bytes.as_slice() {
                 [0, n @ 1..=MAX_DELTAS, ..] => {
                     ensure!(
                         revision < u64::MAX - u64::from(*n),
                         "invalid revision chain"
                     );
                     head.depth = *n;
-                    let record: Record = serde_json::from_slice(&store.get(&head.basis())?)?;
+                    let record: Stored = serde_json::from_slice(&store.get(&head.basis())?)?;
                     ensure!(
                         matches!(record.2, Phase::Running { .. }),
                         "unexpected delta"
@@ -413,6 +470,7 @@ impl Entry {
             disk = Some(record.0);
             head.phase = record.2;
             head.id = record.3;
+            head.origin = record.4;
         }
         ensure!(
             expected.is_none_or(|id| id == head.id),
@@ -469,7 +527,7 @@ impl Entry {
                 home.join(&pending).try_exists()?,
                 "computer already claimed; fence the runner before disk recovery"
             );
-            (manifest, head.config, state, head.id) =
+            Stored(manifest, head.config, state, head.id, head.origin) =
                 serde_json::from_slice(&backend.store.local_at(home)?.get(&pending)?)?;
         }
         let load = if matches!(state, Phase::Suspended(_)) {
@@ -550,7 +608,14 @@ impl Head {
         }
     }
     pub fn tombstone(&self, store: &Store) -> Result<()> {
-        store.put(&self.next()?, b"null")?;
+        store.put(
+            &self.next()?,
+            if self.origin == Origin::Ordinary {
+                b"null"
+            } else {
+                b"retired"
+            },
+        )?;
         self.retire(store);
         Ok(())
     }
@@ -602,11 +667,17 @@ impl Head {
         self.depth += 1;
         Ok(())
     }
+    fn encode(&self, manifest: &Manifest, phase: &Phase) -> Result<Vec<u8>> {
+        Ok(if self.origin == Origin::Ordinary {
+            serde_json::to_vec(&(manifest, self.config, phase, &self.id))?
+        } else {
+            serde_json::to_vec(&(manifest, self.config, phase, &self.id, &self.origin))?
+        })
+    }
     pub fn publish(&mut self, backend: &Backend, manifest: &Manifest) -> Result<()> {
-        backend.store.put(
-            &self.next()?,
-            &serde_json::to_vec(&(manifest, self.config, &self.phase, &self.id))?,
-        )?;
+        backend
+            .store
+            .put(&self.next()?, &self.encode(manifest, &self.phase)?)?;
         self.retire(&backend.store);
         self.revision -= 1;
         self.depth = 0;
@@ -645,12 +716,10 @@ impl Head {
         let next = self.next()?;
         let key = format!("pending/{token}");
         let store = &disk.work.backend.store;
-        let data = serde_json::to_vec(&(
-            &*disk.saved.lock().unwrap(),
-            self.config,
-            Phase::Suspended(Box::new(image)),
-            &self.id,
-        ))?;
+        let data = self.encode(
+            &disk.saved.lock().unwrap(),
+            &Phase::Suspended(Box::new(image)),
+        )?;
         let local = match store
             .local_at(home)
             .and_then(|pending| pending.put(&key, &data))
@@ -701,6 +770,9 @@ fn retained(store: &Store) -> Result<BTreeSet<String>> {
     for name in names {
         let entry = Entry::read(store, &name)?;
         if entry.state().is_none() {
+            if entry.head.origin == Origin::Retired {
+                keys.insert(entry.head.key(0));
+            }
             continue;
         }
         keys.insert(entry.head.key(0));
@@ -1592,6 +1664,49 @@ mod tests {
         assert_eq!(retained(&target)?, keys);
         assert_eq!(fs::read_dir(path.join("blocks"))?.count(), 1);
         assert_eq!(target.get(block)?, store.get(block)?);
+        Ok(())
+    }
+
+    #[test]
+    fn provision_survives_lost_replies_changes_and_retirement() -> Result<()> {
+        let (root, backend, mut disk) = fixture()?;
+        let source = format!("base@{}", Entry::read(&backend.store, "base")?.head.id);
+        let create = || backend.provision(&source, "a", "task-1");
+        let (one, two) = rayon::join(create, create);
+        let id = one?;
+        assert_eq!(id, two?);
+        assert!(backend.provision(&source, "a", "task-2").is_err());
+        disk.save("another")?;
+        let other = Entry::read(&backend.store, "another")?.head.id;
+        assert!(
+            backend
+                .provision(&format!("another@{other}"), "a", "task-1")
+                .is_err()
+        );
+        let pin = format!("a@{id}");
+        let (mut child, head) = Disk::open(backend.clone(), &pin, root.path())?;
+        child.write(0, b"edited")?;
+        child.commit(head)?;
+        assert_eq!(create()?, id);
+        let (mut child, _) = Disk::open(backend.clone(), &pin, root.path())?;
+        let mut bytes = [0; 6];
+        child.read(0, &mut bytes)?;
+        assert_eq!(&bytes, b"edited");
+        Entry::read(&backend.store, &pin)?.delete(&backend.store)?;
+        assert!(create().is_err());
+        disk.save("a")?;
+        assert!(Entry::read(&backend.store, &pin).is_err());
+        assert!(create().is_err());
+        Entry::read(&backend.store, "a")?.delete(&backend.store)?;
+        let dest = tempfile::tempdir()?;
+        let path = dest.path().join("packed");
+        pack(&backend.store, &path)?;
+        let packed = Backend {
+            store: backend.store.local_at(&path)?,
+            ..backend
+        };
+        assert!(packed.provision(&source, "a", "task-1").is_err());
+        assert!(packed.provision(&source, "a", "task-2").is_err());
         Ok(())
     }
 

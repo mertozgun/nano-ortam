@@ -177,6 +177,9 @@ pub fn route(args: &[String]) -> Result<ExitCode> {
         {
             return session::dispatch(args, &hosts);
         }
+        [cmd, _, _, flag, ..] if cmd == "save" && flag == "--request" => {
+            return session::dispatch(args, &hosts);
+        }
         [cmd, ..] if cmd == "run" => place(&hosts, &realm, &Phase::Stopped, 1, 0)?[0],
         [cmd, key, ..]
             if matches!(

@@ -60,7 +60,9 @@ A successful command can leave bytes in Linux buffers. For data that must surviv
 
 ## Reclaim space
 
-Deleting a computer retires its name. Superseded records and blocks can accumulate. `pack` makes a fresh store containing retained computers and their referenced data.
+Before using [request keys](commands.md#give-each-user-a-computer), upgrade every controller and runner to v0.20 or later. Older binaries cannot read copies made with a request key. Use one store throughout a request.
+
+Deleting a computer retires its ID. Superseded records and blocks can accumulate. `pack` makes a fresh store containing retained computers and their referenced data.
 
 1. Stop or suspend **every** computer. Finish all `run` jobs. Prevent clients, controllers, and runners from writing until the switch is complete. A claim blocks packing, but an empty `ps` alone doesn't prove the store is quiet.
 2. On a host with direct access, unset `ORTAM_POOL` and `ORTAM_CONTROLLER`. Run `ortam pack /mnt/data/packed`. The parent must exist. Choose a new path outside the source and allow space for a second copy.

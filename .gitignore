@@ -7,3 +7,8 @@
 /web/node_modules/
 /web/dist/
 /web/.wrangler/
+/sdk/node_modules/
+/sdk/*.js
+/sdk/*.d.ts
+/sdk/*.tgz
+/sdk/LICENSE

@@ -8,6 +8,7 @@ import { marked } from 'marked'
 const blocks = file => marked.lexer(readFileSync(file, 'utf8'))
   .filter(t => t.type === 'code' && t.lang === 'sh')
   .map(t => t.text)
+assert.equal(blocks('dist/docs/deploy.md')[0], 'curl -fsSL https://ortam.dev/install.sh | sh')
 const [kvm, download, install, boot] = blocks('dist/docs/install.md')
 assert.equal(install, './ortam-linux-x86_64 install s3://my-bucket/ortam')
 const example = blocks('dist/docs/fork.md').join('\n')
@@ -30,8 +31,22 @@ try {
       test -s "$file"
       grep -Fxq "$file: OK" checks
     done
-    mkdir -p "$HOME/.local/bin"
-    install -m 755 "$asset" "$HOME/.local/bin/ortam"
+    cli="$HOME/.local/bin/ortam"
+    sh "$1"
+    cmp "$asset" "$cli"
+    rm "$cli"
+    sh "$1"
+    cmp "$asset" "$cli"
+    echo previous > "$cli"
+    sh "$1"
+    cmp "$asset" "$cli"
+    mkdir -p manual/.local/bin
+    echo custom > manual/.local/bin/ortam
+    if HOME="$PWD/manual" sh "$1"; then exit 1; fi
+    grep -Fxq custom manual/.local/bin/ortam
+    mkdir -p server/.nano-ortam/releases
+    if HOME="$PWD/server" sh "$1"; then exit 1; fi
+    test ! -e server/.local/bin/ortam
     export PATH="$HOME/.local/bin:$PATH"
     test "$(command -v ortam)" = "$HOME/.local/bin/ortam"
     sh image.sh
@@ -40,7 +55,7 @@ try {
     ${boot}
     ${example}
     ortam stop dev
-  `], options)
+  `, 'bash', join(import.meta.dirname, 'dist/install.sh')], options)
   process.stdout.write(output)
   assert.deepEqual(output.trimEnd().split('\n').slice(-4), ['debian', 'Ship it!', 'One more test.', 'In review'])
   assert.equal(cli('ps'), '')

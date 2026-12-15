@@ -12,7 +12,7 @@ const read = file => readFileSync(file, 'utf8')
 const version = read('../Cargo.toml').match(/^version = "(.+)"/m)[1]
 const docs = readdirSync('../docs').filter(f => f.endsWith('.md')).map(f => 'docs/' + f)
 const book = new Map()
-const files = new Set(['mark.svg', '_redirects'])
+const files = new Set(['mark.svg', '_redirects', 'install.sh'])
 const headers = [read('_headers').trimEnd()]
 const search = []
 const escape = s => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;')

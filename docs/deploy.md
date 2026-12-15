@@ -6,7 +6,17 @@ Keep one server until you need more capacity. That server runs computers and acc
 
 ## Work from your laptop
 
-Run `ortam --version` on the first server. Install the matching [client binary](https://github.com/mertozgun/nano-ortam/releases) on your laptop as `ortam`. Verify its checksum against `SHA256SUMS`. Set up a trusted SSH alias for the first server, here `box`.
+On your laptop, install the CLI for Apple silicon or x86-64 Linux. The [script](https://ortam.dev/install.sh) checks the latest release against its SHA-256 checksum. Run it again to update.
+
+```sh
+curl -fsSL https://ortam.dev/install.sh | sh
+```
+
+Look for the installed version. Run the printed `export PATH` command if you see one. In Bash scripts, use `set -eo pipefail` to stop on download errors.
+
+For an older server, use the [release](https://github.com/mertozgun/nano-ortam/releases) that matches its `ortam --version` and verify the download against `SHA256SUMS`.
+
+Set up a trusted SSH alias for the first server, here `box`.
 
 ```sh
 export ORTAM_CONTROLLER=box

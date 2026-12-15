@@ -7,8 +7,8 @@ finish() {
 export LAB=$d ORTAM_HOME=$d/controller ORTAM_STORE=$d/store TRACE=$d/trace
 : >"$TRACE"
 preview=
-"$bin" import base "$image"
-"$bin" pack "$d/other"
+"$bin" server import base "$image"
+"$bin" server pack "$d/other"
 mkdir "$d/bin"
 ln -s "$bin" "$d/bin/ortam"
 cat >"$d/bin/ssh" <<'SSH'
@@ -17,9 +17,10 @@ if [ "$1" != -oForwardAgent=no ]; then exec /usr/bin/ssh "$@";fi
 while [ "$1" != -- ]; do shift;done
 host=$2
 printf '%s %s\n' "$host" "$3" >>"$TRACE"
-export ORTAM_HOME=$LAB/$host ORTAM_KEY_FILE=$LAB/key
+export ORTAM_HOME=$LAB/$host ORTAM_KEY_FILE=$LAB/key ORTAM_STORE=$LAB/store
 unset ORTAM_CONTROLLER
 if [ "$host" != controller ];then unset ORTAM_POOL;fi
+if [ "$host" = empty ];then echo '{"name":"base","id":""}';exit 0;fi
 if [ "$host" = "${DOWN:-}" ];then exit 255;fi
 if [ "$host" = "${WRONG:-}" ];then export ORTAM_STORE=$LAB/other;fi
 if [ -n "${DRAIN:-}" ]; then cat >/dev/null;fi
@@ -32,6 +33,27 @@ exec sh -c "$3"
 SSH
 chmod 700 "$d/bin/ssh"
 export PATH="$d/bin:$PATH" ORTAM_POOL=a,b
+laptop() (
+  unset ORTAM_HOME ORTAM_STORE ORTAM_KEY_FILE
+  export HOME=$LAB/laptop
+  exec "$bin" "$@"
+)
+mkdir "$d/laptop"
+if laptop ps 2>"$d/error"; then exit 1;fi
+grep -q 'ortam connect' "$d/error"
+if echo '{"computer":"base"}' | laptop api inspect >"$d/reply";then exit 1;fi
+grep -Fxq '{"error":"unconfirmed"}' "$d/reply"
+laptop connect controller
+if (DOWN=other laptop connect other); then exit 1;fi
+if laptop connect empty || laptop connect -oBad || laptop disconnect other; then exit 1;fi
+test "$(laptop connect)" = controller
+test "$(laptop ls)" = base
+: >"$TRACE"
+if laptop server status || laptop recover dev old || laptop __image; then exit 1;fi
+test ! -s "$TRACE"
+if (DOWN=controller laptop ls); then exit 1;fi
+test "$(DOWN=controller ORTAM_CONTROLLER=standalone laptop ls)" = base
+test ! -e "$d/laptop/.nano-ortam"
 printf 'base\nbase\n' >"$d/names"
 while read -r name;do
   DRAIN=1 ORTAM_CONTROLLER=controller "$bin" inspect "$name" >/dev/null
@@ -115,9 +137,11 @@ PYTHON
 }
 start_app
 mkfifo "$d/link"
-ORTAM_CONTROLLER=controller "$bin" preview dev 8123 >"$d/link" &
+env -u ORTAM_HOME -u ORTAM_STORE -u ORTAM_KEY_FILE HOME="$d/laptop" "$bin" preview dev 8123 >"$d/link" &
 preview=$!
 read -r link <"$d/link"
+laptop disconnect
+if laptop ls; then exit 1;fi
 fetch() { curl --noproxy '*' --fail --silent --max-time 15 "$link/proof"; }
 test "$(fetch)" = state
 ORTAM_CONTROLLER=controller check_save dev "$dev" running-copy

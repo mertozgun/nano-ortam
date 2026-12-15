@@ -4,7 +4,7 @@ use std::{
     env,
     io::{self, IsTerminal, Seek, Write},
     net::{Shutdown, TcpListener},
-    process::{Command, ExitCode, Stdio},
+    process::{ExitCode, Stdio},
     sync::Arc,
 };
 
@@ -27,19 +27,21 @@ echo 'Temporary shell. Install tmux to reconnect.' >&2
 exec bash -l";
 
 pub fn client(args: &[String]) -> Result<ExitCode> {
+    let host = fleet::controller()?;
+    let route = |args: &[String]| fleet::route(host.as_deref(), args);
     match args {
         [cmd, name] if cmd == "exec" => {
             ensure!(
                 io::stdin().is_terminal(),
                 "expected -- COMMAND or a terminal"
             );
-            fleet::route(&["exec", name, "--tty", "--", "sh", "-c", SHELL].map(String::from))
+            route(&["exec", name, "--tty", "--", "sh", "-c", SHELL].map(String::from))
         }
         [cmd, name, path] if cmd == "read" => {
             ensure!(!path.is_empty(), "expected a file path");
             rustix::stdio::dup2_stdin(std::fs::File::open("/dev/null")?)?;
             let path = if path == "-" { "./-" } else { path };
-            fleet::route(&["exec", name, "--", "cat", "--", path].map(String::from))
+            route(&["exec", name, "--", "cat", "--", path].map(String::from))
         }
         [cmd, name, path] if cmd == "write" => {
             ensure!(!path.is_empty(), "expected a file path");
@@ -51,10 +53,10 @@ pub fn client(args: &[String]) -> Result<ExitCode> {
             let command = [
                 "exec", name, "--", "sh", "-ec", WRITE, "write", path, &bytes,
             ];
-            fleet::route(&command.map(String::from))
+            route(&command.map(String::from))
         }
-        [cmd, name, port] if cmd == "preview" => preview(name, port),
-        _ => fleet::route(args),
+        [cmd, name, port] if cmd == "preview" => preview(host.as_deref(), name, port),
+        _ => route(args),
     }
 }
 
@@ -62,10 +64,10 @@ fn relay(reader: &mut dyn io::Read, writer: &mut dyn io::Write) {
     let _ = io::copy(reader, writer);
 }
 
-fn preview(name: &str, port: &str) -> Result<ExitCode> {
+fn preview(host: Option<&str>, name: &str, port: &str) -> Result<ExitCode> {
     ensure!(port.parse::<u16>()? > 0, "expected port 1..65535");
     let exe = env::current_exe()?;
-    let mut target = Command::new(&exe);
+    let mut target = fleet::client_command(&exe, host);
     target.env_remove("ORTAM_PREVIEW_PATH");
     let result = target.args(["__connect", name]).output()?;
     ensure!(
@@ -75,7 +77,7 @@ fn preview(name: &str, port: &str) -> Result<ExitCode> {
     );
     let id = String::from_utf8(result.stdout)?;
     ensure!(
-        id.trim().len() == 32 && id.trim().bytes().all(|c| c.is_ascii_hexdigit()),
+        crate::session::valid_id(id.trim()),
         "invalid preview target"
     );
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
@@ -92,7 +94,7 @@ fn preview(name: &str, port: &str) -> Result<ExitCode> {
             continue;
         }
         let slot = slots.clone();
-        let mut child = Command::new(&exe)
+        let mut child = fleet::client_command(&exe, host)
             .env_remove("ORTAM_PREVIEW_PATH")
             .args(["__connect", name, port, id.trim()])
             .stdin(Stdio::piped())

@@ -14,24 +14,22 @@ test -c /dev/kvm && echo 'KVM ready'
 
 If you don't see `KVM ready`, check that hardware virtualization is enabled.
 
-## Download the release
+## Install the CLI
 
-Run these commands in an empty directory on the server. Continue only if the checksum prints `OK`.
+Run the same installer on the server and your laptop. It checks the download against the release checksum.
 
 ```sh
-asset=ortam-linux-x86_64
-url=https://github.com/mertozgun/nano-ortam/releases/latest/download
-curl -qfsSLO "$url/{$asset,SHA256SUMS}" &&
-  grep -E "^[a-f0-9]{64}  $asset$" SHA256SUMS | sha256sum -c - &&
-  chmod 700 "$asset"
+curl -fsSL https://ortam.dev/install.sh | sh
 ```
+
+If the installer prints an `export PATH` command, run it in this shell. On your laptop, [connect to the server](deploy.md#work-from-your-laptop) once setup is complete.
 
 ## Install on the server
 
 Choose an empty prefix in your bucket. Set the [four S3 variables](storage.md#use-s3) in the server's environment. Keep credentials out of agent prompts and chat. Replace `my-bucket/ortam` with your own location.
 
 ```sh
-./ortam-linux-x86_64 install s3://my-bucket/ortam
+ortam server install s3://my-bucket/ortam
 ```
 
 Ortam installs QEMU, prepares a Debian 13 disk named `base` and starts a [private API](api.md#call-the-same-api-over-http). Leave `base` stopped. Each new computer starts with its own writable copy.
@@ -40,7 +38,7 @@ Ortam installs QEMU, prepares a Debian 13 disk named `base` and starts a [privat
 
 ## Run your first command
 
-Sign out and back in to pick up KVM access and the new command. Run this on the server.
+Sign out and back in to pick up KVM access and the new command. Check storage with `ortam server status`. Then run your first command.
 
 ```sh
 ortam up dev

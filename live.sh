@@ -6,7 +6,7 @@ finish() {
 . "$(dirname "$0")/testlib.sh"
 export ORTAM_HOME="$d/a" ORTAM_STORE="$d/store"
 mkdir "$ORTAM_STORE"
-"$bin" import base "$image"
+"$bin" server import base "$image"
 if "$bin" up dev --memory 513; then exit 1; fi
 "$bin" up dev --internet --memory 768 --cpus 1
 "$bin" up dev
@@ -151,10 +151,10 @@ recovery() {
   ORTAM_STORE="$d/isolate" ORTAM_HOME="$d/recovery" "$bin" "$@"
 }
 claim=$(recovery inspect dev | python3 -c 'import json,sys; print(json.load(sys.stdin)["recovery"])')
-if recovery recover dev || recovery recover dev stale; then exit 1;fi
-recovery recover dev "$claim"
+if recovery server recover dev || recovery server recover dev stale; then exit 1;fi
+recovery server recover dev "$claim"
 recovery inspect dev | python3 -c 'import json,sys; assert json.load(sys.stdin)["state"]=="stopped"'
-if recovery recover dev "$claim"; then exit 1;fi
+if recovery server recover dev "$claim"; then exit 1;fi
 recovery up dev
 config recovery
 test "$(recovery exec dev -- cat /opt/proof)" = original

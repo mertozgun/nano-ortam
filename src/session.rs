@@ -17,20 +17,27 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
-pub const HELP: &str =
-    "ortam up NAME [--new] [--memory MiB] [--cpus N] [--internet | --offline] [--json]
+pub const HELP: &str = "ortam connect [SSH_ALIAS] | disconnect
+ortam up NAME [--new] [--memory MiB] [--cpus N] [--internet | --offline] [--json]
 ortam exec NAME [--tty] -- COMMAND ... | exec NAME
 ortam read NAME PATH | write NAME PATH < FILE
 ortam preview NAME PORT | desktop NAME watch|control
 ortam ps | inspect NAME [--live] | delete NAME[@ID] ...
 ortam save NAME[@ID] COPY [--json] | stop NAME
 ortam save NAME@ID COPY --request KEY [--json]
-ortam suspend NAME | recover NAME TOKEN
+ortam suspend NAME
 ortam fork NAME [--internet | --offline] CHILD ... [--json]
 ortam run NAME [--discard] [--internet | --offline] -- COMMAND ...
-ortam ls | import NAME IMAGE.qcow2 | pack NEW_DIRECTORY
-ortam api OPERATION < request.json | serve TOKEN_FILE [PORT]
-ortam install s3://BUCKET/PREFIX";
+ortam ls | api OPERATION < request.json
+
+Run ortam server --help on the host for setup and maintenance.";
+
+pub const SERVER: &str = "ortam server install s3://BUCKET/PREFIX
+ortam server status
+ortam server recover NAME TOKEN
+ortam server import NAME IMAGE.qcow2
+ortam server pack NEW_DIRECTORY
+ortam server serve TOKEN_FILE [PORT]";
 
 #[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub enum Status {
@@ -96,13 +103,14 @@ pub(crate) fn valid(name: &str) -> Result<()> {
     );
     Ok(())
 }
+pub fn valid_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
 pub(crate) fn target(arg: &str) -> Result<(&str, Option<&str>)> {
     let (name, id) = match arg.split_once('@') {
         Some((name, id)) => {
-            ensure!(
-                id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit()),
-                "invalid computer id"
-            );
+            ensure!(valid_id(id), "invalid computer id");
             (name, Some(id))
         }
         None => (arg, None),
@@ -433,7 +441,7 @@ fn fork(home: &Path, name: &str, args: &[String], pool: &[&str]) -> Result<()> {
         .sum::<Result<usize>>()?;
     ensure!(
         failures == 0,
-        "{failures} forks unconfirmed. Inspect each child. Use up for a stopped or suspended child. For a claim, check the runner and use recover only after fencing it"
+        "{failures} forks unconfirmed. Inspect each child. Use up for a stopped or suspended child. For a claim, check the runner and use ortam server recover only after fencing it"
     );
     Ok(())
 }
@@ -894,17 +902,55 @@ fn live_status(
     }
 }
 
-pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
+pub fn server(args: &[String]) -> Result<ExitCode> {
+    if args.is_empty() || args == ["--help"] || args == ["-h"] {
+        println!("{SERVER}");
+        return Ok(ExitCode::SUCCESS);
+    }
+    ensure!(
+        env::var_os("ORTAM_CONTROLLER").is_none(),
+        "unset ORTAM_CONTROLLER on the server"
+    );
+    if !fleet::local()? {
+        ensure!(
+            !fleet::selection()?.try_exists()?,
+            "Run server commands on the host. To set up this computer, run ortam disconnect first."
+        );
+        ensure!(
+            matches!(args[0].as_str(), "install" | "import"),
+            "Set up this host with ortam server install."
+        );
+    }
+    if matches!(args[0].as_str(), "pack" | "import") {
+        ensure!(
+            env::var_os("ORTAM_POOL").is_none(),
+            "Use a standalone maintenance host."
+        );
+    }
     match args {
-        [cmd, name, opts @ ..] if cmd == "run" => {
-            let discard = opts.first().is_some_and(|s| s == "--discard");
-            let (rest, network) = policy(&opts[usize::from(discard)..]);
-            ensure!(rest.len() > 1 && rest[0] == "--", "{HELP}");
-            let args = &rest[1..];
-            return Ok(run_once(name, discard, args, network).unwrap_or_else(|e| {
-                let _ = writeln!(std::io::stderr(), "ortam run: {e:#}");
-                ExitCode::from(125)
-            }));
+        [cmd, rest @ ..] if cmd == "install" => {
+            return Err(Command::new("bash")
+                .arg("-c")
+                .arg(include_str!("../install.sh"))
+                .arg(env::current_exe()?)
+                .args(rest)
+                .exec()
+                .into());
+        }
+        [cmd, rest @ ..] if cmd == "serve" => return api::serve(rest),
+        [cmd] if cmd == "status" => {
+            Store::open(&home()?, false)?.confirm_store()?;
+            println!("ortam {}   storage reachable", env!("CARGO_PKG_VERSION"));
+            return fleet::route(None, &["ps".into()]);
+        }
+        [cmd] if cmd == "__image" && env::var_os("ORTAM_INSTALLER").is_some() => {
+            let store = Store::open(&home()?, true)?;
+            store.confirm_store()?;
+            ensure!(store.computers()?.is_empty(), "expected an empty store");
+            return Err(clean(&mut Command::new("sh"))
+                .args(["-c", include_str!("../image.sh")])
+                .exec()
+                .into());
         }
         [cmd, name, image] if cmd == "import" => {
             valid(name)?;
@@ -925,6 +971,30 @@ pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
         }
         [cmd, dir] if cmd == "pack" => {
             disk::pack(&Store::open(&home()?, false)?, Path::new(dir))?;
+        }
+        [cmd, key, token] if cmd == "recover" => {
+            let home = home()?;
+            let guard = lock(&home, target(key)?.0)?;
+            guard.try_lock().context("computer still active here")?;
+            let backend = Backend::new(&home, false)?;
+            disk::Entry::read(&backend.store, key)?.recover(&backend, &home, key, token)?;
+        }
+        _ => bail!("{SERVER}"),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
+    match args {
+        [cmd, name, opts @ ..] if cmd == "run" => {
+            let discard = opts.first().is_some_and(|s| s == "--discard");
+            let (rest, network) = policy(&opts[usize::from(discard)..]);
+            ensure!(rest.len() > 1 && rest[0] == "--", "{HELP}");
+            let args = &rest[1..];
+            return Ok(run_once(name, discard, args, network).unwrap_or_else(|e| {
+                let _ = writeln!(std::io::stderr(), "ortam run: {e:#}");
+                ExitCode::from(125)
+            }));
         }
         [cmd] if cmd == "ls" => {
             let store = Store::open(&home()?, false)?;
@@ -975,13 +1045,6 @@ pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
                     .into();
             }
             writeln!(std::io::stdout(), "{record}")?;
-        }
-        [cmd, key, token] if cmd == "recover" => {
-            let home = home()?;
-            let guard = lock(&home, target(key)?.0)?;
-            guard.try_lock().context("computer still active here")?;
-            let backend = Backend::new(&home, false)?;
-            disk::Entry::read(&backend.store, key)?.recover(&backend, &home, key, token)?;
         }
         [cmd, names @ ..] if cmd == "delete" && !names.is_empty() => {
             let home = home()?;

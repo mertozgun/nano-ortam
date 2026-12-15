@@ -4,13 +4,19 @@ Run `ortam --version` to check your version and `ortam --help` for command synta
 
 In `ortam up NAME`, replace `NAME` with a name you choose, like `dev`. Use 1–128 lowercase ASCII letters, digits, dots, underscores, or hyphens. Names can't start with a dot or hyphen. To address an existing computer, you can pin its identity with `NAME@ID`. Creation targets take a new name.
 
+## Choose a server
+
+From your [laptop](deploy.md#work-from-your-laptop), run `ortam connect box` with your SSH alias. Use `ortam connect` to see the saved alias or `ortam disconnect` to forget it. These settings apply across terminals in your account.
+
 ## Install or upgrade
 
-Run `./ortam-linux-x86_64 install s3://BUCKET/PREFIX` with the [storage settings](storage.md#use-s3). Use the same command for a [planned upgrade](deploy.md#upgrade-or-change-the-pool).
+Run `ortam server install s3://BUCKET/PREFIX` on the host with the [storage settings](storage.md#use-s3). For a [planned upgrade](deploy.md#upgrade-or-change-the-pool), run the new binary directly.
+
+`ortam server status` checks storage and lists active computers. Check the API separately with `systemctl is-active ortam-api`. All `ortam server` commands run on the machine where you type them.
 
 ## Call from an app
 
-Use `ortam api OPERATION < request.json` or run `ortam serve TOKEN_FILE [PORT]` for loopback HTTP. Both use the same [requests and replies](api.md).
+Use `ortam api OPERATION < request.json` or run `ortam server serve TOKEN_FILE [PORT]` for loopback HTTP. Both use the same [requests and replies](api.md).
 
 ## Start and stop
 
@@ -119,9 +125,9 @@ Two jobs can both execute before one loses its commit. Jobs don't appear in `ps`
 ## Maintain storage
 
 ```text
-ortam import NAME IMAGE.qcow2
-ortam recover NAME TOKEN
-ortam pack NEW_DIRECTORY
+ortam server import NAME IMAGE.qcow2
+ortam server recover NAME TOKEN
+ortam server pack NEW_DIRECTORY
 ```
 
 - `import` creates a stopped computer from a compatible image. Use the [prepared Debian image](install.md) for `base`.
@@ -139,7 +145,7 @@ The [installer](install.md) records settings for the server account. The table a
 | `ORTAM_HOME` | Private working directory, mode 700. Defaults to `~/.nano-ortam`. |
 | `ORTAM_STORE` | Filesystem path or `s3://bucket/prefix`. Defaults to `$ORTAM_HOME/store`. |
 | `ORTAM_KEY_FILE` | Path to the encryption key. Defaults to `$ORTAM_HOME/key`. Override both store and key together. |
-| `ORTAM_CONTROLLER` | SSH destination on the client. |
+| `ORTAM_CONTROLLER` | Override the saved SSH alias for a command, e.g. `ORTAM_CONTROLLER=box ortam ls`. |
 | `ORTAM_POOL` | Comma-separated SSH aliases on the first server. A dot means this host. |
 | `ORTAM_PREVIEW_PATH` | Suffix appended to the printed preview URL. The desktop helper uses it. |
 | `AWS_ENDPOINT_URL_S3`, `AWS_REGION` | S3 endpoint and signing region. Use HTTPS. HTTP works only on localhost or `127.0.0.1`. |

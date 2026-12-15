@@ -409,30 +409,17 @@ fn main() -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     match args.as_slice() {
-        [cmd, rest @ ..] if cmd == "install" => Err(Command::new("bash")
-            .arg("-c")
-            .arg(include_str!("../install.sh"))
-            .arg(env::current_exe()?)
-            .args(rest)
-            .exec()
-            .into()),
-        [cmd, rest @ ..] if cmd == "desktop" => Err(Command::new("sh")
-            .env("BIN", env::current_exe()?)
-            .args(["-c", include_str!("../desktop.sh"), "desktop"])
-            .args(rest)
-            .exec()
-            .into()),
-        [cmd] if cmd == "__image" => {
-            let store = store::Store::open(&session::home()?, true)?;
-            store.confirm_store()?;
-            ensure!(store.computers()?.is_empty(), "expected an empty store");
-            Err(clean(&mut Command::new("sh"))
-                .args(["-c", include_str!("../image.sh")])
+        [cmd, ..] if cmd == "connect" || cmd == "disconnect" => fleet::connect(&args),
+        [cmd, rest @ ..] if cmd == "server" => session::server(rest),
+        [cmd, rest @ ..] if cmd == "desktop" => {
+            Err(fleet::client_command("sh", fleet::controller()?.as_deref())
+                .env("BIN", env::current_exe()?)
+                .args(["-c", include_str!("../desktop.sh"), "desktop"])
+                .args(rest)
                 .exec()
                 .into())
         }
         [cmd, op] if cmd == "api" => api::local(op),
-        [cmd, rest @ ..] if cmd == "serve" => api::serve(rest),
         _ => access::client(&args),
     }
 }

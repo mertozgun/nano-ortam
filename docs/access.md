@@ -34,7 +34,7 @@ Expect `2 notes.txt` and no output from `cmp`. Paths in the guest start in the D
 
 If your agent already has a site running on port 8000 in `dev`, [connect from your laptop](deploy.md#work-from-your-laptop) and run `ortam preview dev 8000` there. Open the URL it prints. Only your laptop can reach that address.
 
-To try it with a sample page instead, run these commands on your laptop with `ORTAM_CONTROLLER` set. They start a site in a sandbox called `work`. The sandbox can stay offline.
+To try it with a sample page instead, run these commands on your laptop after `ortam connect box`. They start a site in a sandbox called `work`. The sandbox can stay offline.
 
 ```sh
 ortam up work

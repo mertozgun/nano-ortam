@@ -3,7 +3,7 @@ set -euo pipefail
 umask 077
 fail() { echo "$*" >&2; exit 1; }
 
-[[ $# == 1 && $1 == s3://?* ]] || fail 'Usage: ortam install s3://BUCKET/PREFIX'
+[[ $# == 1 && $1 == s3://?* ]] || fail 'Usage: ortam server install s3://BUCKET/PREFIX'
 [[ $EUID != 0 && $(uname -m) == x86_64 && -c /dev/kvm ]] || fail 'Use a regular user with sudo on an x86-64 KVM host.'
 if ! grep -Fxq 'VERSION_ID="24.04"' /etc/os-release || ! grep -Fxq 'ID=ubuntu' /etc/os-release; then
   fail 'Expected Ubuntu 24.04.'
@@ -41,8 +41,20 @@ fi
 unset ORTAM_POOL
 export ORTAM_STORE=$1 ORTAM_HOME=$home
 : "${AWS_ENDPOINT_URL_S3:?}" "${AWS_REGION:?}" "${AWS_ACCESS_KEY_ID:?}" "${AWS_SECRET_ACCESS_KEY:?}"
+if [[ -e $home || -L $home ]]; then
+  [[ ! -L $home && -d $home && $(stat -c %a "$home") == 700 ]] || fail 'Expected a private Ortam directory (mode 700).'
+fi
+if [[ ! -f $home/current || -L $cli ]]; then
+  if [[ -e $cli || -L $cli ]] || command -v ortam >/dev/null; then
+    [[ $(readlink "$cli") == .ortam-cli && ! -L ${cli%/*}/.ortam-cli && $cli -ef $0 &&
+       $(command -v ortam || echo "$cli") == "$cli" ]] || fail 'Use a clean account.'
+  fi
+fi
 if [[ ! -d $home/releases ]]; then
-  if [[ -e $home || -e $cli || -e $unit ]] || command -v ortam >/dev/null; then fail 'Use a clean account.'; fi
+  [[ ! -e $unit && ! -L $unit ]] || fail 'Use a clean account.'
+  if [[ -e $home ]]; then
+    [[ -O $home && -z $(find "$home" -mindepth 1 -print -quit) ]] || fail 'Use a clean account.'
+  fi
   echo 'Installing KVM tools...'
   sudo apt-get update -qq
   sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -70,8 +82,8 @@ echo "Back up $home/key off this server. Keep it private."
 if [[ $runner == . && ! -e $unit ]] && ! "$0" inspect base >/dev/null 2>"$tmp/error"; then
   cd "$tmp"
   export ORTAM_INSTALLER=$0
-  sg kvm -c "exec \"\$ORTAM_INSTALLER\" __image"
-  "$0" import base debian.qcow2
+  sg kvm -c "exec \"\$ORTAM_INSTALLER\" server __image"
+  "$0" server import base debian.qcow2
 fi
 "$0" inspect base >/dev/null
 
@@ -84,8 +96,12 @@ cat > "$tmp/cli" <<'LAUNCH'
 #!/bin/bash
 set -eu
 export ORTAM_HOME=$HOME/.nano-ortam
+if [[ ${1:-} == server && ${2:-} == install ]]; then
+  exec "$(sed -n '4p' "$ORTAM_HOME/current")" "$@"
+fi
 export ORTAM_KEY_FILE=$ORTAM_HOME/key
-unset ORTAM_POOL ORTAM_CONTROLLER AWS_SESSION_TOKEN
+[[ ! -v ORTAM_CONTROLLER ]] || { echo 'Unset ORTAM_CONTROLLER on this server.' >&2; exit 1; }
+unset ORTAM_POOL AWS_SESSION_TOKEN
 {
   read -r runner
   read -r pool
@@ -102,6 +118,22 @@ if [[ -n $pool ]]; then export ORTAM_POOL=$pool; fi
 exec "$release" "$@"
 LAUNCH
 
+if [[ $runner == . ]]; then
+  {
+    echo '[Service]'
+    echo "User=$(id -un)"
+    cat <<'UNIT'
+ExecStart=/bin/sh -c 'exec "$$HOME/.local/bin/ortam" server serve "$$HOME/.nano-ortam/token"'
+KillMode=process
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target
+UNIT
+  } > "$tmp/api"
+  if [[ -e $unit ]] && ! cmp -s "$tmp/api" "$unit"; then
+    sed 's/" server serve /" serve /' "$tmp/api" | cmp -s - "$unit" || fail 'Existing API service differs.'
+  fi
+fi
 if [[ -e $release ]]; then
   cmp -s "$0" "$release" || fail 'Different binary for the same release.'
 fi
@@ -113,28 +145,15 @@ if ! cmp -s "$tmp/settings" "$home/current" || ! cmp -s "$tmp/cli" "$cli" || [[ 
   install -m 700 "$0" "$tmp/bin"
   mv -T "$tmp/bin" "$release"
   chmod 700 "$tmp/cli"
-  mv -T "$tmp/cli" "$cli"
   mv -T "$tmp/settings" "$home/current"
+  mv -T "$tmp/cli" "$cli"
 fi
 if [[ $runner == . ]]; then
   if [[ ! -e $home/token ]]; then
     openssl rand -hex 32 > "$tmp/token"
     mv "$tmp/token" "$home/token"
   fi
-  {
-    echo '[Service]'
-    echo "User=$(id -un)"
-    cat <<'UNIT'
-ExecStart=/bin/sh -c 'exec "$$HOME/.local/bin/ortam" serve "$$HOME/.nano-ortam/token"'
-KillMode=process
-Restart=on-failure
-[Install]
-WantedBy=multi-user.target
-UNIT
-  } > "$tmp/api"
-  if [[ -e $unit ]]; then
-    cmp -s "$tmp/api" "$unit" || fail 'Existing API service differs.'
-  else
+  if ! cmp -s "$tmp/api" "$unit"; then
     sudo install -m 644 "$tmp/api" "$unit"
     sudo systemctl daemon-reload
   fi

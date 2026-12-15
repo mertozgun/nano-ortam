@@ -42,7 +42,8 @@ code=0
 test "$code" = 125
 names=$("$bin" ls)
 test "$names" = base
-"$bin" save base project
+base=$("$bin" inspect base | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+check_save base "$base" project
 "$bin" run project -- sh -es -- "$v" <<'GUEST'
 echo "$1" >work
 sudo cp work /opt/proof

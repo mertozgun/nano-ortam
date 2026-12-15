@@ -9,6 +9,19 @@ d=$(mktemp -d)
 export ORTAM_KEY_FILE=$d/key
 openssl rand -hex 32 >"$d/key"
 
+check_save() {
+  "$bin" save "$1@$2" "$3" --json >"$d/saved"
+  if "$bin" save "$1@$2" "$3" --json >"$d/duplicate"; then exit 1; fi
+  test ! -s "$d/duplicate"
+  "$bin" inspect "$3" | python3 -c '
+import json,sys
+child = json.load(sys.stdin)
+assert child["state"] == "stopped" and child["id"] != sys.argv[1]
+with open(sys.argv[3]) as saved:
+    assert json.load(saved) == {"name":sys.argv[2], "id":child["id"]}
+' "$2" "$3" "$d/saved"
+}
+
 retire() (
   export ORTAM_HOME=$d/$1 ORTAM_STORE=$d/$2 ORTAM_KEY_FILE=$d/${3:-key}
   test -d "$ORTAM_HOME" || exit 0

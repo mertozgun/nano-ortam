@@ -4,14 +4,14 @@ Two agents propose fixes for a word counter. Both handle `one two`. Only one get
 
 This Python script gives each fix a copy of the same project, runs the tests in parallel and keeps the passing copy so you can open it yourself.
 
-The script calls the [Ortam CLI](commands.md) and includes both patches, so you can run it without a model key. You’ll need [Ortam](install.md), Python 3 on the host and three unused sandbox names (`project`, `spaces` and `words`).
+The script calls the [Ortam CLI](commands.md) and includes both patches, so you can run it without a model key. You’ll need the Ortam v0.19.0 candidate on the host and runners, Python 3 on the host and three unused sandbox names (`project`, `spaces` and `words`).
 
 ## Prepare the project once
 
 The counter must handle repeated spaces and empty input. Put the tests in a computer called `project`. Suspend it so you can reuse the starting point.
 
 ```sh
-ortam up project
+ortam up project --new --json
 ortam write project test_words.py <<'PY'
 from words import count
 
@@ -43,8 +43,9 @@ def ortam(*args, source=""):
         ["ortam", *args], input=source, text=True
     )
 
-def test(name):
-    info = json.loads(ortam("inspect", name))
+def test(line):
+    info = json.loads(line)
+    name = info["name"]
     target = name + "@" + info["id"]
     ortam("write", target, "words.py", source=patches[name])
     result = subprocess.run(
@@ -59,9 +60,9 @@ def test(name):
     else:
         result.check_returncode()
 
-ortam("fork", "project", *patches)
+receipts = ortam("fork", "project", *patches, "--json")
 with ThreadPoolExecutor(max_workers=2) as pool:
-    list(pool.map(test, patches))
+    list(pool.map(test, receipts.splitlines()))
 ```
 
 Expect both lines, in either order.
@@ -82,8 +83,8 @@ When you finish, delete the two remaining computers with `ortam delete words pro
 
 ## Handle an interrupted request
 
-- Give each attempt a unique name. Persist the `id` from [inspect](commands.md#inspect-a-computer) as soon as the computer exists. Use `name@id` so an old request can't affect a new computer with the same name.
-- A failed `fork` can leave some children running. Inspect each intended name before you try again. A lost reply can hide a completed command.
+- Give each attempt a unique name. Keep each JSON line from `up --json` or `fork --json`, including any lines emitted before an error. Use `name@id` so an old request can't affect a new computer with the same name.
+- A failed `fork` can leave some children running. Use [inspect](commands.md#inspect-a-computer) with each returned `name@id` before you try again. A name alone cannot tell you whether the computer belongs to your request. A lost reply can hide a completed command.
 - Keep a [log and a result file](access.md#leave-a-job-running) for long tasks. Check external effects separately. Rolling back a disk can't undo a push or an API request.
 
 The example trusts both patches. A guest with sudo can change its own tests. Evaluate untrusted submissions outside the guest and keep unrelated customers on separate infrastructure.

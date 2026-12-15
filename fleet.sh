@@ -24,6 +24,7 @@ if [ "$host" = "${DOWN:-}" ];then exit 255;fi
 if [ "$host" = "${WRONG:-}" ];then export ORTAM_STORE=$LAB/other;fi
 if [ -n "${DRAIN:-}" ]; then cat >/dev/null;fi
 case "$3" in
+ *"'up' '${FAIL_UP:-}@"*) exit 255 ;;
  *__probe*) if [ "$host" = "${INCOMPATIBLE:-}" ];then echo unknown;exit 0;fi ;;
 esac
 if [ "$host" = "${AFTER:-}" ];then sh -c "$3";exit 255;fi
@@ -57,6 +58,10 @@ test "$(owner dev)" = a
 "$bin" up dev --internet --memory 768
 if "$bin" up dev --offline;then exit 1;fi
 dev=$(id dev)
+: >"$TRACE"
+ORTAM_CONTROLLER=controller "$bin" inspect "dev@$dev" --live | python3 -c 'import json,sys; assert json.load(sys.stdin)["live"]=="running"'
+if grep '^b ' "$TRACE";then exit 1;fi
+DOWN=a "$bin" inspect dev --live | python3 -c 'import json,sys; assert json.load(sys.stdin)["live"]=="unknown"'
 test "$("$bin" exec "dev@$dev" -- echo "a'b")" = "a'b"
 "$bin" exec dev -- sh -ec 'echo state > proof; echo live >/dev/shm/t; sync'
 if DOWN=a "$bin" up dev;then exit 1;fi
@@ -103,21 +108,45 @@ preview=$!
 read -r link <"$d/link"
 fetch() { curl --noproxy '*' --fail --silent --max-time 15 "$link/proof"; }
 test "$(fetch)" = state
+ORTAM_CONTROLLER=controller check_save dev "$dev" running-copy
+"$bin" delete running-copy
 if AFTER=a "$bin" suspend dev;then exit 1;fi
 "$bin" suspend dev
 test "$(owner dev)" = None
-"$bin" save dev disk
+"$bin" inspect dev --live | python3 -c 'import json,sys; assert json.load(sys.stdin)["live"] is None'
+ORTAM_CONTROLLER=controller check_save dev "$dev" disk
 if INCOMPATIBLE=a ORTAM_POOL=a "$bin" up dev;then exit 1;fi
 INCOMPATIBLE=a "$bin" up dev
 test "$(owner dev)" = b
 test "$(fetch)" = state
 test "$("$bin" exec dev -- cat /dev/shm/t)" = live
-"$bin" fork dev left
+if ORTAM_CONTROLLER=controller "$bin" fork "dev@$dev" left base --json >"$d/children";then exit 1;fi
+python3 -c '
+import json,sys
+rows = list(map(json.loads, sys.stdin))
+assert sorted(r["name"] for r in rows) == ["base","left"]
+assert all(r["error"] and "id" not in r for r in rows)
+' <"$d/children"
+if "$bin" inspect left;then exit 1;fi
+if FAIL_UP=lost ORTAM_CONTROLLER=controller "$bin" fork "dev@$dev" left lost --json >"$d/children";then exit 1;fi
+python3 -c '
+import json,sys
+rows = list(map(json.loads, sys.stdin))
+assert len(rows) == 2
+children = {r["name"]:r for r in rows}
+assert children["left"] == {"name":"left","id":sys.argv[1]}
+assert children["lost"]["error"] and children["lost"]["id"] == sys.argv[2]
+' "$(id left)" "$(id lost)" <"$d/children"
+"$bin" delete lost
+if "$bin" inspect "left@$left" --live >"$d/error";then exit 1;fi
+python3 -c 'import json,sys; assert json.load(sys.stdin)=={"name":"left","error":"replaced"}' <"$d/error"
 if "$bin" delete "left@$left";then exit 1;fi
 if "$bin" exec "left@$left" -- true;then exit 1;fi
 "$bin" fork left second
 test "$("$bin" exec second -- cat proof)" = state
 "$bin" delete second left
+if "$bin" inspect left --live >"$d/error";then exit 1;fi
+python3 -c 'import json,sys; assert json.load(sys.stdin)=={"name":"left","error":"missing"}' <"$d/error"
 "$bin" stop dev
 "$bin" stop dev
 test "$(owner dev)" = None

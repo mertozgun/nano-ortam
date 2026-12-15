@@ -1,13 +1,13 @@
 # CLI and configuration
 
-This reference covers [Ortam v0.18.0](install.md). Run `ortam --version` to check your version and `ortam --help` for command syntax.
+This reference covers the v0.19.0 candidate. The [published release](install.md) is v0.18.0. The flags `--new`, `--json` and `--live` require v0.19.0. Run `ortam --version` to check your version and `ortam --help` for command syntax.
 
 In `ortam up NAME`, replace `NAME` with a name you choose, like `dev`. Use 1–128 lowercase ASCII letters, digits, dots, underscores, or hyphens. Names can't start with a dot or hyphen. To address an existing computer, you can pin its identity with `NAME@ID`. Creation targets take a new name.
 
 ## Start and stop
 
 ```text
-ortam up NAME [--memory MiB] [--cpus N] [--internet | --offline]
+ortam up NAME [--new] [--memory MiB] [--cpus N] [--internet | --offline] [--json]
 ortam suspend NAME
 ortam stop NAME
 ortam delete NAME[@ID] ...
@@ -17,6 +17,8 @@ ortam delete NAME[@ID] ...
 
 - `--memory` accepts even numbers from 512 to 65,536 MiB. `--cpus` accepts 1–64. Set these on a new or stopped computer.
 - `--internet` allows outbound access, including private services reachable from the host. `--offline` restricts it. Change policy on boot, wake, or fork. A running computer must first stop or suspend.
+- `--new` creates a computer only if the name is free. It rejects pinned names and existing computers, even when stopped.
+- `--json` prints one object with `name` and `id` on success. Use `NAME@ID` for later requests. If startup fails, check `inspect` before retrying. The computer may already exist.
 
 `suspend` retains processes. `stop` retains files. Each is safe to repeat in its own final state. To shut down a suspended computer cleanly, wake it first.
 
@@ -27,7 +29,7 @@ ortam delete NAME[@ID] ...
 ```text
 ortam ls
 ortam ps
-ortam inspect NAME
+ortam inspect NAME [--live]
 ```
 
 `ls` prints stored names, one per line. `ps` asks runners for live sessions. Each row has a name, MiB, CPU count, and status separated by tabs. Check the exit status. A failed pool query can print partial results.
@@ -42,6 +44,10 @@ ortam inspect NAME
 | `revision` | Stored version. This can change while the ID stays the same. |
 | `runner` | Pool runner alias when recorded, otherwise `null`. |
 | `recovery` | Token for [disk recovery](operations.md) or `null` when stopped. |
+
+`--live` adds a `live` field. For a claimed computer it checks only the recorded runner. The value is `running`, `starting`, `unconfirmed`, `stopping`, or `unsaved`. If Ortam cannot verify the runner, the value is `unknown`. Stopped and suspended computers return `null`.
+
+With `--live`, a missing name or a mismatched ID gives a nonzero exit status and an object with `name` and `error` (`missing` or `replaced`). Other failures can leave stdout empty.
 
 ## Work in a running computer
 
@@ -60,11 +66,19 @@ With no command, `exec` joins tmux or opens a temporary shell. `--tty` requests 
 ## Copy a computer
 
 ```text
-ortam save NAME COPY
-ortam fork NAME [--internet | --offline] CHILD ...
+ortam save NAME[@ID] COPY [--json]
+ortam fork NAME [--internet | --offline] CHILD ... [--json]
 ```
 
-`save` makes a stopped disk copy. `fork` starts one or more independent children, including memory when the parent is running or suspended. Children inherit settings unless you override networking. [Compare the outcomes](lifecycle.md).
+`save` makes a stopped disk copy of a running, suspended, or stopped computer. With `--json`, success prints one object with the copy's `name` and `id`. Use `COPY@ID` for later requests. If `COPY` already exists, the command fails and leaves stdout empty.
+
+`fork` starts one or more independent children, including memory when the parent is running or suspended. Children inherit settings unless you override networking. [Compare the outcomes](lifecycle.md).
+
+If any child name is already in use, `fork` skips all children. After the name checks pass, some children can start even if others fail.
+
+`fork --json` writes one JSON object per child to stdout in any order. Success includes `name` and `id`. An `error` means the child was skipped or startup is unconfirmed. If the error includes an ID, check `inspect NAME@ID` before retrying.
+
+Any failure gives a nonzero exit status. Invalid arguments, a failed parent capture, or a lost connection can leave some or all results missing.
 
 ## Keep edits only on success
 

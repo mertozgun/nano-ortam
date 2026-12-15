@@ -6,6 +6,7 @@ use crate::{
 use rayon::prelude::*;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::{
     io::{BufRead, BufReader, Read},
     os::unix::{
@@ -16,14 +17,15 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
-pub const HELP: &str = "ortam up NAME [--memory MiB] [--cpus N] [--internet | --offline]
+pub const HELP: &str =
+    "ortam up NAME [--new] [--memory MiB] [--cpus N] [--internet | --offline] [--json]
 ortam exec NAME [--tty] -- COMMAND ... | exec NAME
 ortam read NAME PATH | write NAME PATH < FILE
 ortam preview NAME PORT
-ortam ps | inspect NAME | delete NAME[@ID] ...
-ortam save NAME COPY | stop NAME
+ortam ps | inspect NAME [--live] | delete NAME[@ID] ...
+ortam save NAME[@ID] COPY [--json] | stop NAME
 ortam suspend NAME | recover NAME TOKEN
-ortam fork NAME [--internet | --offline] CHILD ...
+ortam fork NAME [--internet | --offline] CHILD ... [--json]
 ortam run NAME [--discard] [--internet | --offline] -- COMMAND ...
 ortam ls | import NAME IMAGE.qcow2 | pack NEW_DIRECTORY";
 
@@ -145,8 +147,8 @@ fn local(home: &Path, key: &str) -> Result<Option<Live>> {
     );
     Ok(Some(vm))
 }
-fn start(home: &Path, key: &str, args: &[String]) -> Result<()> {
-    let (name, _) = target(key)?;
+fn start(home: &Path, key: &str, args: &[String]) -> Result<String> {
+    let (name, expected) = target(key)?;
     let log = home.join(format!("{name}.log"));
     let mut runner = Command::new(env::current_exe()?);
     if env::var("ORTAM_STORE").is_ok_and(|s| s.starts_with("s3://"))
@@ -179,9 +181,14 @@ fn start(home: &Path, key: &str, args: &[String]) -> Result<()> {
                 .map_or(log_text.trim(), |(_, cause)| cause.trim())
         )
     }
-    ensure!(msg.starts_with("Ready "), "{}", msg.trim());
-    let _ = write!(std::io::stderr(), "{msg}");
-    Ok(())
+    let (id, message): (Option<String>, String) = serde_json::from_str(&msg)?;
+    let id = id.with_context(|| message.clone())?;
+    ensure!(
+        expected.is_none_or(|pin| pin == id),
+        "{name} has been replaced"
+    );
+    let _ = writeln!(std::io::stderr(), "{message}");
+    Ok(id)
 }
 
 impl Live {
@@ -269,6 +276,7 @@ fn volatile_ram(dir: &Path) -> Result<fs::File> {
 enum Control {
     Delete,
     Save(String),
+    SaveJson(String),
     Fork,
     Suspend,
     Stop,
@@ -281,7 +289,7 @@ fn request(vm: &Live, action: Control) -> Result<String> {
     let result: Result<String, String> = serde_json::from_reader(BufReader::new(socket))
         .with_context(|| format!("{action:?} unconfirmed"))?;
     let msg = result.map_err(anyhow::Error::msg)?;
-    if !matches!(action, Control::Fork) {
+    if !matches!(action, Control::Fork | Control::SaveJson(_)) {
         let _ = writeln!(std::io::stderr(), "{msg}");
     }
     Ok(msg)
@@ -314,12 +322,27 @@ fn capture(home: &Path, name: &str) -> Result<String> {
 }
 
 fn fork(home: &Path, name: &str, args: &[String], pool: &[&str]) -> Result<()> {
+    let (args, json) = json_output(args);
     let (children, network) = branches(name, args)?;
     let backend = Backend::new(home, false)?;
-    let targets = children
+    let checks = children
         .par_iter()
         .map(|name| disk::Entry::vacant(&backend.store, name))
-        .collect::<Result<Vec<_>>>()?;
+        .collect::<Vec<_>>();
+    if json && checks.iter().any(Result::is_err) {
+        for (name, check) in children.iter().zip(&checks) {
+            let error = match check {
+                Err(e) => format!("{e:#}"),
+                Ok(_) => "skipped because another child name is unavailable".into(),
+            };
+            writeln!(
+                std::io::stdout(),
+                "{}",
+                json!({"name": name, "error": error})
+            )?;
+        }
+    }
+    let targets = checks.into_iter().collect::<Result<Vec<_>>>()?;
     let parent = disk::Entry::read(&backend.store, name)?;
     let realm = backend.store.identity()?;
     let (manifest, mut config, mut phase, _): disk::Record =
@@ -331,7 +354,9 @@ fn fork(home: &Path, name: &str, args: &[String], pool: &[&str]) -> Result<()> {
                 let runner = fleet::owner(pool, parent.head())?;
                 fleet::query(runner, &realm, &["__capture".into(), key])?
             };
-            serde_json::from_str(&reply)?
+            let record: disk::Record = serde_json::from_str(&reply)?;
+            ensure!(record.3 == parent.head().id, "parent has been replaced");
+            record
         } else {
             parent.snapshot()?
         };
@@ -346,24 +371,41 @@ fn fork(home: &Path, name: &str, args: &[String], pool: &[&str]) -> Result<()> {
         .par_iter()
         .zip(targets)
         .enumerate()
-        .map(|(i, (name, mut child))| {
+        .map(|(i, (name, mut child))| -> Result<usize> {
             child.config = config;
             child.phase = phase.clone();
+            let mut record = json!({"name":name, "id":child.id});
             let launch = child.publish(&backend, &manifest).and_then(|_| {
                 let key = format!("{name}@{}", child.id);
                 if let Some(host) = places.get(i) {
-                    fleet::apply(host, &realm, &["up".into(), key])
+                    if !json {
+                        return fleet::apply(host, &realm, &["up".into(), key]);
+                    }
+                    let reply = fleet::query(host, &realm, &["up".into(), key, "--json".into()])
+                        .context("startup unconfirmed")?;
+                    ensure!(
+                        serde_json::from_str::<serde_json::Value>(&reply)? == record,
+                        "runner did not confirm {name}@{}",
+                        child.id
+                    );
                 } else {
-                    start(home, &key, &[])
+                    start(home, &key, &[])?;
                 }
+                Ok(())
             });
-            if let Err(e) = launch {
-                eprintln!("{name}@{}: {e:#}", child.id);
-                return 1;
+            if let Err(e) = &launch {
+                if json {
+                    record["error"] = format!("{e:#}").into();
+                } else {
+                    eprintln!("{name}@{}: {e:#}", child.id);
+                }
             }
-            0
+            if json {
+                writeln!(std::io::stdout(), "{record}")?;
+            }
+            Ok(usize::from(launch.is_err()))
         })
-        .sum::<usize>();
+        .sum::<Result<usize>>()?;
     ensure!(
         failures == 0,
         "{failures} forks unconfirmed. Inspect each child. Use up for a stopped or suspended child. For a claim, check the runner and use recover only after fencing it"
@@ -428,6 +470,17 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
     }
     let backend = Backend::new(home, false)?;
     let entry = disk::Entry::read(&backend.store, key)?;
+    let args = match args {
+        [flag, rest @ ..] if flag == "--new" => {
+            valid(key)?;
+            ensure!(
+                entry.state().is_none(),
+                "computer already exists, choose a new name"
+            );
+            rest
+        }
+        _ => args,
+    };
     let runner = env::var("ORTAM_RUNNER")
         .ok()
         .or_else(|| entry.head().runner().map(str::to_owned));
@@ -521,16 +574,21 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
 
     disk.check()?;
     disk.ready();
-    let status = if let Err(error) = record(&live, &mut published) {
+    let (ready, status) = if let Err(error) = record(&live, &mut published) {
         let _ = writeln!(std::io::stderr(), "publishing runner status: {error:#}");
-        "Guest active, runner status unconfirmed. Check ps for"
+        (
+            None,
+            "Guest active, runner status unconfirmed. Check ps for",
+        )
     } else if live.state == Status::Running {
-        "Ready"
+        (Some(&live.id), "Ready")
     } else {
-        "Guest active, login, clock or DNS unconfirmed. Try exec on"
+        (
+            None,
+            "Guest active, login, clock or DNS unconfirmed. Try exec on",
+        )
     };
-    let _ = writeln!(
-        std::io::stdout(),
+    let message = format!(
         "{status} {name} in {:.2}s, {} compressed block bytes fetched{}",
         started.elapsed().as_secs_f64(),
         backend.bytes(),
@@ -540,6 +598,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
             String::new()
         }
     );
+    let _ = writeln!(std::io::stdout(), "{}", json!([ready, message]));
     let mut io = Some(io);
     let mut login = Instant::now();
 
@@ -637,7 +696,7 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
             {
                 bail!("shutdown incomplete, retry stop")
             }
-            if !matches!(action, Control::Save(_)) {
+            if !matches!(action, Control::Save(_) | Control::SaveJson(_)) {
                 published = None;
             }
             match &action {
@@ -653,11 +712,15 @@ fn serve(home: &Path, key: &str, args: &[String]) -> Result<()> {
                         .with_context(|| format!("guest gone, deletion of {name}@{} unconfirmed, check inspect for a remaining claim", live.id))?;
                     Ok(format!("Deleted {name}"))
                 }
-                Control::Save(save) => {
+                Control::Save(save) | Control::SaveJson(save) => {
                     let child = disk::Entry::vacant(&backend.store, save)?;
                     sync_guest(dir, &live, None)?;
-                    let n = disk.save_copy(child, dir)?;
-                    Ok(format!("Saved {save} ({n} changed blocks)"))
+                    let (n, id) = disk.save_copy(child, dir)?;
+                    if matches!(action, Control::SaveJson(_)) {
+                        Ok(id)
+                    } else {
+                        Ok(format!("Saved {save} ({n} changed blocks)"))
+                    }
                 }
                 Control::Fork => {
                     ensure!(live.state == Status::Running, "{name} is {}", live.state);
@@ -767,6 +830,45 @@ pub fn tty(args: &[String]) -> bool {
         && std::io::stdin().is_terminal()
 }
 
+fn json_output(args: &[String]) -> (&[String], bool) {
+    match args {
+        [args @ .., flag] if flag == "--json" => (args, true),
+        _ => (args, false),
+    }
+}
+
+fn live_status(
+    home: &Path,
+    pool: &[&str],
+    store: &Store,
+    name: &str,
+    head: &disk::Head,
+) -> Result<String> {
+    let key = format!("{name}@{}", head.id);
+    if pool.is_empty() {
+        return Ok(current(home, &key)?.state.to_string());
+    }
+    let runner = fleet::owner(pool, head)?;
+    let text = fleet::query(
+        runner,
+        &store.identity()?,
+        &["inspect".into(), key, "--live".into()],
+    )?;
+    let reply: serde_json::Value = serde_json::from_str(&text)?;
+    ensure!(
+        reply["name"] == name
+            && reply["id"] == head.id
+            && reply["recovery"].as_str() == head.claim(),
+        "runner claim changed"
+    );
+    match reply["live"].as_str() {
+        Some(status @ ("running" | "starting" | "unconfirmed" | "stopping" | "unsaved")) => {
+            Ok(status.into())
+        }
+        _ => bail!("unconfirmed runner status"),
+    }
+}
+
 pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
     match args {
         [cmd, name, opts @ ..] if cmd == "run" => {
@@ -813,15 +915,41 @@ pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
                 writeln!(std::io::stdout(), "{name}")?;
             }
         }
-        [cmd, name] if cmd == "inspect" => {
-            let entry = disk::Entry::read(&Store::open(&home()?, false)?, name)?;
-            let state = entry.state().context("no such computer")?;
+        [cmd, key, opts @ ..] if cmd == "inspect" => {
+            ensure!(opts.is_empty() || opts == ["--live"], "{HELP}");
+            let live = !opts.is_empty();
+            let (name, pin) = target(key)?;
+            let home = home()?;
+            let store = Store::open(&home, false)?;
+            let entry = disk::Entry::read(&store, name)?;
             let head = entry.head();
-            writeln!(
-                std::io::stdout(),
-                "{}",
-                serde_json::json!({"name":target(name)?.0,"state":state,"id":head.id,"config":head.config,"runner":head.runner(),"recovery":head.recovery(),"revision":head.number()})
-            )?;
+            let state = entry.state();
+            let matches = pin.is_none_or(|id| id == head.id);
+            if live && (state.is_none() || !matches) {
+                let error = if state.is_none() {
+                    store.confirm_store()?;
+                    "missing"
+                } else {
+                    "replaced"
+                };
+                writeln!(std::io::stdout(), "{}", json!({"name":name,"error":error}))?;
+            }
+            let state = state.context("no such computer")?;
+            ensure!(matches, "{name} has been replaced");
+            let mut record = json!({
+                "name": name, "state": state, "id": head.id, "config": head.config,
+                "runner": head.runner(), "recovery": head.recovery(), "revision": head.number()
+            });
+            if live {
+                record["live"] = head
+                    .claim()
+                    .map(|_| {
+                        live_status(&home, pool, &store, name, head)
+                            .unwrap_or_else(|_| "unknown".into())
+                    })
+                    .into();
+            }
+            writeln!(std::io::stdout(), "{record}")?;
         }
         [cmd, key, token] if cmd == "recover" => {
             let home = home()?;
@@ -908,17 +1036,32 @@ pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
             write!(std::io::stdout(), "{}", capture(&home()?, name)?)?
         }
         [cmd, name, children @ ..] if cmd == "fork" => fork(&home()?, name, children, pool)?,
-        [cmd, name, opts @ ..] if cmd == "up" => {
+        [cmd, key, opts @ ..] if cmd == "up" => {
             let home = home()?;
-            if let Some(vm) = local(&home, name)? {
+            let (name, _) = target(key)?;
+            let (opts, json) = json_output(opts);
+            let id = if let Some(vm) = local(&home, key)? {
+                ensure!(
+                    !opts.iter().any(|arg| arg == "--new"),
+                    "computer already exists, choose a new name"
+                );
                 ensure!(vm.state == Status::Running, "{name} is {}", vm.state);
                 ensure!(
                     configure(vm.config, opts)? == vm.config,
                     "stop {name} before changing its configuration"
                 );
-                checked(ssh(&vm.dir, &vm.port).arg("true").stdin(Stdio::null()))?;
+                checked(
+                    ssh(&vm.dir, &vm.port)
+                        .arg("true")
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null()),
+                )?;
+                vm.id
             } else {
-                start(&home, name, opts)?;
+                start(&home, key, opts)?
+            };
+            if json {
+                writeln!(std::io::stdout(), "{}", json!({"name":name,"id":id}))?;
             }
         }
         [cmd, name, opts @ ..] if cmd == "exec" || cmd == "__connect" => {
@@ -952,15 +1095,24 @@ pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
             };
             return Err(guest.exec().into());
         }
-        [cmd, name, copy] if cmd == "save" => {
+        [cmd, name, copy, opts @ ..] if cmd == "save" => {
+            let (opts, json) = json_output(opts);
+            ensure!(opts.is_empty(), "{HELP}");
             valid(copy)?;
             let home = home()?;
-            if let Some(vm) = local(&home, name)? {
-                request(&vm, Control::Save(copy.clone()))?;
+            let id = if let Some(vm) = local(&home, name)? {
+                if !json {
+                    request(&vm, Control::Save(copy.clone()))?;
+                    return Ok(ExitCode::SUCCESS);
+                }
+                request(&vm, Control::SaveJson(copy.clone()))?
             } else {
                 let backend = Backend::new(&home, false)?;
                 let (disk, config, _, _) = disk::Entry::read(&backend.store, name)?.snapshot()?;
-                backend.copy(copy, &disk, config)?;
+                backend.copy(copy, &disk, config)?
+            };
+            if json {
+                writeln!(std::io::stdout(), "{}", json!({"name":copy,"id":id}))?;
             }
         }
         [cmd, key] if cmd == "stop" || cmd == "suspend" => {

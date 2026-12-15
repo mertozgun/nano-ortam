@@ -158,10 +158,11 @@ impl Backend {
         }
         Ok(Some(block))
     }
-    pub fn copy(&self, name: &str, m: &Manifest, config: Config) -> Result<()> {
+    pub fn copy(&self, name: &str, m: &Manifest, config: Config) -> Result<String> {
         let mut child = Entry::vacant(&self.store, name)?;
         child.config = config;
-        child.publish(self, m)
+        child.publish(self, m)?;
+        Ok(child.id)
     }
     pub fn import(&self, mut target: Head, file: &File) -> Result<()> {
         target.publish(self, &self.image(file)?)
@@ -818,7 +819,7 @@ impl Disk {
 
     #[cfg(test)]
     pub fn save(&mut self, name: &str) -> Result<usize> {
-        self.update(|backend, next| backend.copy(name, next, Config::default()))
+        self.update(|backend, next| backend.copy(name, next, Config::default()).map(drop))
     }
     pub fn stage(&mut self) -> Result<()> {
         self.update(|_, _| Ok(())).map(|_| ())
@@ -851,7 +852,7 @@ impl Disk {
         })
     }
 
-    pub fn save_copy(&self, mut child: Head, dir: &Path) -> Result<usize> {
+    pub fn save_copy(&self, mut child: Head, dir: &Path) -> Result<(usize, String)> {
         let backend = &self.work.backend;
         let mut frame = self.frozen(dir)?;
         frame.upload(backend)?;
@@ -862,7 +863,7 @@ impl Disk {
             child.config = owner.config;
         }
         child.publish(backend, &frame.manifest)?;
-        Ok(frame.changes.len())
+        Ok((frame.changes.len(), child.id))
     }
 
     fn update(&mut self, commit: impl FnOnce(&Backend, &Manifest) -> Result<()>) -> Result<usize> {
@@ -1137,7 +1138,7 @@ mod tests {
         disk.flush()?;
         let revision = Entry::read(&backend.store, "live")?.head.current();
         let child = Entry::vacant(&backend.store, "copy")?;
-        disk.save_copy(child, root)?;
+        let (_, copy_id) = disk.save_copy(child, root)?;
         assert_eq!(
             Entry::read(&backend.store, "live")?.head.current(),
             revision
@@ -1147,6 +1148,7 @@ mod tests {
         let current = Entry::read(&backend.store, "live")?;
         let (_, mut original) = current.replay(&backend, root)?;
         let (mut copy, saved) = Disk::open(backend, "copy", root)?;
+        assert_eq!(copy_id, saved.id);
         assert_eq!(saved.config.memory, 2048);
         let mut buf = [0; 6];
         original.read(16, &mut buf)?;
@@ -1544,7 +1546,7 @@ mod tests {
                 std::thread::spawn(move || writer.write(at + 2, b"z"))
                     .join()
                     .unwrap()?;
-                store.copy("before", next, Config::default())
+                store.copy("before", next, Config::default()).map(drop)
             })?,
             1
         );

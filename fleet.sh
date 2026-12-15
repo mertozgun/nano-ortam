@@ -7,10 +7,16 @@ finish() {
 export LAB=$d ORTAM_HOME=$d/controller ORTAM_STORE=$d/store TRACE=$d/trace
 : >"$TRACE"
 preview=
-"$bin" server import base "$image"
-"$bin" server pack "$d/other"
+"$bin" import base "$image"
+"$bin" pack "$d/other"
 mkdir "$d/bin"
-ln -s "$bin" "$d/bin/ortam"
+client=${CLIENT:-$(dirname "$bin")/ortam}
+export HOST_BIN=$bin
+cat > "$d/bin/ortam" <<'WRAPPER'
+#!/bin/sh
+exec "$HOST_BIN" __client "$@"
+WRAPPER
+chmod 700 "$d/bin/ortam"
 cat >"$d/bin/ssh" <<'SSH'
 #!/bin/sh
 if [ "$1" != -oForwardAgent=no ]; then exec /usr/bin/ssh "$@";fi
@@ -36,7 +42,7 @@ export PATH="$d/bin:$PATH" ORTAM_POOL=a,b
 laptop() (
   unset ORTAM_HOME ORTAM_STORE ORTAM_KEY_FILE
   export HOME=$LAB/laptop
-  exec "$bin" "$@"
+  exec "$client" "$@"
 )
 mkdir "$d/laptop"
 if laptop ps 2>"$d/error"; then exit 1;fi
@@ -49,14 +55,22 @@ if laptop connect empty || laptop connect -oBad || laptop disconnect other; then
 test "$(laptop connect)" = controller
 test "$(laptop ls)" = base
 : >"$TRACE"
-if laptop server status || laptop recover dev old || laptop __image; then exit 1;fi
+for op in server install serve import status recover pack __image __client __run; do
+  if laptop "$op" || "$bin" __client "$op"; then exit 1;fi
+done
+for args in '__run dev' '__probe' '__capture dev'; do
+  if (unset ORTAM_POOL; ORTAM_HOME=/dev/null "$bin" __client $args) 2>"$d/error"; then exit 1;fi
+  grep -q 'ortam up NAME' "$d/error"
+done
+if (ORTAM_REMOTE=1 laptop ls) || (ORTAM_FLEET_STORE=other laptop ls); then exit 1;fi
+if ORTAM_CONTROLLER=controller "$bin" status; then exit 1;fi
 test ! -s "$TRACE"
 if (DOWN=controller laptop ls); then exit 1;fi
 test "$(DOWN=controller ORTAM_CONTROLLER=standalone laptop ls)" = base
 test ! -e "$d/laptop/.nano-ortam"
 printf 'base\nbase\n' >"$d/names"
 while read -r name;do
-  DRAIN=1 ORTAM_CONTROLLER=controller "$bin" inspect "$name" >/dev/null
+  DRAIN=1 ORTAM_CONTROLLER=controller "$client" inspect "$name" >/dev/null
   echo "$name"
 done <"$d/names" >"$d/seen"
 cmp "$d/names" "$d/seen"
@@ -64,10 +78,10 @@ owner() { "$bin" inspect "$1" | python3 -c 'import json,sys; print(json.load(sys
 id() { "$bin" inspect "$1" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])'; }
 "$bin" save base starter
 base=starter@$(id starter)
-if AFTER=controller ORTAM_CONTROLLER=controller "$bin" save "$base" article --request edit-1 --json >/dev/null; then exit 1;fi
+if AFTER=controller ORTAM_CONTROLLER=controller "$client" save "$base" article --request edit-1 --json >/dev/null; then exit 1;fi
 article=$(id article)
 "$bin" delete "$base"
-ORTAM_CONTROLLER=controller "$bin" save "$base" article --request edit-1 --json | python3 -c '
+ORTAM_CONTROLLER=controller "$client" save "$base" article --request edit-1 --json | python3 -c '
 import json,sys
 assert json.load(sys.stdin)=={"name":"article","id":sys.argv[1]}
 ' "$article"
@@ -76,10 +90,10 @@ if "$bin" save "$base" article --request edit-2 --json;then exit 1;fi
 if "$bin" save "$base" article --request edit-1 --json;then exit 1;fi
 if ORTAM_POOL=bad/host "$bin" up dev; then exit 1;fi
 if "$bin" up Dev; then exit 1;fi
-if ORTAM_CONTROLLER=controller "$bin" --pool a,b up bypass; then exit 1;fi
-if ORTAM_CONTROLLER=controller "$bin" --host a up bypass; then exit 1;fi
+if ORTAM_CONTROLLER=controller "$client" --pool a,b up bypass; then exit 1;fi
+if ORTAM_CONTROLLER=controller "$client" --host a up bypass; then exit 1;fi
 if (unset ORTAM_POOL; "$bin" --controller up missing);then exit 1;fi
-names=$(ORTAM_CONTROLLER=standalone "$bin" ls)
+names=$(ORTAM_CONTROLLER=standalone "$client" ls)
 test "$names" = base
 if "$bin" --controller __run dev;then exit 1;fi
 if WRONG=b "$bin" ps;then exit 1;fi
@@ -93,7 +107,7 @@ test "$(owner dev)" = a
 if "$bin" up dev --offline;then exit 1;fi
 dev=$(id dev)
 : >"$TRACE"
-ORTAM_CONTROLLER=controller "$bin" inspect "dev@$dev" --live | python3 -c 'import json,sys; assert json.load(sys.stdin)["live"]=="running"'
+ORTAM_CONTROLLER=controller "$client" inspect "dev@$dev" --live | python3 -c 'import json,sys; assert json.load(sys.stdin)["live"]=="running"'
 if grep '^b ' "$TRACE";then exit 1;fi
 DOWN=a "$bin" inspect dev --live | python3 -c 'import json,sys; assert json.load(sys.stdin)["live"]=="unknown"'
 test "$("$bin" exec "dev@$dev" -- echo "a'b")" = "a'b"
@@ -108,7 +122,7 @@ test "$(owner dev)" = a
 test ! -e "$d/controller/owners"
 mv "$d/controller" "$d/old"
 test "$("$bin" exec dev -- cat proof)" = state
-test "$(ORTAM_CONTROLLER=controller "$bin" exec dev -- cat proof)" = state
+test "$(ORTAM_CONTROLLER=controller "$client" exec dev -- cat proof)" = state
 "$bin" fork dev --offline left middle right
 test "$(for vm in left middle right;do owner "$vm";done|sort -u|wc -l)" -eq 2
 for vm in left middle right;do
@@ -137,26 +151,26 @@ PYTHON
 }
 start_app
 mkfifo "$d/link"
-env -u ORTAM_HOME -u ORTAM_STORE -u ORTAM_KEY_FILE HOME="$d/laptop" "$bin" preview dev 8123 >"$d/link" &
+env -u ORTAM_HOME -u ORTAM_STORE -u ORTAM_KEY_FILE HOME="$d/laptop" "$client" preview dev 8123 >"$d/link" &
 preview=$!
 read -r link <"$d/link"
 laptop disconnect
 if laptop ls; then exit 1;fi
 fetch() { curl --noproxy '*' --fail --silent --max-time 15 "$link/proof"; }
 test "$(fetch)" = state
-ORTAM_CONTROLLER=controller check_save dev "$dev" running-copy
+(bin=$client ORTAM_CONTROLLER=controller check_save dev "$dev" running-copy)
 "$bin" delete running-copy
 if AFTER=a "$bin" suspend dev;then exit 1;fi
 "$bin" suspend dev
 test "$(owner dev)" = None
 "$bin" inspect dev --live | python3 -c 'import json,sys; assert json.load(sys.stdin)["live"] is None'
-ORTAM_CONTROLLER=controller check_save dev "$dev" disk
+(bin=$client ORTAM_CONTROLLER=controller check_save dev "$dev" disk)
 if INCOMPATIBLE=a ORTAM_POOL=a "$bin" up dev;then exit 1;fi
 INCOMPATIBLE=a "$bin" up dev
 test "$(owner dev)" = b
 test "$(fetch)" = state
 test "$("$bin" exec dev -- cat /dev/shm/t)" = live
-if ORTAM_CONTROLLER=controller "$bin" fork "dev@$dev" left base --json >"$d/children";then exit 1;fi
+if ORTAM_CONTROLLER=controller "$client" fork "dev@$dev" left base --json >"$d/children";then exit 1;fi
 python3 -c '
 import json,sys
 rows = list(map(json.loads, sys.stdin))
@@ -164,7 +178,7 @@ assert sorted(r["name"] for r in rows) == ["base","left"]
 assert all(r["error"] and "id" not in r for r in rows)
 ' <"$d/children"
 if "$bin" inspect left;then exit 1;fi
-if FAIL_UP=lost ORTAM_CONTROLLER=controller "$bin" fork "dev@$dev" left lost --json >"$d/children";then exit 1;fi
+if FAIL_UP=lost ORTAM_CONTROLLER=controller "$client" fork "dev@$dev" left lost --json >"$d/children";then exit 1;fi
 python3 -c '
 import json,sys
 rows = list(map(json.loads, sys.stdin))

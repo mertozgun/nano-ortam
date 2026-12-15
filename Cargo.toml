@@ -1,10 +1,21 @@
-[package]
-name = "ortam"
-version = "0.24.0"
+[workspace]
+members = ["cli"]
+default-members = [".", "cli"]
+resolver = "3"
+
+[workspace.package]
+version = "0.25.0"
 edition = "2024"
 license = "MIT"
 
+[package]
+name = "ortamd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
 [dependencies]
+ortam = { path = "cli" }
 anyhow = "1"
 tempfile = "3"
 curl = "0.4.51"
@@ -19,5 +30,4 @@ zstd = "0.13"
 rayon = "1"
 rustix = {version = "1", features = ["event", "fs", "stdio"]}
 tiny_http_dh = { version = "0.12.4", default-features = false }
-base64 = "0.22.1"
 subtle = "2"

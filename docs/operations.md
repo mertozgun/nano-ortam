@@ -43,7 +43,7 @@ Host loss doesn't release a running computer's claim on its disk.
 1. **Power off the old runner and prevent it from restarting.** Verify that it cannot execute or write. Losing SSH access or waiting for a timeout is insufficient. If you can't verify isolation, stop here.
 2. Connect to the same independent store with the same key. Run `recover` on the disk's CPU architecture. In a pool the controller runs it. For a detached volume, mount the existing filesystem without formatting it. If the disk lived only on the lost host, you need a backup.
 3. Run `ortam inspect dev` again. Verify the computer ID (shown below as `ID`) and copy the current `recovery` value. For an incompatible suspension, first try a [matching runner](deploy.md#match-the-runners).
-4. **Only if you can give up memory and any newer pending state**, run `ortam server recover dev@ID TOKEN` with that value. The token protects against a changed claim or suspension. It cannot tell whether the old machine is dead.
+4. **Only if you can give up memory and any newer pending state**, run `ortamd recover dev@ID TOKEN` with that value. The token protects against a changed claim or suspension. It cannot tell whether the old machine is dead.
 5. Inspect again. Expect `stopped`. You can make a disk copy with `ortam save dev@ID review` before starting Linux. Run `ortam up dev@ID`, check application data, and reconcile external effects before sending new work.
 
 ## What survived a reset

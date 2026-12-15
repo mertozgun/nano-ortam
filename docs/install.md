@@ -14,37 +14,27 @@ test -c /dev/kvm && echo 'KVM ready'
 
 If you don't see `KVM ready`, check that hardware virtualization is enabled.
 
-## Install the CLI
-
-Run the same installer on the server and your laptop. It checks the download against the release checksum.
-
-```sh
-curl -fsSL https://ortam.dev/install.sh | sh
-```
-
-If the installer prints an `export PATH` command, run it in this shell. On your laptop, [connect to the server](deploy.md#work-from-your-laptop) once setup is complete.
-
 ## Install on the server
 
 Choose an empty prefix in your bucket. Set the [four S3 variables](storage.md#use-s3) in the server's environment. Keep credentials out of agent prompts and chat. Replace `my-bucket/ortam` with your own location.
 
 ```sh
-ortam server install s3://my-bucket/ortam
+curl -fsSL https://ortam.dev/install.sh | sh -s -- server s3://my-bucket/ortam
 ```
 
-Ortam installs QEMU, prepares a Debian 13 disk named `base` and starts a [private API](api.md#call-the-same-api-over-http). Leave `base` stopped. Each new computer starts with its own writable copy.
+The installer verifies the Linux server download, installs QEMU, prepares a Debian 13 disk named `base` and starts a [private API](api.md#call-the-same-api-over-http). Leave `base` stopped. Each new computer starts with its own writable copy.
 
 **Back up `~/.nano-ortam/key` off the server.** Losing both the server and that file means losing the computers. Keep the whole directory private. It also contains the S3 credentials and API token.
 
 ## Run your first command
 
-Sign out and back in to pick up KVM access and the new command. Check storage with `ortam server status`. Then run your first command.
+Sign out and back in for KVM access. On this host, use `ortamd` for maintenance and `ortam` to work on a computer. Check storage with `ortamd status`, then try the sandbox.
 
 ```sh
 ortam up dev
 ortam exec dev -- whoami
 ```
 
-You should see `debian`. Open a shell with `ortam exec dev`, [fork a running web server](fork.md) or [connect your app](typescript.md).
+You should see `debian`. [Connect from your laptop](deploy.md#work-from-your-laptop), open a shell with `ortam exec dev`, [fork a running web server](fork.md) or [connect your app](typescript.md).
 
 For another server or a new release, follow [maintenance and expansion](deploy.md).

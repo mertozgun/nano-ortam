@@ -16,14 +16,14 @@ test("a backend can return to its own computer", async t => {
     PATH: process.env.PATH, HOME: dir, ORTAM_HOME: dir + "/home",
     ORTAM_STORE: dir + "/store", ORTAM_KEY_FILE: dir + "/key",
   }
-  const cli = (...args) => execFileSync("ortam", args, { env, encoding: "utf8" })
+  const cli = (...args) => execFileSync("ortamd", args, { env, encoding: "utf8" })
   const token = randomBytes(32).toString("hex")
   writeFileSync(dir + "/token", token, { mode: 0o600 })
   writeFileSync(env.ORTAM_KEY_FILE, randomBytes(32).toString("hex"))
   const image = process.env.IMAGE
   if (!image) execFileSync("qemu-img", ["create", "-f", "qcow2", dir + "/disk", "8M"])
-  cli("server", "import", "base", image ? resolve(image) : dir + "/disk")
-  const server = spawn("ortam", ["server", "serve", dir + "/token", "0"],
+  cli("import", "base", image ? resolve(image) : dir + "/disk")
+  const server = spawn("ortamd", ["serve", dir + "/token", "0"],
     { env, stdio: ["ignore", "pipe", "inherit"] })
   t.after(() => {
     server.kill()
@@ -54,7 +54,7 @@ test("a backend can return to its own computer", async t => {
   const base = await post("inspect", { computer: "base" })
   assert.equal((await api.inspect("base")).pin, base.computer)
   function local(op, body) {
-    return JSON.parse(execFileSync("ortam", ["api", op], { env, input: JSON.stringify(body), encoding: "utf8" }))
+    return JSON.parse(execFileSync("ortamd", ["api", op], { env, input: JSON.stringify(body), encoding: "utf8" }))
   }
   assert.deepEqual(local("inspect", { computer: "base" }), base)
   assert.equal(base.state, "stopped")
@@ -142,7 +142,7 @@ test("a backend can return to its own computer", async t => {
   assert.deepEqual(await post("save", request), first)
   await post("delete", first)
   await post("save", request, 502)
-  cli("server", "import", "dev", image ? resolve(image) : dir + "/disk")
+  cli("import", "dev", image ? resolve(image) : dir + "/disk")
   await post("delete", first, 502)
   await post("inspect", first, 409)
   await assert.rejects(api.inspect(dev.pin), { reason: "replaced" })

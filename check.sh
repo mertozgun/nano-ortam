@@ -10,21 +10,21 @@ mkdir -p "$d/search/private"
 chmod 111 "$d/search"
 test ! -r "$d/search"
 qemu-img create -f qcow2 "$d/small" 8M
-ORTAM_STORE="$d/search/private/store" "$bin" server import first "$d/small"
+ORTAM_STORE="$d/search/private/store" "$bin" import first "$d/small"
 chmod 300 "$d/search"
-ORTAM_STORE="$d/search/private/store" "$bin" server import second "$d/small"
-if ORTAM_STORE="$d/search/new/branch/store" "$bin" server import third "$d/small"; then exit 1;fi
+ORTAM_STORE="$d/search/private/store" "$bin" import second "$d/small"
+if ORTAM_STORE="$d/search/new/branch/store" "$bin" import third "$d/small"; then exit 1;fi
 test ! -e "$d/search/new/branch/store/env-third"
 chmod 700 "$d/search"
-ORTAM_STORE="$d/search/new/branch/store" "$bin" server import third "$d/small"
+ORTAM_STORE="$d/search/new/branch/store" "$bin" import third "$d/small"
 before=$(cksum <"$image")
 echo garbage >"$d/bad"
-if "$bin" server import base "$d/bad"; then exit 1; fi
-if "$bin" server import ../escape "$image"; then exit 1; fi
-"$bin" server import base "$image"
-if "$bin" server import base "$image"; then exit 1; fi
+if "$bin" import base "$d/bad"; then exit 1; fi
+if "$bin" import ../escape "$image"; then exit 1; fi
+"$bin" import base "$image"
+if "$bin" import base "$image"; then exit 1; fi
 openssl rand -hex 32 >"$d/other-key"
-if ORTAM_KEY_FILE="$d/other-key" "$bin" server import other "$image"; then exit 1; fi
+if ORTAM_KEY_FILE="$d/other-key" "$bin" import other "$image"; then exit 1; fi
 names=$("$bin" ls)
 test "$names" = base
 test "$before" = "$(cksum <"$image")"
@@ -107,7 +107,7 @@ test -z "$(find "$ORTAM_HOME" -name '.vm-*')"
 test ! -s "$d/empty"
 unset ORTAM_STORE ORTAM_KEY_FILE
 export ORTAM_HOME="$d/default" AWS_SESSION_TOKEN=dummy
-"$bin" server import base "$image"
+"$bin" import base "$image"
 test -f "$ORTAM_HOME/key"
 if "$bin" up prep --ephemeral; then exit 1; fi
 "$bin" save base prep
@@ -125,6 +125,6 @@ test "$("$bin" read prep task)" = prepared
 if "$bin" inspect prep; then exit 1; fi
 test -z "$(find "$ORTAM_HOME" -name '.vm-*')"
 mv "$ORTAM_HOME/key" "$d/missing"
-if "$bin" server import second "$image"; then exit 1; fi
+if "$bin" import second "$image"; then exit 1; fi
 test ! -e "$ORTAM_HOME/key"
 echo PASS

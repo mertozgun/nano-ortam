@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 unset ORTAM_CONTROLLER ORTAM_POOL ORTAM_RUNNER ORTAM_FLEET_STORE
-bin=$(command -v "${BIN:-target/release/ortam}")
+bin=$(command -v "${BIN:-target/release/ortamd}")
 case "$bin" in /*) ;; *) bin=$PWD/$bin;; esac
 image=${1:?pass a Debian genericcloud qcow2}
 test -r "$image"

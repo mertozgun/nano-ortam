@@ -16,18 +16,22 @@ jobs:
           sudo chown "$USER" /dev/kvm
           test -c /dev/kvm
       - run: |
-          cargo fmt --check
+          cargo fmt --all --check
           cargo clippy --locked --release --all-targets -- -D warnings
           cargo test --locked --release
           cargo build --locked --release
+          cargo tree -p ortam --locked --prefix none > "$RUNNER_TEMP/client-deps"
+          if grep -E '^(ortamd|curl|aes-gcm|zstd|rayon|tiny_http_dh|quick-xml) ' "$RUNNER_TEMP/client-deps"; then exit 1; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: linux-x86_64
-          path: target/release/ortam
+          path: |
+            target/release/ortam
+            target/release/ortamd
           if-no-files-found: error
       - run: |
           sh image.sh
-          export BIN=target/release/ortam
+          export BIN=target/release/ortamd
           (sh fleet.sh debian.qcow2 && sh live.sh debian.qcow2) &
           fleet=$!
           (sh check.sh debian.qcow2 && sh resume.sh debian.qcow2) &
@@ -51,7 +55,7 @@ jobs:
         working-directory: web
         run: |
           npm ci
-          BIN="$GITHUB_WORKSPACE/target/release/ortam" npm test
+          BIN="$GITHUB_WORKSPACE/target/release/ortamd" npm test
       - name: Install this build on Ubuntu with a disposable S3 store
         run: |
           python3 -m venv "$RUNNER_TEMP/s3"
@@ -65,18 +69,33 @@ jobs:
           mkdir -m 700 -p "$RUNNER_TEMP/partial/.nano-ortam/releases" "$RUNNER_TEMP/partial/.local/bin"
           chmod 700 "$RUNNER_TEMP/partial/.nano-ortam"
           echo custom > "$RUNNER_TEMP/partial/.local/bin/ortam"
-          if HOME="$RUNNER_TEMP/partial" target/release/ortam server install s3://my-bucket/ortam; then exit 1; fi
+          if HOME="$RUNNER_TEMP/partial" target/release/ortamd install s3://my-bucket/ortam; then exit 1; fi
           grep -Fxq custom "$RUNNER_TEMP/partial/.local/bin/ortam"
-          cp target/release/ortam "$HOME/.local/bin/.ortam-cli"
-          ln -s .ortam-cli "$HOME/.local/bin/ortam"
+          export assets="$RUNNER_TEMP/assets"
+          mkdir "$assets"
+          for name in ortam ortamd; do cp "target/release/$name" "$assets/$name-linux-x86_64"; done
+          (cd "$assets"; sha256sum *-linux-x86_64 > SHA256SUMS)
+          cat > "$assets/curl" <<'SH'
+          #!/bin/sh
+          case "$4" in
+            https://github.com/mertozgun/nano-ortam/releases/latest/download/*) cat "$assets/${4##*/}" ;;
+            *) exec /usr/bin/curl "$@" ;;
+          esac
+          SH
+          chmod +x "$assets/curl"
+          PATH="$assets:$PATH" sh web/install.sh
+          cmp target/release/ortam "$HOME/.local/bin/ortam"
           export PATH="$HOME/.local/bin:$PATH"
           if ortam ps; then exit 1; fi
           test ! -e "$HOME/.nano-ortam"
-          ortam server install s3://my-bucket/ortam
-          ortam server status
+          if ortam server install s3://my-bucket/ortam || ortam install s3://my-bucket/ortam; then exit 1; fi
+          test ! -e "$HOME/.nano-ortam"
+          PATH="$assets:$PATH" sh -s -- server s3://my-bucket/ortam < web/install.sh
+          if ortam status || ortam server status; then exit 1; fi
+          ortamd status
           ortam up dev
           sha256sum ~/.nano-ortam/{token,key} > "$RUNNER_TEMP/before"
-          ortam server install s3://my-bucket/ortam
+          ortamd install s3://my-bucket/ortam
           sha256sum -c "$RUNNER_TEMP/before"
           test "$(ortam exec dev -- whoami)" = debian
           ortam stop dev

@@ -80,7 +80,8 @@ test("a backend can return to its own computer", async t => {
   }
   await post("delete", { computer: base.computer })
   if (image) {
-    assert.deepEqual(await post("up", first), first)
+    const starts = await Promise.all([post("up", first), post("up", first), post("up", first)])
+    assert.deepEqual(starts, [first, first, first])
     const file = { computer, path: "file with spaces", encoding: "base64" }
     const data = randomBytes(65536).toString("base64")
     await post("write", { ...file, data })

@@ -1,4 +1,5 @@
 mod access;
+pub mod mcp;
 pub mod request;
 use anyhow::{Result, ensure};
 use std::{

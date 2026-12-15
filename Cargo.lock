@@ -377,7 +377,7 @@ dependencies = [
 
 [[package]]
 name = "ortam"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -389,7 +389,7 @@ dependencies = [
 
 [[package]]
 name = "ortamd"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "aes-gcm",
  "anyhow",

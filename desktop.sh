@@ -4,7 +4,7 @@ bin=${BIN:-ortam}
 vm=${1:?pass a running computer name}
 shift
 run() {
-  "$bin" exec "$vm" -- env DISPLAY=:99 "$@"
+  exec "$bin" exec "$vm" -- env DISPLAY=:99 "$@"
 }
 usage() {
   echo 'expected ortam desktop NAME watch|control|install|start|screen or an xdotool action' >&2

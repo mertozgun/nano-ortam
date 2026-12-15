@@ -82,7 +82,7 @@ fn controller() -> Result<String> {
 fn main() -> Result<ExitCode> {
     let args: Vec<_> = env::args().skip(1).collect();
     if args.is_empty() || args == ["--help"] || args == ["-h"] {
-        println!("ortam connect [SSH_ALIAS] | disconnect\n{HELP}");
+        println!("ortam connect [SSH_ALIAS] | disconnect\nortam mcp NAME@ID\n{HELP}");
         return Ok(ExitCode::SUCCESS);
     }
     if args == ["--version"] {
@@ -95,6 +95,8 @@ fn main() -> Result<ExitCode> {
     );
     match args.as_slice() {
         [cmd, ..] if cmd == "connect" || cmd == "disconnect" => connect(&args),
+        [cmd, pin] if cmd == "mcp" => ortam::mcp::serve(controller()?, pin),
+        [cmd, ..] if cmd == "mcp" => anyhow::bail!("ortam mcp NAME@ID"),
         [cmd, op] if cmd == "api" => ortam::request::local(op, controller().map(Some)),
         [cmd, ..]
             if matches!(

@@ -1,4 +1,4 @@
-mod access;
+use ortam::{ChildGuard, clean};
 mod api;
 mod disk;
 mod fleet;
@@ -7,27 +7,15 @@ mod portable;
 mod resume;
 mod session;
 mod store;
-use session::{Live, Status};
-fn clean(cmd: &mut std::process::Command) -> &mut std::process::Command {
-    for key in [
-        "AWS_ACCESS_KEY_ID",
-        "AWS_SECRET_ACCESS_KEY",
-        "AWS_SESSION_TOKEN",
-        "ORTAM_KEY_FILE",
-    ] {
-        cmd.env_remove(key);
-    }
-    cmd
-}
 use anyhow::{Context, Result, bail, ensure};
+use session::{Live, Status};
 use std::{
     env, fs,
-    io::{IsTerminal, Write},
+    io::Write,
     net::TcpListener,
     os::unix::fs::PermissionsExt,
-    os::unix::process::CommandExt,
     path::Path,
-    process::{Child, Command, ExitCode, Stdio},
+    process::{Command, ExitCode, Stdio},
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -113,14 +101,6 @@ runcmd:
         "-quiet", "-o", "seed.iso", "-V", "cidata", "-J", "-r", "seed",
     ]))?;
     Ok(())
-}
-
-struct ChildGuard(Child);
-impl Drop for ChildGuard {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
 }
 
 fn ssh(dir: &Path, port: &str) -> Command {
@@ -398,28 +378,33 @@ fn sync_guest(dir: &Path, live: &Live, shutdown: Option<&mut ChildGuard>) -> Res
     Ok(())
 }
 
+fn computer(args: &[String]) -> Result<ExitCode> {
+    match args {
+        [] | [_] if args.is_empty() || args == ["-h"] || args == ["--help"] => {
+            println!("{}", session::HELP);
+            Ok(ExitCode::SUCCESS)
+        }
+        [cmd] if cmd == "--version" => {
+            println!("ortam {}", env!("CARGO_PKG_VERSION"));
+            Ok(ExitCode::SUCCESS)
+        }
+        [cmd, op] if cmd == "api" => ortam::request::local(op, Ok(None)),
+        _ => ortam::computer(args, None, fleet::route),
+    }
+}
+
 fn main() -> Result<ExitCode> {
     let args: Vec<_> = env::args().skip(1).collect();
-    if args.is_empty() || matches!(args.as_slice(), [flag] if flag=="--help" || flag=="-h") {
-        writeln!(std::io::stdout(), "{}", session::HELP)?;
-        return Ok(ExitCode::SUCCESS);
-    }
-    if args == ["--version"] {
-        writeln!(std::io::stdout(), "ortam {}", env!("CARGO_PKG_VERSION"))?;
-        return Ok(ExitCode::SUCCESS);
-    }
+    ensure!(
+        env::var_os("ORTAM_CONTROLLER").is_none(),
+        "Unset ORTAM_CONTROLLER on this server."
+    );
     match args.as_slice() {
-        [cmd, ..] if cmd == "connect" || cmd == "disconnect" => fleet::connect(&args),
-        [cmd, rest @ ..] if cmd == "server" => session::server(rest),
-        [cmd, rest @ ..] if cmd == "desktop" => {
-            Err(fleet::client_command("sh", fleet::controller()?.as_deref())
-                .env("BIN", env::current_exe()?)
-                .args(["-c", include_str!("../desktop.sh"), "desktop"])
-                .args(rest)
-                .exec()
-                .into())
+        [cmd] if cmd == "--version" => {
+            println!("ortamd {}", env!("CARGO_PKG_VERSION"));
+            Ok(ExitCode::SUCCESS)
         }
-        [cmd, op] if cmd == "api" => api::local(op),
-        _ => access::client(&args),
+        [cmd, rest @ ..] if cmd == "__client" => computer(rest),
+        _ => session::server(&args),
     }
 }

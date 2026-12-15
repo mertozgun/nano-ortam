@@ -377,14 +377,26 @@ dependencies = [
 
 [[package]]
 name = "ortam"
-version = "0.24.0"
+version = "0.25.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "ortamd"
+version = "0.25.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
- "base64",
  "curl",
  "hex",
  "hmac",
+ "ortam",
  "quick-xml",
  "rayon",
  "rustix",

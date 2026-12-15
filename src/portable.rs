@@ -57,7 +57,7 @@ impl Image {
     pub fn stage(&self, backend: &Backend, dir: &Path, memory: u32) -> Result<()> {
         ensure!(
             self.version == 1 && self.machine == machine()?,
-            "incompatible QEMU or CPU, choose a matching runner or use ortam server recover for disk only"
+            "incompatible QEMU or CPU, choose a matching runner or use ortamd recover for disk only"
         );
         FILES
             .into_par_iter()

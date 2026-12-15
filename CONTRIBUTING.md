@@ -4,7 +4,7 @@ A computer is a name in an encrypted store. Its latest record carries a lifetime
 
 ## Follow one command
 
-1. [main.rs](src/main.rs) passes the arguments to [access.rs](src/access.rs). File transfers use guest commands. A preview opens a local listener for one session.
+1. The [laptop CLI](cli/src/main.rs) selects an SSH alias. It shares [file and terminal handling](cli/src/access.rs) and [JSON requests](cli/src/request.rs) with the [host](src/main.rs). A preview opens a local listener for one session.
 2. [fleet.rs](src/fleet.rs) runs locally or routes over SSH. A controller finds the owner in storage. For a new attachment it samples compatible runners.
 3. [session.rs](src/session.rs) owns the local process, its working files, and the control socket. [disk.rs](src/disk.rs) reads the current record and claims the next revision before execution.
 4. QEMU sees a block device through [nbd.rs](src/nbd.rs). Disk blocks load on demand. A flush publishes changed data through [store.rs](src/store.rs). Only one writer can create the next revision.
@@ -14,10 +14,12 @@ A computer is a name in an encrypted store. Its latest record carries a lifetime
 
 ## Build and test
 
-Install the [host dependencies](install.sh), stable Rust, the libcurl development headers, and pkg-config. Run as an unprivileged user. The tests exercise permission errors.
+For the standalone client, run `cargo build --locked --release -p ortam`. The client has no host dependency.
+
+To build both binaries, install the [host dependencies](install.sh), stable Rust, the libcurl development headers, and pkg-config. Run as an unprivileged user. The tests exercise permission errors.
 
 ```sh
-cargo fmt --check
+cargo fmt --all --check
 cargo clippy --locked --release --all-targets -- -D warnings
 cargo test --locked --release
 cargo build --locked --release
@@ -28,7 +30,7 @@ Run the guest suites from the repository root. They use isolated working directo
 ```sh
 sh image.sh
 for suite in check live resume fleet; do
-  BIN=target/release/ortam sh "$suite.sh" debian.qcow2 || exit 1
+  BIN=target/release/ortamd sh "$suite.sh" debian.qcow2 || exit 1
 done
 ```
 

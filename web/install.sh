@@ -3,21 +3,22 @@ set -eu
 
 fail() { echo "$*" >&2; exit 1; }
 
-install_cli() {
+install_ortam() {
   umask 077
-  case $(uname -sm) in
-    'Darwin arm64') asset=ortam-macos-arm64 ;;
-    'Linux x86_64') asset=ortam-linux-x86_64 ;;
-    *) fail "Ortam supports Apple silicon and x86-64 Linux." ;;
+  case "$#:${1:-}:$(uname -sm)" in
+    '2:server:Linux x86_64') asset=ortamd-linux-x86_64 ;;
+    '0::Darwin arm64') asset=ortam-macos-arm64 ;;
+    '0::Linux x86_64') asset=ortam-linux-x86_64 ;;
+    *) fail 'Use no arguments for the CLI, or server s3://BUCKET/PREFIX on Ubuntu x86-64.' ;;
   esac
-
   bin=${HOME:?}/.local/bin
-  if [ -e "$HOME/.nano-ortam/current" ] || [ -d "$HOME/.nano-ortam/releases" ]; then
+  if [ "$#" = 0 ] && { [ -e "$HOME/.nano-ortam/current" ] || [ -d "$HOME/.nano-ortam/releases" ]; }; then
     fail "This is an Ortam server. See https://ortam.dev/docs/deploy/#upgrade-or-change-the-pool"
   fi
   mkdir -p "$bin"
   tmp=$(mktemp -d "$bin/.install.XXXXXXXX")
   trap 'rm -rf "$tmp"' EXIT
+  start=$PWD
   cd "$tmp"
   url=https://github.com/mertozgun/nano-ortam/releases/latest/download
   curl -qfsSL --proto '=https' "$url/$asset" > "$asset"
@@ -28,6 +29,11 @@ install_cli() {
     *) sha256sum -c checksum ;;
   esac
   chmod 700 "$asset"
+  if [ "$#" = 2 ]; then
+    cd "$start"
+    "$tmp/$asset" install "$2"
+    return
+  fi
   version=$("./$asset" --version)
 
   cli=$bin/ortam
@@ -53,7 +59,6 @@ install_cli() {
   echo 'On your laptop, replace box with your SSH alias and run'
   echo '  ortam connect box'
   echo '  ortam ls'
-  echo 'On a fresh Ubuntu server, run ortam server --help.'
 }
 
-install_cli
+install_ortam "$@"

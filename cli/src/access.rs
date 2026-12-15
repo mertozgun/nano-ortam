@@ -1,4 +1,3 @@
-use crate::fleet;
 use anyhow::{Result, bail, ensure};
 use std::{
     env,
@@ -26,9 +25,11 @@ const SHELL: &str = "if command -v tmux >/dev/null; then exec tmux new-session -
 echo 'Temporary shell. Install tmux to reconnect.' >&2
 exec bash -l";
 
-pub fn client(args: &[String]) -> Result<ExitCode> {
-    let host = fleet::controller()?;
-    let route = |args: &[String]| fleet::route(host.as_deref(), args);
+pub fn client(
+    args: &[String],
+    host: Option<&str>,
+    route: impl FnOnce(&[String]) -> Result<ExitCode>,
+) -> Result<ExitCode> {
     match args {
         [cmd, name] if cmd == "exec" => {
             ensure!(
@@ -55,7 +56,7 @@ pub fn client(args: &[String]) -> Result<ExitCode> {
             ];
             route(&command.map(String::from))
         }
-        [cmd, name, port] if cmd == "preview" => preview(host.as_deref(), name, port),
+        [cmd, name, port] if cmd == "preview" => preview(host, name, port),
         _ => route(args),
     }
 }
@@ -67,7 +68,7 @@ fn relay(reader: &mut dyn io::Read, writer: &mut dyn io::Write) {
 fn preview(host: Option<&str>, name: &str, port: &str) -> Result<ExitCode> {
     ensure!(port.parse::<u16>()? > 0, "expected port 1..65535");
     let exe = env::current_exe()?;
-    let mut target = fleet::client_command(&exe, host);
+    let mut target = crate::client_command(&exe, host);
     target.env_remove("ORTAM_PREVIEW_PATH");
     let result = target.args(["__connect", name]).output()?;
     ensure!(
@@ -76,10 +77,7 @@ fn preview(host: Option<&str>, name: &str, port: &str) -> Result<ExitCode> {
         String::from_utf8_lossy(&result.stderr).trim()
     );
     let id = String::from_utf8(result.stdout)?;
-    ensure!(
-        crate::session::valid_id(id.trim()),
-        "invalid preview target"
-    );
+    ensure!(crate::valid_id(id.trim()), "invalid preview target");
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     writeln!(
         std::io::stdout(),
@@ -94,7 +92,7 @@ fn preview(host: Option<&str>, name: &str, port: &str) -> Result<ExitCode> {
             continue;
         }
         let slot = slots.clone();
-        let mut child = fleet::client_command(&exe, host)
+        let mut child = crate::client_command(&exe, host)
             .env_remove("ORTAM_PREVIEW_PATH")
             .args(["__connect", name, port, id.trim()])
             .stdin(Stdio::piped())

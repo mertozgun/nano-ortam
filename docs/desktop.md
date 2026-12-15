@@ -19,6 +19,24 @@ Both `watch` and `control` install missing packages and start the display if nee
 
 To prepare a computer without opening a viewer, run `ortam desktop studio install` for packages only or `ortam desktop studio start` to start the display too.
 
+## Give each chat its own desktop
+
+Keep your coding agent on your laptop. [Connect to the server](deploy.md#work-from-your-laptop) once, then prepare a computer called `work` with the tools and project files every chat needs.
+
+```sh
+ortam up work --internet --memory 2048
+ortam desktop work install
+ortam exec work -- sudo apt-get install -y --no-install-recommends chromium
+ortam stop work
+ortam fork work --offline chat1 chat2 chat3 chat4 chat5
+```
+
+Stopping first gives each copy a fresh boot. Use `--internet` instead of `--offline` if the copies need outbound access. Check [what the network can reach](commands.md#start-and-stop).
+
+Give each chat a different name. For example, tell the third chat “Do all work in `chat3`. Use `ortam exec chat3 -- …` for commands and `ortam desktop chat3 start` before opening Chromium on display `:99`.” To follow along, run `ortam desktop chat3 watch`.
+
+The name is an instruction to the agent. A chat with your SSH access can reach the other computers too. Forks copy files, including any secrets in them. Keep personal logins out of `work` and sign in separately where needed.
+
 ## Watch or take control
 
 Pause your agent before taking over. In a second terminal with the same controller settings, run the following command and open the URL in another tab.

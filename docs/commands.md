@@ -10,13 +10,13 @@ From your [laptop](deploy.md#work-from-your-laptop), run `ortam connect box` wit
 
 ## Install or upgrade
 
-Run `ortam server install s3://BUCKET/PREFIX` on the host with the [storage settings](storage.md#use-s3). For a [planned upgrade](deploy.md#upgrade-or-change-the-pool), run the new binary directly.
+Follow [server setup](install.md) for a fresh host. The installer runs `ortamd install s3://BUCKET/PREFIX` and sets up both commands. For a [planned upgrade](deploy.md#upgrade-or-change-the-pool), run the new server binary directly.
 
-`ortam server status` checks storage and lists active computers. Check the API separately with `systemctl is-active ortam-api`. All `ortam server` commands run on the machine where you type them.
+`ortamd status` checks storage and lists active computers. Check the API separately with `systemctl is-active ortam-api`. All `ortamd` commands run on the machine where you type them.
 
 ## Call from an app
 
-Use `ortam api OPERATION < request.json` or run `ortam server serve TOKEN_FILE [PORT]` for loopback HTTP. Both use the same [requests and replies](api.md).
+Use `ortam api OPERATION < request.json` or run `ortamd serve TOKEN_FILE [PORT]` for loopback HTTP. Both use the same [requests and replies](api.md).
 
 ## Start and stop
 
@@ -125,9 +125,9 @@ Two jobs can both execute before one loses its commit. Jobs don't appear in `ps`
 ## Maintain storage
 
 ```text
-ortam server import NAME IMAGE.qcow2
-ortam server recover NAME TOKEN
-ortam server pack NEW_DIRECTORY
+ortamd import NAME IMAGE.qcow2
+ortamd recover NAME TOKEN
+ortamd pack NEW_DIRECTORY
 ```
 
 - `import` creates a stopped computer from a compatible image. Use the [prepared Debian image](install.md) for `base`.

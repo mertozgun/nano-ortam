@@ -50,8 +50,10 @@ install_cli() {
   if [ "$(command -v ortam || :)" != "$bin/ortam" ]; then
     echo "export PATH=\"\$HOME/.local/bin:\$PATH\""
   fi
-  echo 'Replace box with your server SSH alias to list computers.'
-  echo 'ORTAM_CONTROLLER=box ortam ls'
+  echo 'On your laptop, replace box with your SSH alias and run'
+  echo '  ortam connect box'
+  echo '  ortam ls'
+  echo 'On a fresh Ubuntu server, run ortam server --help.'
 }
 
 install_cli

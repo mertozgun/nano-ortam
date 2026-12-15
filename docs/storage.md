@@ -33,7 +33,7 @@ ortam ps
 **To replace the first or only server**, wait for empty runner lists and finish all jobs. On the replacement, restore the SSH aliases. Use the same release and prefix. For a pool, export `ORTAM_POOL` with the original list, such as `.,second`. Leave it unset for a single server.
 
 ```sh
-ORTAM_KEY_FILE="$HOME/store-key" ./ortam-linux-x86_64 install s3://my-bucket/ortam
+ORTAM_KEY_FILE="$HOME/store-key" ./ortam-linux-x86_64 server install s3://my-bucket/ortam
 ```
 
 **After either replacement**, check IDs with `ortam inspect NAME`. Resume suspended computers with `ortam up NAME@ID`. Only [recover claims](operations.md#if-the-runner-is-lost) held by the isolated server. A new first server gets a new API token. Update clients before resuming traffic.
@@ -57,7 +57,7 @@ A successful command can leave bytes in Linux buffers. For data that must surviv
 Deleting a computer retires its ID. Superseded records and blocks can accumulate. `pack` makes a fresh store containing retained computers and their referenced data.
 
 1. Stop or suspend **every** computer. Finish all `run` jobs. Prevent clients, controllers, and runners from writing until the switch is complete. A claim blocks packing, but an empty `ps` alone doesn't prove the store is quiet.
-2. On an isolated maintenance host, use the downloaded binary with the original [store and key](commands.md#configuration) and no pool or controller. Run `./ortam-linux-x86_64 pack /mnt/data/packed`. The parent must exist. Choose a new path outside the source and allow space for a second copy.
+2. On an isolated maintenance host, use the downloaded binary with the original [store and key](commands.md#configuration) and no pool or controller. Run `./ortam-linux-x86_64 server pack /mnt/data/packed`. The parent must exist. Choose a new path outside the source and allow space for a second copy.
 3. Keep the same key. Verify the retained names and test a restore in an isolated copy. For S3, upload the entire packed directory to a fresh prefix.
 4. Install on fresh hosts with the packed prefix and original key before allowing writes. Retire the old store separately. Never let both copies accept writes.
 

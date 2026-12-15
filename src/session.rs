@@ -28,7 +28,8 @@ ortam save NAME@ID COPY --request KEY [--json]
 ortam suspend NAME | recover NAME TOKEN
 ortam fork NAME [--internet | --offline] CHILD ... [--json]
 ortam run NAME [--discard] [--internet | --offline] -- COMMAND ...
-ortam ls | import NAME IMAGE.qcow2 | pack NEW_DIRECTORY";
+ortam ls | import NAME IMAGE.qcow2 | pack NEW_DIRECTORY
+ortam api OPERATION < request.json | serve TOKEN_FILE [PORT]";
 
 #[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub enum Status {
@@ -926,7 +927,7 @@ pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
             let head = entry.head();
             let state = entry.state();
             let matches = pin.is_none_or(|id| id == head.id);
-            if live && (state.is_none() || !matches) {
+            if state.is_none() || !matches {
                 let error = if state.is_none() {
                     store.confirm_store()?;
                     "missing"

@@ -12,6 +12,7 @@ We’ll call your first sandbox `dev`. Follow the steps yourself, or open the [i
 
 ## Work with your agent
 
+- [Give each user a computer](api.md) from your app, locally or over HTTP.
 - [Test fixes with Python](agents.md) in parallel. Keep the sandbox with the working fix.
 - [Use the terminal](access.md) to edit files in the same sandbox or preview the app on your laptop.
 - [Open the desktop](desktop.md) to watch your agent use a browser or take the keyboard yourself.

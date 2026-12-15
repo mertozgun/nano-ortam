@@ -1,4 +1,5 @@
 mod access;
+mod api;
 mod disk;
 mod fleet;
 mod nbd;
@@ -406,5 +407,9 @@ fn main() -> Result<ExitCode> {
         writeln!(std::io::stdout(), "ortam {}", env!("CARGO_PKG_VERSION"))?;
         return Ok(ExitCode::SUCCESS);
     }
-    access::client(&args)
+    match args.as_slice() {
+        [cmd, op] if cmd == "api" => api::local(op),
+        [cmd, rest @ ..] if cmd == "serve" => api::serve(rest),
+        _ => access::client(&args),
+    }
 }

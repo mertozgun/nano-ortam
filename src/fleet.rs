@@ -7,9 +7,10 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use rayon::prelude::*;
 use std::{
-    env,
+    env, fs,
     io::Write,
     os::unix::process::CommandExt,
+    path::PathBuf,
     process::{Command, ExitCode},
 };
 
@@ -48,6 +49,90 @@ fn destination(host: &str) -> Result<()> {
         "invalid SSH destination {host:?}"
     );
     Ok(())
+}
+
+const CONNECT: &str = "No server selected. Run ortam connect SSH_ALIAS or set up this host with ortam server install.";
+
+fn selection() -> Result<PathBuf> {
+    Ok(PathBuf::from(env::var_os("HOME").context("set HOME")?).join(".config/ortam/controller"))
+}
+
+pub fn local() -> Result<bool> {
+    Ok(env::var_os("ORTAM_HOME").is_some()
+        || env::var_os("ORTAM_STORE").is_some()
+        || PathBuf::from(env::var_os("HOME").context("set HOME")?)
+            .join(".nano-ortam/store")
+            .try_exists()?)
+}
+
+fn remote(host: &str, args: &[String]) -> Result<Command> {
+    destination(host)?;
+    let mut cmd = ssh(host, args);
+    cmd.arg(format!(
+        "ORTAM_REMOTE=1 PATH=\"$PATH:$HOME/.local/bin\" env -u ORTAM_CONTROLLER ortam {}",
+        shell_words(args)
+    ));
+    Ok(cmd)
+}
+
+pub fn connect(args: &[String]) -> Result<ExitCode> {
+    ensure!(
+        env::var_os("ORTAM_CONTROLLER").is_none(),
+        "unset ORTAM_CONTROLLER first"
+    );
+    let path = selection()?;
+    if args[0] == "disconnect" {
+        ensure!(args.len() == 1, "ortam disconnect");
+        if path.try_exists()? {
+            fs::remove_file(path)?;
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    ensure!(
+        !local()?,
+        "This account runs Ortam locally. Use connect on your client."
+    );
+    match args {
+        [_] => println!("{}", selected()?),
+        [_, host] => {
+            let status = remote(host, &["inspect".into(), "base".into()])?
+                .stdout(std::process::Stdio::null())
+                .status()?;
+            ensure!(status.success(), "could not inspect base on {host}");
+            let dir = path.parent().context("missing configuration directory")?;
+            fs::create_dir_all(dir)?;
+            let mut file = tempfile::NamedTempFile::new_in(dir)?;
+            writeln!(file, "{host}")?;
+            file.persist(path)?;
+            println!("Connected to {host}");
+        }
+        _ => anyhow::bail!("ortam connect [SSH_ALIAS] | disconnect"),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn selected() -> Result<String> {
+    let path = selection()?;
+    ensure!(path.try_exists()?, "{CONNECT}");
+    let host = fs::read_to_string(path)?;
+    let host = host.trim_end();
+    destination(host)?;
+    Ok(host.to_owned())
+}
+
+pub fn pin(args: &[String]) -> Result<()> {
+    if env::var_os("ORTAM_CONTROLLER").is_some() || local()? {
+        return Ok(());
+    }
+    ensure!(
+        env::var_os("ORTAM_REMOTE").is_none() && env::var_os("ORTAM_FLEET_STORE").is_none(),
+        "SSH destination has no Ortam server"
+    );
+    Err(Command::new(env::current_exe()?)
+        .env("ORTAM_CONTROLLER", selected()?)
+        .args(args)
+        .exec()
+        .into())
 }
 
 pub fn member_store(store: &str) -> String {
@@ -151,14 +236,7 @@ pub fn route(args: &[String]) -> Result<ExitCode> {
     if let Some(host) = env::var_os("ORTAM_CONTROLLER") {
         ensure!(!args[0].starts_with('-'), "expected a command");
         let host = host.to_str().context("invalid controller")?;
-        destination(host)?;
-        return Err(ssh(host, args)
-            .arg(format!(
-                "PATH=\"$PATH:$HOME/.local/bin\" ortam {}",
-                shell_words(args)
-            ))
-            .exec()
-            .into());
+        return Err(remote(host, args)?.exec().into());
     }
     let Some(pool) = env::var_os("ORTAM_POOL") else {
         return session::dispatch(args, &[]);

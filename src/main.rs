@@ -408,6 +408,11 @@ fn main() -> Result<ExitCode> {
         writeln!(std::io::stdout(), "ortam {}", env!("CARGO_PKG_VERSION"))?;
         return Ok(ExitCode::SUCCESS);
     }
+    match args[0].as_str() {
+        "connect" | "disconnect" => return fleet::connect(&args),
+        "install" | "import" | "serve" | "pack" | "recover" | "__image" => (),
+        _ => fleet::pin(&args)?,
+    }
     match args.as_slice() {
         [cmd, rest @ ..] if cmd == "install" => Err(Command::new("bash")
             .arg("-c")

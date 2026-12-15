@@ -17,8 +17,8 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
-pub const HELP: &str =
-    "ortam up NAME [--new] [--memory MiB] [--cpus N] [--internet | --offline] [--json]
+pub const HELP: &str = "ortam connect [SSH_ALIAS] | disconnect
+ortam up NAME [--new] [--memory MiB] [--cpus N] [--internet | --offline] [--json]
 ortam exec NAME [--tty] -- COMMAND ... | exec NAME
 ortam read NAME PATH | write NAME PATH < FILE
 ortam preview NAME PORT | desktop NAME watch|control

@@ -2,6 +2,8 @@
 
 Start with one Ubuntu 24.04 x86-64 server and a private S3 bucket. The server runs your agents. Their disks live in the bucket. You can [replace the server](operations.md#if-the-runner-is-lost) if you have the encryption key.
 
+Already have a server? [Install the CLI on your laptop](deploy.md#work-from-your-laptop).
+
 ## Check the server
 
 Sign in as a regular user with sudo on a fresh bare-metal server. Use a dedicated account. The installer leaves existing manual installations alone.

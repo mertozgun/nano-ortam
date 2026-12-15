@@ -24,6 +24,7 @@ ortam read NAME PATH | write NAME PATH < FILE
 ortam preview NAME PORT
 ortam ps | inspect NAME [--live] | delete NAME[@ID] ...
 ortam save NAME[@ID] COPY [--json] | stop NAME
+ortam save NAME@ID COPY --request KEY [--json]
 ortam suspend NAME | recover NAME TOKEN
 ortam fork NAME [--internet | --offline] CHILD ... [--json]
 ortam run NAME [--discard] [--internet | --offline] -- COMMAND ...
@@ -1097,10 +1098,14 @@ pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
         }
         [cmd, name, copy, opts @ ..] if cmd == "save" => {
             let (opts, json) = json_output(opts);
-            ensure!(opts.is_empty(), "{HELP}");
             valid(copy)?;
             let home = home()?;
-            let id = if let Some(vm) = local(&home, name)? {
+            let id = if let [flag, key] = opts {
+                ensure!(flag == "--request", "{HELP}");
+                Backend::new(&home, false)?.provision(name, copy, key)?
+            } else if !opts.is_empty() {
+                bail!("{HELP}");
+            } else if let Some(vm) = local(&home, name)? {
                 if !json {
                     request(&vm, Control::Save(copy.clone()))?;
                     return Ok(ExitCode::SUCCESS);

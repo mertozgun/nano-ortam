@@ -64,6 +64,15 @@ impl Directory {
         Ok(openat(&self.root, key, flags, Mode::empty())?.into())
     }
 
+    fn confirm(&self, folder: &fs::File) -> Result<()> {
+        folder
+            .sync_all()
+            .and_then(|_| self.root.sync_all())
+            .context(Linked)?;
+        self.path().context(Linked)?;
+        Ok(())
+    }
+
     fn path(&self) -> Result<&Path> {
         let expected = self.root.metadata()?;
         let current = self.path.metadata()?;
@@ -267,10 +276,7 @@ impl Store {
                 if existed {
                     ensure!(self.get(key)? == bytes, "conflicting block {key}");
                 }
-                fd.sync_all()
-                    .and_then(|_| dir.root.sync_all())
-                    .context(Linked)?;
-                dir.path().context(Linked)?;
+                dir.confirm(&fd)?;
             }
             Backend::Remote(s3) => {
                 if let Err(e) = s3.request(key, Some(&self.seal(key, bytes)?))
@@ -310,6 +316,13 @@ impl Store {
             .decrypt_in_place(&nonce, key.as_bytes(), &mut wire)
             .map_err(|_| anyhow!("authentication failed for {key}"))?;
         Ok(wire)
+    }
+
+    pub fn confirm_directory(&self, folder: &str) -> Result<()> {
+        if let Backend::Local(dir) = &*self.backend {
+            dir.confirm(&dir.read(folder)?)?;
+        }
+        Ok(())
     }
 
     pub fn confirm_store(&self) -> Result<()> {

@@ -1,6 +1,6 @@
 # CLI and configuration
 
-This reference covers the v0.19.0 candidate. The [published release](install.md) is v0.18.0. The flags `--new`, `--json` and `--live` require v0.19.0. Run `ortam --version` to check your version and `ortam --help` for command syntax.
+This reference covers the v0.20.0 candidate. `save --request` requires v0.20.0. Run `ortam --version` to check your version and `ortam --help` for command syntax.
 
 In `ortam up NAME`, replace `NAME` with a name you choose, like `dev`. Use 1–128 lowercase ASCII letters, digits, dots, underscores, or hyphens. Names can't start with a dot or hyphen. To address an existing computer, you can pin its identity with `NAME@ID`. Creation targets take a new name.
 
@@ -67,10 +67,11 @@ With no command, `exec` joins tmux or opens a temporary shell. `--tty` requests 
 
 ```text
 ortam save NAME[@ID] COPY [--json]
+ortam save NAME@ID COPY --request KEY [--json]
 ortam fork NAME [--internet | --offline] CHILD ... [--json]
 ```
 
-`save` makes a stopped disk copy of a running, suspended, or stopped computer. With `--json`, success prints one object with the copy's `name` and `id`. Use `COPY@ID` for later requests. If `COPY` already exists, the command fails and leaves stdout empty.
+Without `--request`, `save` makes a stopped disk copy of a running, suspended, or stopped computer. With `--json`, success prints one object with the copy's `name` and `id`. Use `COPY@ID` for later requests. If `COPY` already exists, the command fails and leaves stdout empty.
 
 `fork` starts one or more independent children, including memory when the parent is running or suspended. Children inherit settings unless you override networking. [Compare the outcomes](lifecycle.md).
 
@@ -79,6 +80,20 @@ If any child name is already in use, `fork` skips all children. After the name c
 `fork --json` writes one JSON object per child to stdout in any order. Success includes `name` and `id`. An `error` means the child was skipped or startup is unconfirmed. If the error includes an ID, check `inspect NAME@ID` before retrying.
 
 Any failure gives a nonzero exit status. Invalid arguments, a failed parent capture, or a lost connection can leave some or all results missing.
+
+## Give each user a computer
+
+Suppose a course gives every student a copy of the same stopped computer. Store its full `NAME@ID` as `COURSE`. Pick a unique destination and a stable request key before the first call.
+
+```sh
+ortam save "$COURSE" lab-42 --request enrollment-42 --json
+```
+
+If the connection drops, repeat that exact command. The first successful copy wins. Ortam returns its original ID, even if the course computer has since changed or disappeared. The student's edits and running processes stay as they are. Store the returned `name@id` and use it to start or join the computer.
+
+The key follows the same syntax as a name. Ortam checks it together with the source pin and destination. Another request or an unrelated computer at that destination causes an error. After deletion, use a fresh destination for a new enrollment. A [packed store](storage.md#reclaim-space) keeps a small marker for each retired request destination.
+
+This guarantee applies only to creating the disk copy. A lost `exec` reply can mean the command ran. Check the application result before repeating any work.
 
 ## Keep edits only on success
 

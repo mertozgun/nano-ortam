@@ -50,17 +50,30 @@ fn destination(host: &str) -> Result<()> {
     Ok(())
 }
 
-fn command(host: &str, store: &str, args: &[String]) -> Command {
+pub fn member_store(store: &str) -> String {
+    format!("{}-{store}", env!("CARGO_PKG_VERSION"))
+}
+
+fn command(host: &str, store: &str, args: &[String]) -> Result<Command> {
+    let store = member_store(store);
+    if host == "." {
+        let mut cmd = Command::new(env::current_exe()?);
+        cmd.env_remove("ORTAM_POOL")
+            .env("ORTAM_RUNNER", host)
+            .env("ORTAM_FLEET_STORE", store)
+            .args(args);
+        return Ok(cmd);
+    }
     let mut cmd = ssh(host, args);
     cmd.arg(format!(
-        "ORTAM_RUNNER={host} ORTAM_FLEET_STORE={store} ortam {}",
+        "ORTAM_RUNNER={host} ORTAM_FLEET_STORE={store} PATH=\"$PATH:$HOME/.local/bin\" ortam {}",
         shell_words(args)
     ));
-    cmd
+    Ok(cmd)
 }
 
 pub fn query(host: &str, store: &str, args: &[String]) -> Result<String> {
-    let out = command(host, store, args).output()?;
+    let out = command(host, store, args)?.output()?;
     ensure!(
         out.status.success(),
         "{host}: {}",
@@ -71,7 +84,7 @@ pub fn query(host: &str, store: &str, args: &[String]) -> Result<String> {
 
 pub fn apply(host: &str, store: &str, args: &[String]) -> Result<()> {
     ensure!(
-        command(host, store, args).status()?.success(),
+        command(host, store, args)?.status()?.success(),
         "{host}: {} unconfirmed",
         args[0]
     );
@@ -140,7 +153,10 @@ pub fn route(args: &[String]) -> Result<ExitCode> {
         let host = host.to_str().context("invalid controller")?;
         destination(host)?;
         return Err(ssh(host, args)
-            .arg(format!("ortam {}", shell_words(args)))
+            .arg(format!(
+                "PATH=\"$PATH:$HOME/.local/bin\" ortam {}",
+                shell_words(args)
+            ))
             .exec()
             .into());
     }
@@ -199,5 +215,5 @@ pub fn route(args: &[String]) -> Result<ExitCode> {
         }
         _ => anyhow::bail!("{}", session::HELP),
     };
-    Err(command(host, &realm, args).exec().into())
+    Err(command(host, &realm, args)?.exec().into())
 }

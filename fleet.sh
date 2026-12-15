@@ -1,7 +1,7 @@
 #!/bin/sh
 finish() {
   if [ -n "${preview:-}" ]; then kill "$preview" 2>/dev/null || true; fi
-  retire a store && retire b store
+  retire a store && retire b store && retire controller store
 }
 . "$(dirname "$0")/testlib.sh"
 export LAB=$d ORTAM_HOME=$d/controller ORTAM_STORE=$d/store TRACE=$d/trace
@@ -184,6 +184,19 @@ export ORTAM_POOL=a,b
 "$bin" delete dev disk
 names=$("$bin" ls)
 test "$names" = base
+sessions=$("$bin" ps)
+test -z "$sessions"
+unset ORTAM_POOL
+export ORTAM_RUNNER=.
+"$bin" up first --memory 768
+first=$(id first)
+boot=$("$bin" exec first -- cat /proc/sys/kernel/random/boot_id)
+export ORTAM_POOL=.,b
+test "$(owner first)" = .
+test "$("$bin" exec "first@$first" -- cat /proc/sys/kernel/random/boot_id)" = "$boot"
+"$bin" fork first another
+test "$(owner another)" = b
+"$bin" delete first another
 sessions=$("$bin" ps)
 test -z "$sessions"
 echo PASS

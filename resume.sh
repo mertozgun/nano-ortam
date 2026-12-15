@@ -9,7 +9,7 @@ finish() {
 }
 . "$(dirname "$0")/testlib.sh"
 export ORTAM_HOME="$d/h" ORTAM_STORE="$d/store"
-"$bin" import base "$image"
+"$bin" server import base "$image"
 "$bin" up dev
 if [ -c /dev/kvm ]; then
   "$bin" exec dev -- sh -ec 'test -d /sys/bus/virtio/drivers/virtio_balloon/virtio*'
@@ -93,10 +93,10 @@ recovery() {
   ORTAM_STORE="$d/isolate" ORTAM_HOME="$d/recovery" "$bin" "$@"
 }
 claim=$(recovery inspect three | python3 -c 'import json,sys; print(json.load(sys.stdin)["recovery"])')
-if recovery recover three || recovery recover three stale; then exit 1;fi
-recovery recover three "$claim"
+if recovery server recover three || recovery server recover three stale; then exit 1;fi
+recovery server recover three "$claim"
 recovery inspect three | python3 -c 'import json,sys; assert json.load(sys.stdin)["state"]=="stopped"'
-if recovery recover three "$claim"; then exit 1;fi
+if recovery server recover three "$claim"; then exit 1;fi
 recovery up three
 test "$(recovery exec three -- cat inherited)" = start
 test "$(recovery exec three -- cat branch)" = three
@@ -211,10 +211,10 @@ grep -q 'recover' "$d/problem"
 "$bin" inspect broken | python3 -c 'import json,sys; assert json.load(sys.stdin)["state"]=="claimed"'
 if "$bin" up broken || "$bin" delete broken; then exit 1;fi
 claim=$("$bin" inspect broken | python3 -c 'import json,sys; print(json.load(sys.stdin)["recovery"])')
-if "$bin" recover broken || "$bin" recover broken stale; then exit 1;fi
-"$bin" recover broken "$claim"
+if "$bin" server recover broken || "$bin" server recover broken stale; then exit 1;fi
+"$bin" server recover broken "$claim"
 "$bin" inspect broken | python3 -c 'import json,sys; assert json.load(sys.stdin)["state"]=="stopped"'
-if "$bin" recover broken "$claim"; then exit 1;fi
+if "$bin" server recover broken "$claim"; then exit 1;fi
 "$bin" up broken
 test "$("$bin" exec broken -- cat branch)" = dev
 "$bin" delete broken
@@ -448,7 +448,7 @@ sessions=$("$bin" ps)
 test -z "$sessions"
 "$bin" ls >"$d/ls-out"
 grep -Fx dev "$d/ls-out"
-if "$bin" pack "$d/premature"; then exit 1;fi
+if "$bin" server pack "$d/premature"; then exit 1;fi
 test ! -e "$d/premature"
 record=$(find "$ORTAM_HOME/pending" -type f)
 test -f "$record"
@@ -472,8 +472,8 @@ boot=$("$bin" exec history -- cat /proc/sys/kernel/random/boot_id)
 "$bin" suspend history
 "$bin" inspect history >"$d/check-head"
 "$bin" ls >"$d/retained"
-"$bin" pack "$d/compact"
-if "$bin" pack "$d/compact"; then exit 1;fi
+"$bin" server pack "$d/compact"
+if "$bin" server pack "$d/compact"; then exit 1;fi
 export ORTAM_STORE="$d/compact" ORTAM_HOME="$d/clean"
 "$bin" ls >"$d/ls-out"
 cmp "$d/retained" "$d/ls-out"
@@ -487,14 +487,14 @@ if "$bin" run history -- sh -c 'echo changed >sequence'; then exit 1; fi
 test "$("$bin" exec earlier -- cat sequence)" = 2
 "$bin" stop earlier
 claim=$("$bin" inspect history | python3 -c 'import json,sys; print(json.load(sys.stdin)["recovery"])')
-if "$bin" recover history stale; then exit 1; fi
-"$bin" recover history "$claim"
+if "$bin" server recover history stale; then exit 1; fi
+"$bin" server recover history "$claim"
 "$bin" up history
 fresh=$("$bin" exec history -- cat /proc/sys/kernel/random/boot_id)
 test -n "$fresh" && test -n "$boot" && test "$fresh" != "$boot" || exit 1
 test "$("$bin" exec history -- cat sequence)" = 2
 "$bin" stop history
-if "$bin" recover history "$claim"; then exit 1; fi
+if "$bin" server recover history "$claim"; then exit 1; fi
 if [ -c /dev/kvm ]; then
   "$bin" up online --memory 768 --internet --cpus 1
   "$bin" exec online -- sh -ec 'test -d /sys/bus/virtio/drivers/virtio_balloon/virtio*'

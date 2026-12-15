@@ -53,7 +53,7 @@ fn destination(host: &str) -> Result<()> {
 
 const CONNECT: &str = "No server selected. Run ortam connect SSH_ALIAS or set up this host with ortam server install.";
 
-fn selection() -> Result<PathBuf> {
+pub fn selection() -> Result<PathBuf> {
     Ok(PathBuf::from(env::var_os("HOME").context("set HOME")?).join(".config/ortam/controller"))
 }
 
@@ -95,10 +95,18 @@ pub fn connect(args: &[String]) -> Result<ExitCode> {
     match args {
         [_] => println!("{}", selected()?),
         [_, host] => {
-            let status = remote(host, &["inspect".into(), "base".into()])?
-                .stdout(std::process::Stdio::null())
-                .status()?;
-            ensure!(status.success(), "could not inspect base on {host}");
+            let probe = remote(host, &["inspect".into(), "base".into()])?
+                .stderr(std::process::Stdio::inherit())
+                .output()?;
+            ensure!(probe.status.success(), "could not inspect base on {host}");
+            let record: serde_json::Value =
+                serde_json::from_slice(&probe.stdout).context("invalid reply from server")?;
+            ensure!(
+                record["name"] == "base"
+                    && record["error"].is_null()
+                    && record["id"].as_str().is_some_and(session::valid_id),
+                "expected base on {host}"
+            );
             let dir = path.parent().context("missing configuration directory")?;
             fs::create_dir_all(dir)?;
             let mut file = tempfile::NamedTempFile::new_in(dir)?;
@@ -120,19 +128,26 @@ fn selected() -> Result<String> {
     Ok(host.to_owned())
 }
 
-pub fn pin(args: &[String]) -> Result<()> {
-    if env::var_os("ORTAM_CONTROLLER").is_some() || local()? {
-        return Ok(());
+pub fn controller() -> Result<Option<String>> {
+    if let Some(host) = env::var_os("ORTAM_CONTROLLER") {
+        return Ok(Some(host.into_string().ok().context("invalid controller")?));
+    }
+    if local()? {
+        return Ok(None);
     }
     ensure!(
         env::var_os("ORTAM_REMOTE").is_none() && env::var_os("ORTAM_FLEET_STORE").is_none(),
         "SSH destination has no Ortam server"
     );
-    Err(Command::new(env::current_exe()?)
-        .env("ORTAM_CONTROLLER", selected()?)
-        .args(args)
-        .exec()
-        .into())
+    Ok(Some(selected()?))
+}
+
+pub fn client_command(program: impl AsRef<std::ffi::OsStr>, host: Option<&str>) -> Command {
+    let mut cmd = Command::new(program);
+    if let Some(host) = host {
+        cmd.env("ORTAM_CONTROLLER", host);
+    }
+    cmd
 }
 
 pub fn member_store(store: &str) -> String {
@@ -232,10 +247,26 @@ pub fn place<'a>(
     )
 }
 
-pub fn route(args: &[String]) -> Result<ExitCode> {
-    if let Some(host) = env::var_os("ORTAM_CONTROLLER") {
-        ensure!(!args[0].starts_with('-'), "expected a command");
-        let host = host.to_str().context("invalid controller")?;
+pub fn route(host: Option<&str>, args: &[String]) -> Result<ExitCode> {
+    if let Some(host) = host {
+        ensure!(
+            matches!(
+                args[0].as_str(),
+                "ls" | "ps"
+                    | "inspect"
+                    | "delete"
+                    | "fork"
+                    | "up"
+                    | "exec"
+                    | "save"
+                    | "stop"
+                    | "suspend"
+                    | "run"
+                    | "__connect"
+            ),
+            "{}",
+            session::HELP
+        );
         return Err(remote(host, args)?.exec().into());
     }
     let Some(pool) = env::var_os("ORTAM_POOL") else {
@@ -263,12 +294,7 @@ pub fn route(args: &[String]) -> Result<ExitCode> {
             ensure!(rows.iter().all(Result::is_ok), "incomplete pool listing");
             return Ok(ExitCode::SUCCESS);
         }
-        [cmd, ..]
-            if matches!(
-                cmd.as_str(),
-                "ls" | "inspect" | "delete" | "fork" | "recover"
-            ) =>
-        {
+        [cmd, ..] if matches!(cmd.as_str(), "ls" | "inspect" | "delete" | "fork") => {
             return session::dispatch(args, &hosts);
         }
         [cmd, _, _, flag, ..] if cmd == "save" && flag == "--request" => {

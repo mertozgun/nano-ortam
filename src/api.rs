@@ -1,4 +1,4 @@
-use crate::{ChildGuard, session};
+use crate::{ChildGuard, fleet, session};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
@@ -7,7 +7,7 @@ use std::{
     env, fs,
     io::{Read, Seek, Write},
     os::unix::fs::PermissionsExt,
-    process::{Command, ExitCode, Stdio},
+    process::{ExitCode, Stdio},
     sync::Mutex,
     thread,
 };
@@ -109,7 +109,7 @@ fn run(args: &[String], input: &[u8]) -> Result<std::process::Output> {
         Stdio::from(file)
     };
     let mut child = ChildGuard(
-        Command::new(env::current_exe()?)
+        fleet::client_command(env::current_exe()?, fleet::controller()?.as_deref())
             .args(args)
             .stdin(stdin)
             .stdout(Stdio::piped())
@@ -338,12 +338,12 @@ pub fn local(op: &str) -> Result<ExitCode> {
 
 pub fn serve(args: &[String]) -> Result<ExitCode> {
     let [path, opts @ ..] = args else {
-        anyhow::bail!(session::HELP)
+        anyhow::bail!(session::SERVER)
     };
     let port = match opts {
         [] => 7744,
         [p] => p.parse::<u16>()?,
-        _ => anyhow::bail!(session::HELP),
+        _ => anyhow::bail!(session::SERVER),
     };
     ensure!(
         fs::metadata(path)?.permissions().mode() & 0o077 == 0,

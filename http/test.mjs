@@ -22,8 +22,8 @@ test("a backend can return to its own computer", async t => {
   writeFileSync(env.ORTAM_KEY_FILE, randomBytes(32).toString("hex"))
   const image = process.env.IMAGE
   if (!image) execFileSync("qemu-img", ["create", "-f", "qcow2", dir + "/disk", "8M"])
-  cli("import", "base", image ? resolve(image) : dir + "/disk")
-  const server = spawn("ortam", ["serve", dir + "/token", "0"],
+  cli("server", "import", "base", image ? resolve(image) : dir + "/disk")
+  const server = spawn("ortam", ["server", "serve", dir + "/token", "0"],
     { env, stdio: ["ignore", "pipe", "inherit"] })
   t.after(() => {
     server.kill()
@@ -142,7 +142,7 @@ test("a backend can return to its own computer", async t => {
   assert.deepEqual(await post("save", request), first)
   await post("delete", first)
   await post("save", request, 502)
-  cli("import", "dev", image ? resolve(image) : dir + "/disk")
+  cli("server", "import", "dev", image ? resolve(image) : dir + "/disk")
   await post("delete", first, 502)
   await post("inspect", first, 409)
   await assert.rejects(api.inspect(dev.pin), { reason: "replaced" })

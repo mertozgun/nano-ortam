@@ -33,9 +33,9 @@ ortam fork work --offline chat1 chat2 chat3 chat4 chat5
 
 Stopping first gives each copy a fresh boot. Use `--internet` instead of `--offline` if the copies need outbound access. Check [what the network can reach](commands.md#start-and-stop).
 
-Give each chat a different name. For example, tell the third chat “Do all work in `chat3`. Use `ortam exec chat3 -- …` for commands and `ortam desktop chat3 start` before opening Chromium on display `:99`.” To follow along, run `ortam desktop chat3 watch`.
+[Connect each chat](mcp.md) to its own copy. To watch the third chat, run `ortam desktop chat3 watch`.
 
-The name is an instruction to the agent. A chat with your SSH access can reach the other computers too. Forks copy files, including any secrets in them. Keep personal logins out of `work` and sign in separately where needed.
+Forks copy files, including any secrets in them. Keep personal logins out of `work` and sign in separately where needed.
 
 ## Watch or take control
 

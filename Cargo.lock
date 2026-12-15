@@ -340,12 +340,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
-name = "log"
-version = "0.4.35"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
-
-[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -383,7 +377,7 @@ dependencies = [
 
 [[package]]
 name = "ortam"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -399,7 +393,7 @@ dependencies = [
  "sha2",
  "subtle",
  "tempfile",
- "tiny_http",
+ "tiny_http_dh",
  "zstd",
 ]
 
@@ -604,15 +598,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "tiny_http"
-version = "0.12.0"
+name = "tiny_http_dh"
+version = "0.12.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "389915df6413a2e74fb181895f933386023c71110878cd0825588928e64cdc82"
+checksum = "7b52d7a88c96dcb1fddd21eeb97a9393a6369b533cc88f40a859b740390022c1"
 dependencies = [
  "ascii",
  "chunked_transfer",
  "httpdate",
- "log",
 ]
 
 [[package]]

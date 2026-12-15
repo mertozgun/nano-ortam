@@ -7,6 +7,8 @@ import { tmpdir } from "node:os"
 import { createInterface } from "node:readline"
 import { resolve } from "node:path"
 import { test } from "node:test"
+import { Ortam } from "../sdk/ortam.js"
+import { testProcess } from "../sdk/process.test.mjs"
 
 test("a backend can return to its own computer", async t => {
   const dir = mkdtempSync(tmpdir() + "/ortam-http-")
@@ -48,7 +50,9 @@ test("a backend can return to its own computer", async t => {
   await post("inspect", { computer: "unknown" }, 404)
   await post("import", { name: "no" }, 400)
   await post("delete", { computer: "base" }, 400)
+  const api = new Ortam({ endpoint: url, token })
   const base = await post("inspect", { computer: "base" })
+  assert.equal((await api.inspect("base")).pin, base.computer)
   function local(op, body) {
     return JSON.parse(execFileSync("ortam", ["api", op], { env, input: JSON.stringify(body), encoding: "utf8" }))
   }
@@ -68,6 +72,8 @@ test("a backend can return to its own computer", async t => {
   assert.match(computer, /^dev@[a-f0-9]{32}$/)
   assert.deepEqual(first, second)
   assert.deepEqual(local("save", request), first)
+  const dev = await api.computer(base.computer).save("dev", request.request)
+  assert.equal(dev.pin, computer)
   await post("save", { ...request, request: "other" }, 502)
   await post("exec", { computer, argv: [] }, 400)
   await post("write", { computer, path: "f" }, 400)
@@ -80,7 +86,17 @@ test("a backend can return to its own computer", async t => {
   }
   await post("delete", { computer: base.computer })
   if (image) {
-    assert.deepEqual(await post("up", first), first)
+    const starts = await Promise.all([post("up", first), post("up", first), post("up", first)])
+    assert.deepEqual(starts, [first, first, first])
+    const script = dir + "/main.py"
+    writeFileSync(script, "print('playground')")
+    const runExample = execFileSync(process.execPath, ["sdk/playground.mjs", "run", computer, script], {
+      env: { ...env, ORTAM_ENDPOINT: url, ORTAM_TOKEN_FILE: dir + "/token" }, encoding: "utf8",
+    })
+    assert.equal(runExample, "playground\n")
+    await testProcess(dev)
+    await dev.write("hello", "one")
+    assert.equal((await dev.exec("cat hello")).stdout, "one")
     const file = { computer, path: "file with spaces", encoding: "base64" }
     const data = randomBytes(65536).toString("base64")
     await post("write", { ...file, data })
@@ -129,5 +145,7 @@ test("a backend can return to its own computer", async t => {
   cli("import", "dev", image ? resolve(image) : dir + "/disk")
   await post("delete", first, 502)
   await post("inspect", first, 409)
+  await assert.rejects(api.inspect(dev.pin), { reason: "replaced" })
+  await assert.rejects(dev.delete(), { reason: "unconfirmed" })
   assert.notEqual((await post("inspect", { computer: "dev" })).computer, computer)
 })

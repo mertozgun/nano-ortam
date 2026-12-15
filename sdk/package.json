@@ -1,0 +1,17 @@
+{
+  "name": "ortam",
+  "version": "0.22.0",
+  "type": "module",
+  "license": "MIT",
+  "repository": "github:mertozgun/nano-ortam",
+  "exports": {
+    ".": "./ortam.js",
+    "./process": "./process.js"
+  },
+  "files": ["ortam.js", "ortam.d.ts", "process.js", "process.d.ts", "playground.mjs", "LICENSE"],
+  "scripts": {
+    "build": "tsc --strict --noUncheckedIndexedAccess --target es2022 --module nodenext --declaration ortam.ts process.ts",
+    "prepack": "npm run build && cp ../LICENSE LICENSE"
+  },
+  "devDependencies": { "typescript": "6.0.3" }
+}

@@ -151,6 +151,28 @@ fn local(home: &Path, key: &str) -> Result<Option<Live>> {
 }
 fn start(home: &Path, key: &str, args: &[String]) -> Result<String> {
     let (name, expected) = target(key)?;
+    let boot = fs::File::options()
+        .create(true)
+        .append(true)
+        .open(home.join(format!("{name}.boot")))?;
+    boot.lock()?;
+    if let Some(vm) = local(home, key)? {
+        ensure!(
+            !args.iter().any(|arg| arg == "--new"),
+            "computer already exists, choose a new name"
+        );
+        ensure!(vm.state == Status::Running, "{name} is {}", vm.state);
+        ensure!(
+            configure(vm.config, args)? == vm.config,
+            "stop {name} before changing its configuration"
+        );
+        drop(boot);
+        ensure!(
+            probe_login(&vm.dir, &vm.port, "true")?,
+            "{name} login unconfirmed"
+        );
+        return Ok(vm.id);
+    }
     let log = home.join(format!("{name}.log"));
     let mut runner = Command::new(env::current_exe()?);
     if env::var("ORTAM_STORE").is_ok_and(|s| s.starts_with("s3://"))
@@ -1042,26 +1064,7 @@ pub fn dispatch(args: &[String], pool: &[&str]) -> Result<ExitCode> {
             let home = home()?;
             let (name, _) = target(key)?;
             let (opts, json) = json_output(opts);
-            let id = if let Some(vm) = local(&home, key)? {
-                ensure!(
-                    !opts.iter().any(|arg| arg == "--new"),
-                    "computer already exists, choose a new name"
-                );
-                ensure!(vm.state == Status::Running, "{name} is {}", vm.state);
-                ensure!(
-                    configure(vm.config, opts)? == vm.config,
-                    "stop {name} before changing its configuration"
-                );
-                checked(
-                    ssh(&vm.dir, &vm.port)
-                        .arg("true")
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::null()),
-                )?;
-                vm.id
-            } else {
-                start(&home, key, opts)?
-            };
+            let id = start(&home, key, opts)?;
             if json {
                 writeln!(std::io::stdout(), "{}", json!({"name":name,"id":id}))?;
             }

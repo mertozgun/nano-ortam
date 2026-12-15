@@ -2,9 +2,11 @@
 
 Your app can give Ada a copy of a course environment and bring her back to the same files tomorrow. Keep the full ID Ortam returns. Names can be reused.
 
+Using Node or a Worker? [Start with the TypeScript client](typescript.md).
+
 ## Call Ortam locally
 
-With Ortam v0.21 and a [stopped base computer](install.md), run this on the controller. No server setup is needed.
+With Ortam v0.21 or later and a [stopped base computer](install.md), run this on the controller. No server setup is needed.
 
 ```python
 import json
@@ -40,6 +42,8 @@ ortam serve "$token"
 The listener binds to `127.0.0.1:7744`. Pass a port after the file to change it. Use a private SSH tunnel for a remote backend. **Anyone with the token and access to the listener controls every computer in this deployment.** Keep it out of browsers and guests. This API assumes one trusted team.
 
 Send the same JSON object to `POST /<operation>` with `Authorization: Bearer <token>`, `Content-Type: application/json` and a content length. For a working Rust client, see `examples/notebook.rs` in the repository.
+
+Keep the connection pool small and close idle connections. In v0.22 the listener serves up to 64 open connections, including idle ones. Another 256 can wait before the listener drops new connections. The six command and file slots are a separate limit.
 
 ## Operations
 

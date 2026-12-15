@@ -1,6 +1,6 @@
 [package]
 name = "ortam"
-version = "0.21.0"
+version = "0.22.0"
 edition = "2024"
 license = "MIT"
 
@@ -18,6 +18,6 @@ quick-xml = {version = "0.38", features = ["serialize"]}
 zstd = "0.13"
 rayon = "1"
 rustix = {version = "1", features = ["event", "fs", "stdio"]}
-tiny_http = { version = "0.12.0", default-features = false }
+tiny_http_dh = { version = "0.12.4", default-features = false }
 base64 = "0.22.1"
 subtle = "2"

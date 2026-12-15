@@ -12,6 +12,7 @@ We’ll call your first sandbox `dev`. Follow the steps yourself, or open the [i
 
 ## Work with your agent
 
+- [Connect a chat](mcp.md) to one computer with Codex, Claude Code or another MCP client.
 - [Use TypeScript](typescript.md) to run code, fork a playground and follow a background command.
 - [Give each user a computer](api.md) from your app, locally or over HTTP.
 - [Test fixes with Python](agents.md) in parallel. Keep the sandbox with the working fix.

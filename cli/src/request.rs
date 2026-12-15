@@ -90,14 +90,14 @@ struct Exec {
     encoding: Encoding,
 }
 
-fn pin(value: &str) -> Result<()> {
+pub(crate) fn pin(value: &str) -> Result<()> {
     ensure!(crate::target(value)?.1.is_some(), "expected NAME@ID");
     Ok(())
 }
 
-fn run(
-    host: Result<Option<String>>,
-    args: &[String],
+pub(crate) fn run(
+    host: Option<&str>,
+    args: &[impl AsRef<std::ffi::OsStr>],
     input: &[u8],
 ) -> Result<std::process::Output> {
     let stdin = if input.is_empty() {
@@ -109,7 +109,7 @@ fn run(
         Stdio::from(file)
     };
     let mut child = ChildGuard(
-        crate::client_command(env::current_exe()?, host?.as_deref())
+        crate::client_command(env::current_exe()?, host)
             .args(args)
             .stdin(stdin)
             .stdout(Stdio::piped())
@@ -214,7 +214,8 @@ fn execute(op: &str, data: &[u8], host: Result<Option<String>>) -> Result<Reply>
         pin(&args[1])?;
     }
     ensure!(args.iter().all(|v| !v.contains('\0')), "NUL argument");
-    Ok(run(host, &args, &input)
+    Ok(host
+        .and_then(|host| run(host.as_deref(), &args, &input))
         .and_then(|output| outcome(op, &args, encoding, output))
         .unwrap_or_else(|_| (502, json!({"error":"unconfirmed"}))))
 }

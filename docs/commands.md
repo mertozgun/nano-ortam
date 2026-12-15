@@ -16,6 +16,8 @@ Follow [server setup](install.md) for a fresh host. The installer runs `ortamd i
 
 ## Call from an app
 
+On your laptop, `ortam mcp NAME@ID` gives [one chat](mcp.md) a guest shell and desktop screenshots. It requires the full computer ID.
+
 Use `ortam api OPERATION < request.json` or run `ortamd serve TOKEN_FILE [PORT]` for loopback HTTP. Both use the same [requests and replies](api.md).
 
 ## Start and stop

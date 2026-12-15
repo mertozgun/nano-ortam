@@ -2,7 +2,7 @@
 
 **Ortam** gives your agent a Linux computer on your server. Run `ortam up dev` to create one called `dev`. Run it again tomorrow and your files are still there. [Watch or take over](docs/desktop.md) in your browser.
 
-[Install Ortam](docs/install.md) · [Read the docs](docs/README.md) · [ortam.dev](https://ortam.dev)
+[Install Ortam](docs/install.md) · [Use TypeScript](docs/typescript.md) · [Read the docs](docs/README.md) · [ortam.dev](https://ortam.dev)
 
 For [one trusted team](docs/README.md#who-can-share-a-server) on bare-metal Linux with KVM.
 

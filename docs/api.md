@@ -2,9 +2,11 @@
 
 Your app can give Ada a copy of a course environment and bring her back to the same files tomorrow. Keep the full ID Ortam returns. Names can be reused.
 
+Using Node or a Worker? [Start with the TypeScript client](typescript.md).
+
 ## Call Ortam locally
 
-With Ortam v0.21 and a [stopped base computer](install.md), run this on the controller. No server setup is needed.
+With Ortam v0.21 or later and a [stopped base computer](install.md), run this on the controller. No server setup is needed.
 
 ```python
 import json

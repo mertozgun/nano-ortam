@@ -12,6 +12,7 @@ We’ll call your first sandbox `dev`. Follow the steps yourself, or open the [i
 
 ## Work with your agent
 
+- [Use TypeScript](typescript.md) to run code, fork a playground and follow a background command.
 - [Give each user a computer](api.md) from your app, locally or over HTTP.
 - [Test fixes with Python](agents.md) in parallel. Keep the sandbox with the working fix.
 - [Use the terminal](access.md) to edit files in the same sandbox or preview the app on your laptop.
